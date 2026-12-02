@@ -103,6 +103,7 @@ const Map<String, IconData> kCategoryIconChoices = {
   'money': Icons.attach_money,
   'group': Icons.group,
   'inbox': Icons.inbox_outlined,
+  'percent': Icons.percent,
 };
 
 /// "No colour": the muted grey, which every category badge (a 15% wash of
@@ -206,6 +207,14 @@ const List<TxCategory> kCategories = [
     label: 'Education',
     icon: Icons.school,
     color: FigmaPalette.primaryLight,
+    type: TxType.expense,
+  ),
+  // What a bank charges: a card EMI bill's interest, fee and GST.
+  TxCategory(
+    id: kFeesCategoryId,
+    label: 'Fees & Charges',
+    icon: Icons.percent,
+    color: Color(0xFF2EC4B6),
     type: TxType.expense,
   ),
   // The bank-side debit of a credit-card bill payment. Its mirror image is
@@ -1096,6 +1105,9 @@ bool isTransferCategory(String categoryId) =>
 
 /// The placeholders an imported alert lands in when nothing could place it.
 const String kToSortExpenseId = 'to_sort_expense';
+
+/// The built-in Fees & Charges spending category (v2.3.9).
+const String kFeesCategoryId = 'fees';
 const String kToSortIncomeId = 'to_sort_income';
 
 bool isToSortCategory(String id) =>

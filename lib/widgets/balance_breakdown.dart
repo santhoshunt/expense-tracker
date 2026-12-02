@@ -168,7 +168,7 @@ Future<void> showBalanceBreakdownSheet(
                         ),
                       ],
                       // Beside net balance, never in it: billed a month at
-                      // a time. Opens Accounts on its Credit cards filter.
+                      // a time. Opens Cockpit's EMIs tab.
                       if (finance.cardEmiUnbilledTotal > 0) ...[
                         const SizedBox(height: 8),
                         BreakdownRow(
@@ -178,10 +178,7 @@ Future<void> showBalanceBreakdownSheet(
                           amount: fmtMoney(finance.cardEmiUnbilledTotal),
                           onTap: () {
                             Navigator.pop(ctx);
-                            AppNav.instance.openAccounts(
-                              context,
-                              type: AccountType.creditCard,
-                            );
+                            goCockpitEmis(context);
                           },
                         ),
                       ],

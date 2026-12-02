@@ -79,6 +79,8 @@ void main() {
     test('defaults put Big bills ahead after Upcoming on Ahead', () {
       expect(DashboardSection.of(DashboardPage.ahead), [
         DashboardSection.projection,
+        // 2.3.9: Card EMIs, after Expected balance.
+        DashboardSection.cardEmis,
         DashboardSection.upcoming,
         DashboardSection.bigBills,
         DashboardSection.subscriptions,

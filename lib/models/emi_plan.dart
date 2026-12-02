@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import '../utils/dates.dart';
 import '../utils/format.dart';
-import 'transaction.dart' show normalizePayee;
+import 'transaction.dart' show kFeesCategoryId, normalizePayee;
 
 /// A purchase on a credit card repaid in monthly bills (an EMI) on the
 /// bank's terms: a yearly interest rate, a processing fee on the first bill
@@ -309,9 +309,9 @@ List<EmiBill> emiSchedule(EmiPlan plan) {
   return List.unmodifiable(bills);
 }
 
-/// The category of the row recording a bill's charges: Bills & Utilities,
-/// the built-in nearest a bank charge.
-const String kEmiChargesCategoryId = 'bills';
+/// The category of the row recording a bill's charges: Fees & Charges.
+/// Rows recorded before v2.3.9 stay in Bills & Utilities.
+const String kEmiChargesCategoryId = kFeesCategoryId;
 
 /// The Paid to of the row recording a bill's charges: "Test phone EMI
 /// charges".

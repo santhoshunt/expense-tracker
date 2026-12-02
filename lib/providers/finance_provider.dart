@@ -458,6 +458,7 @@ class FinanceProvider extends ChangeNotifier {
   static const _builtinOverridesKey = 'builtin_category_overrides_v1';
   static const _groupsKey = 'category_groups_v1';
   static const _groupsSeededKey = 'category_groups_seeded_v1';
+  static const _feesGroupedKey = 'fees_category_grouped_v1';
   static const _budgetsKey = 'spend_budgets_v1';
   static const _merchantAliasesKey = 'merchant_aliases_v1';
   static const _tagColorsKey = 'tag_colors_v1';
@@ -1522,6 +1523,41 @@ class FinanceProvider extends ChangeNotifier {
   bool _loadedWhole(String name) =>
       !_loadWarnings.contains(name) && !_loadWarnings.contains('some $name');
 
+  /// The stored account entries [load] could not read, as decoded JSON.
+  /// Every write of the accounts appends them unchanged, so a save never
+  /// drops them; only Delete all data and a replace restore let them go.
+  final List<Object?> _setAsideAccounts = [];
+
+  /// The keys the [_setAsideAccounts] entries hold, where readable. No
+  /// account is made for one ([_ensureAccount]): its rows wait for their
+  /// own account rather than move to a new one.
+  /// Whether [entry] encodes back to JSON.
+  static bool _writable(Object? entry) {
+    try {
+      jsonEncode(entry);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The stored names of the [_setAsideAccounts] entries, null where none
+  /// reads: what the warning banner names.
+  List<String?> get setAsideAccountNames => [
+    for (final e in _setAsideAccounts)
+      if (e is Map && e['name'] is String && (e['name'] as String).isNotEmpty)
+        e['name'] as String
+      else
+        null,
+  ];
+
+  Set<String> get _setAsideKeys => {
+    for (final e in _setAsideAccounts)
+      if (e is Map && e['keys'] is List)
+        for (final k in e['keys'] as List)
+          if (k is String) k,
+  };
+
   /// Runs one collection's decode; on ANY failure the collection is left in
   /// [reset]'s state and the name is recorded, so a single corrupted blob
   /// can never prevent the rest of the data from loading.
@@ -1547,12 +1583,13 @@ class FinanceProvider extends ChangeNotifier {
   }
 
   /// Reads [raw]'s entries one at a time: an entry [read] throws on is left
-  /// out and counted, so one bad row does not cost the rest. Throws when
-  /// [raw] is not a list.
+  /// out and counted, so one bad row does not cost the rest; [onSkip] is
+  /// handed each entry left out. Throws when [raw] is not a list.
   static (List<T>, int) _decodeEach<T>(
     Object? raw,
-    T Function(Map<String, dynamic>) read,
-  ) {
+    T Function(Map<String, dynamic>) read, {
+    void Function(Object? entry)? onSkip,
+  }) {
     final out = <T>[];
     var skipped = 0;
     for (final e in raw as List) {
@@ -1560,6 +1597,7 @@ class FinanceProvider extends ChangeNotifier {
         out.add(read(e as Map<String, dynamic>));
       } catch (_) {
         skipped++;
+        onSkip?.call(e);
       }
     }
     return (out, skipped);
@@ -1620,23 +1658,39 @@ class FinanceProvider extends ChangeNotifier {
       );
     }
     final accountsRaw = prefs.getString(_accountsKey);
+    _setAsideAccounts.clear();
     if (accountsRaw != null) {
-      // All or nothing, unlike the ledger: with an account left out, the
-      // passes that check links would unlink reminders, cards and filters
-      // from it for good, and they skip only on the 'accounts' warning.
-      // Loading entry by entry would also need every later save to keep the
-      // unreadable entries, or the first save would make the loss final.
+      // Entry by entry: an account that does not read is set aside, and
+      // every later save writes it back as stored ([_setAsideAccounts]), so
+      // the list stays 'some accounts' on each launch. The passes that check
+      // links skip while it does ([_loadedWhole]): with the account left
+      // out they would unlink reminders and cards from it for good.
       await _guardedLoad(
         'accounts',
         () async {
-          final decoded = (jsonDecode(accountsRaw) as List)
-              .map((e) => Account.fromJson(e as Map<String, dynamic>))
-              .toList();
+          final setAside = <Object?>[];
+          // One that cannot be written back (a number too large to store,
+          // read as Infinity) would fail every save: it stays in the
+          // corrupt copy only.
+          final (decoded, skipped) = _decodeEach(
+            jsonDecode(accountsRaw),
+            Account.fromJson,
+            onSkip: (e) {
+              if (_writable(e)) setAside.add(e);
+            },
+          );
           _accounts
             ..clear()
             ..addAll(decoded);
+          _setAsideAccounts.addAll(setAside);
+          if (skipped > 0) {
+            await partly('some accounts', _accountsKey, accountsRaw);
+          }
         },
-        _accounts.clear,
+        () {
+          _accounts.clear();
+          _setAsideAccounts.clear();
+        },
         quarantine: copyOf(_accountsKey, accountsRaw),
       );
     }
@@ -1931,6 +1985,21 @@ class FinanceProvider extends ChangeNotifier {
           await _persist(groups: true);
         }
         await prefs.setBool(_groupsSeededKey, true);
+      }
+      // Once, on the first launch of 2.3.9: Fees & Charges joins the group
+      // Bills & Utilities is in, so card EMI charges, which moved there,
+      // stay in that group and its budgets. A later unassign sticks. Not
+      // over groups that failed to load or loaded in part.
+      if (!(prefs.getBool(_feesGroupedKey) ?? false) &&
+          _loadedWhole('groups')) {
+        final billsGroup = _groupAssignments['bills'];
+        if (!_groupAssignments.containsKey(kFeesCategoryId) &&
+            billsGroup != null &&
+            _groups.any((g) => g.id == billsGroup)) {
+          _groupAssignments[kFeesCategoryId] = billsGroup;
+          await _persist(groups: true);
+        }
+        if (!_persistFailed) await prefs.setBool(_feesGroupedKey, true);
       }
       // The migration passes below mark what they touched instead of each
       // persisting; one combined write at the end replaces the up-to-five full
@@ -2554,10 +2623,14 @@ class FinanceProvider extends ChangeNotifier {
       if (!await write) throw StateError('A storage write failed');
     }
 
+    // The entries load set aside go back as they were read.
     Future<void> writeAccounts() => saved(
       prefs.setString(
         _accountsKey,
-        jsonEncode(_accounts.map((a) => a.toJson()).toList()),
+        jsonEncode([
+          for (final a in _accounts) a.toJson(),
+          ..._setAsideAccounts,
+        ]),
       ),
     );
     if (accounts && accountsFirst) await writeAccounts();
@@ -5598,6 +5671,7 @@ class FinanceProvider extends ChangeNotifier {
       'food': 'grp_needs',
       'transport': 'grp_needs',
       'bills': 'grp_needs',
+      kFeesCategoryId: 'grp_needs',
       'health': 'grp_needs',
       'education': 'grp_needs',
       'shopping': 'grp_wants',
@@ -5705,7 +5779,7 @@ class FinanceProvider extends ChangeNotifier {
     bool isDebitCard = false,
     bool autoLink = true,
   }) {
-    if (_keyIndex.containsKey(key)) return;
+    if (_keyIndex.containsKey(key) || _setAsideKeys.contains(key)) return;
     final parts = key.split(':');
     final bankCode = parts.first;
     final last4 = parts.length > 1 ? parts.last : '';
@@ -5731,7 +5805,8 @@ class FinanceProvider extends ChangeNotifier {
   /// Reads the ledger itself, not the derived caches: it runs mid-import
   /// and mid-load, while those may predate the rows just added.
   String? _soleBankFor(Set<String> codes, {Set<String> excluding = const {}}) {
-    if (codes.length != 1) return null;
+    // With an account set aside, which one is the sole bank is not known.
+    if (codes.length != 1 || _setAsideAccounts.isNotEmpty) return null;
     final code = codes.single;
     String? found;
     for (final b in _accounts) {
@@ -9921,6 +9996,7 @@ class FinanceProvider extends ChangeNotifier {
     // emptied lists with figures cached from the old data.
     _transactions.clear();
     _accounts.clear();
+    _setAsideAccounts.clear();
     _keyIndex.clear();
     // Past refunds waiting for review name rows that are gone.
     _refundReviewIds.clear();
@@ -10066,10 +10142,14 @@ class FinanceProvider extends ChangeNotifier {
     // the phone, epoch milliseconds).
     // v37: credit cards may carry 'emiPlans'; transactions may carry
     // 'emiPlanId' (a card EMI bill's charges).
+    // v38: rows may sit in the built-in `fees` category (Fees & Charges);
+    // `setAsideAccounts` (stored accounts that did not load, as stored).
     'version': _backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
     'accounts': _accounts.map((a) => a.toJson()).toList(),
+    if (_setAsideAccounts.isNotEmpty)
+      'setAsideAccounts': List.of(_setAsideAccounts),
     // v9 addition: card/bank (v26: or debit) kind per SMS-derived account
     // key. Bodies are
     // stripped from the export, so a restore can no longer derive card-ness
@@ -10117,7 +10197,7 @@ class FinanceProvider extends ChangeNotifier {
 
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
-  static const int _backupVersion = 37;
+  static const int _backupVersion = 38;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.
@@ -10286,6 +10366,14 @@ class FinanceProvider extends ChangeNotifier {
     final accounts = fileAccounts
         .where((a) => seenAccountIds.add(a.id))
         .toList();
+    // v38: the accounts set aside when the backup was made, as stored. A
+    // replace restore sets them aside again, so the backup loses nothing.
+    final rawSetAside = data['setAsideAccounts'];
+    final fileSetAside = [
+      if (rawSetAside is List)
+        for (final e in rawSetAside)
+          if (_writable(e)) e,
+    ];
     // Custom categories are a v4 addition — absent in older backups (null,
     // meaning "leave whatever the device already has").
     final rawCategories = data['categories'];
@@ -10472,6 +10560,7 @@ class FinanceProvider extends ChangeNotifier {
       final before = (
         tx: List.of(_transactions),
         accounts: List.of(_accounts),
+        setAside: List.of(_setAsideAccounts),
         categories: customCategories,
         overrides: builtinOverrides,
         groups: List.of(_groups),
@@ -10503,6 +10592,7 @@ class FinanceProvider extends ChangeNotifier {
           ..addAll(from);
         refill(_transactions, before.tx);
         refill(_accounts, before.accounts);
+        refill(_setAsideAccounts, before.setAside);
         setCustomCategories(before.categories);
         setBuiltinOverrides(before.overrides);
         refill(_groups, before.groups);
@@ -10556,6 +10646,11 @@ class FinanceProvider extends ChangeNotifier {
       _accounts
         ..clear()
         ..addAll(accounts);
+      // The file's accounts replace every stored one, the set aside too,
+      // and those the file itself set aside are set aside again.
+      _setAsideAccounts
+        ..clear()
+        ..addAll(fileSetAside);
       if (categories != null) setCustomCategories(categories);
       if (importedOverrides != null) setBuiltinOverrides(importedOverrides);
       if (importedGroups != null) {
@@ -10639,7 +10734,10 @@ class FinanceProvider extends ChangeNotifier {
       // and its load warning goes.
       _loadWarnings.removeWhere(
         (name) => switch (name) {
-          'transactions' || 'some transactions' || 'accounts' => true,
+          'transactions' ||
+          'some transactions' ||
+          'accounts' ||
+          'some accounts' => true,
           'categories' => categories != null,
           'category styles' => importedOverrides != null,
           'groups' || 'some groups' =>
@@ -10657,6 +10755,9 @@ class FinanceProvider extends ChangeNotifier {
           _ => false,
         },
       );
+      // Accounts the backup carried set aside stay set aside, with their
+      // warning, so the steps below leave their links alone.
+      if (_setAsideAccounts.isNotEmpty) _loadWarnings.add('some accounts');
       final remindersSanitized = _sanitizeReminders();
       _sanitizeAccountLinks();
       _rebuildKeyIndex();
@@ -10760,12 +10861,78 @@ class FinanceProvider extends ChangeNotifier {
       return true;
     }
 
-    for (final a in accounts) {
+    // An account set aside at load is the device's too: the file's copy of
+    // it takes its place, and its numbers are owned, so no other imported
+    // account takes them.
+    final setAsideReplaced = <String>{};
+    // A backup made while an account was set aside carries it: one this
+    // phone holds neither live nor set aside joins the set-aside list, with
+    // the warning, so its numbers stay its own and links to it hold, as
+    // after a replace restore.
+    var setAsideAdded = false;
+    final asideIds = {
+      for (final e in _setAsideAccounts)
+        if (e is Map) e['id'],
+    };
+    final asideJson = {for (final e in _setAsideAccounts) jsonEncode(e)};
+    for (final e in fileSetAside) {
+      final id = e is Map ? e['id'] : null;
+      if (id is String && (acctIds.contains(id) || asideIds.contains(id))) {
+        continue;
+      }
+      if (!asideJson.add(jsonEncode(e))) continue;
+      _setAsideAccounts.add(e);
+      asideIds.add(id);
+      setAsideAdded = true;
+    }
+    if (setAsideAdded && !_loadWarnings.contains('some accounts')) {
+      _loadWarnings.add('some accounts');
+    }
+    for (var a in accounts) {
       if (acctIds.contains(a.id)) {
         if (foldPlans(_accounts.indexWhere((e) => e.id == a.id), a)) {
           accountKeysFolded = true;
         }
         continue;
+      }
+      final asideIndex = _setAsideAccounts.indexWhere(
+        (e) => e is Map && e['id'] == a.id,
+      );
+      if (asideIndex != -1) {
+        _setAsideAccounts.removeWhere((e) => e is Map && e['id'] == a.id);
+        setAsideReplaced.add(a.id);
+        final kept = {
+          for (final k in a.keys)
+            if (_keyIndex[k] == null) k,
+        };
+        newAccounts.add(
+          a.copyWith(
+            keys: kept,
+            linkedByHand: a.linkedByHand.intersection(kept),
+          ),
+        );
+        continue;
+      }
+      final reserved = _setAsideKeys;
+      if (a.keys.any(reserved.contains)) {
+        final free = a.keys.difference(reserved);
+        // All its numbers are the set-aside account's: it is that account.
+        if (free.isEmpty) {
+          for (final e in _setAsideAccounts) {
+            if (e is Map &&
+                e['id'] is String &&
+                e['keys'] is List &&
+                (e['keys'] as List).any(a.keys.contains)) {
+              foldedInto[a.id] = e['id'] as String;
+              break;
+            }
+          }
+          continue;
+        }
+        a = a.copyWith(
+          keys: free,
+          linkedByHand: a.linkedByHand.intersection(free),
+        );
       }
       // A same-class owner first: a wallet sharing one stray key mustn't
       // stop a bank from folding into the device's own bank.
@@ -10815,6 +10982,10 @@ class FinanceProvider extends ChangeNotifier {
         }
         if (foldPlans(ownerIdx, a)) accountKeysFolded = true;
       }
+    }
+    // The last account set aside came back whole from the file.
+    if (setAsideReplaced.isNotEmpty && _setAsideAccounts.isEmpty) {
+      _loadWarnings.remove('some accounts');
     }
     // Merge categories by id — existing definitions win, like tx/accounts.
     final catIds = customCategories.map((c) => c.id).toSet();
@@ -10968,6 +11139,7 @@ class FinanceProvider extends ChangeNotifier {
     if (newTxs.isNotEmpty ||
         newAccounts.isNotEmpty ||
         accountKeysFolded ||
+        setAsideAdded ||
         newCategories.isNotEmpty ||
         newOverrides.isNotEmpty ||
         groupsChanged ||

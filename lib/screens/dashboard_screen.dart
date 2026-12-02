@@ -47,6 +47,7 @@ import '../widgets/dashboard_fold.dart';
 import '../widgets/delta_note.dart';
 import '../widgets/dispose_scope.dart';
 import '../widgets/editor_sheet.dart';
+import '../widgets/emi_plan_editor.dart' show cardEmisLine, openCardEmiPlans;
 import '../widgets/grouped_surface.dart';
 import '../widgets/reminder_editor_dialog.dart';
 import '../widgets/undo_snackbar.dart';
@@ -203,6 +204,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     Map<DashboardSection, _DashSection> sections, {
     required bool fold,
     Object? foldMemoryFor,
+    // Sections that are one row opening somewhere else, never a fold.
+    Map<DashboardSection, VoidCallback> links = const {},
   }) {
     final settings = context.read<SettingsProvider>();
     final layout = settings.dashboardLayout(page);
@@ -215,7 +218,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // ones stay rows of one card, rounded at that run's ends.
     bool isOpen(DashboardSection id) =>
         _openedForVisit.contains(id) || settings.sectionOpen(id);
-    final opens = [for (final id in shown) isOpen(id)];
+    final opens = [for (final id in shown) links[id] == null && isOpen(id)];
     for (final (i, id) in shown.indexed) {
       final s = sections[id]!;
       // A slot a home-screen widget can scroll to ([_showSection]).
@@ -245,6 +248,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         open: opens[i],
         first: opens[i] || i == 0 || opens[i - 1],
         last: opens[i] || i == shown.length - 1 || opens[i + 1],
+        onTap: links[id],
         // The page's own gap at its top; AppSpace.gap between cards.
         gapAbove: i == 0 ? AppSpace.gap + 6 : AppSpace.gap,
         onChanged: (v) {
@@ -2467,6 +2471,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         finance,
         context.read<SettingsProvider>().hiddenUpcoming,
       );
+      final emis = openCardEmiPlans(finance);
       final sections = <DashboardSection, _DashSection>{
         // Rolling from today whatever month is picked. Its chart drags only
         // after a long press, so a plain swipe still turns the page.
@@ -2476,6 +2481,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
           summary: null,
           tip: null,
           body: () => [AheadProjection(finance: finance, patterns: patterns)],
+        ),
+        // One row while an EMI plan runs: it opens Cockpit's EMIs tab.
+        DashboardSection.cardEmis: (
+          visible: emis.isNotEmpty,
+          title: null,
+          summary: emis.isEmpty ? null : cardEmisLine(emis),
+          tip: null,
+          body: () => const [],
         ),
         // Card bills coming due + detected recurring payments. Not
         // month-scoped: it is about the days ahead.
@@ -2582,7 +2595,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
           },
         ),
       };
-      return _page(DashboardPage.ahead, const [], sections, fold: true);
+      return _page(
+        DashboardPage.ahead,
+        const [],
+        sections,
+        fold: true,
+        links: {DashboardSection.cardEmis: () => goCockpitEmis(context)},
+      );
     }
 
     // One selector for every page, in Home's app bar: it scopes every
@@ -4297,6 +4316,7 @@ Future<void> _showBillsDue(BuildContext context, List<DueBill> bills) {
             if (!isPaid(b)) total += b.amount;
           }
           final last = bills.length - 1;
+          final emi = bills.any((b) => b.emiPlanId != null);
           return SafeArea(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -4319,14 +4339,20 @@ Future<void> _showBillsDue(BuildContext context, List<DueBill> bills) {
                             'app has spotted in your history, due by '
                             '${fmtDateCompact(lastDay)} or up to a week '
                             'overdue. Paid one already? Tap Paid: it stops '
-                            'counting as due.',
+                            'counting as due.'
+                            '${emi ? ' Card EMI charges need no Paid: the app '
+                                      'adds them as spending on their bill '
+                                      'date.' : ''}',
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Reminders and regular payments due by '
-                    '${fmtDateCompact(lastDay)}.',
+                    emi
+                        ? 'Reminders, regular payments and card EMI charges '
+                              'due by ${fmtDateCompact(lastDay)}.'
+                        : 'Reminders and regular payments due by '
+                              '${fmtDateCompact(lastDay)}.',
                     style: muted,
                   ),
                   const SizedBox(height: 12),
@@ -4416,8 +4442,12 @@ class _BillDueRow extends StatelessWidget {
     final muted = TextStyle(color: scheme.onSurfaceVariant, fontSize: 12);
     final b = bill;
     final reminder = b.patternKey == null;
+    // A card EMI bill's charges: the app records them itself, so no Paid.
+    final emi = b.emiPlanId != null;
     // Each fact stays whole when the line wraps.
-    final when = paid
+    final when = emi
+        ? joinFacts(['Due ${fmtDateCompact(b.due)}', 'card EMI'])
+        : paid
         ? 'Marked paid'
         : joinFacts([
             // A detected payment's date is the app's guess: expected, not
@@ -4469,7 +4499,7 @@ class _BillDueRow extends StatelessWidget {
             children: [
               Expanded(child: Text(when, style: muted)),
               const SizedBox(width: 8),
-              if (autoAdd && !paid)
+              if (emi || (autoAdd && !paid))
                 Text('Added for you on the day', style: muted)
               else if (!paid || onUndo != null)
                 Semantics(

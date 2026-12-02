@@ -16,13 +16,18 @@ import 'info_tip.dart';
 import 'link_pill.dart';
 import 'undo_snackbar.dart';
 
-/// How the app counts a card EMI, for the editor's Amount field and the
-/// card's EMI plans heading.
+/// What an EMI plan is, in one sentence: the Card EMI tip's first.
+const kEmiWhatItIs =
+    'An EMI (equated monthly instalment) repays a card purchase in equal '
+    'monthly parts.';
+
+/// How the app counts a card EMI, for the editor's Amount field, the
+/// card's EMI plans heading and Cockpit's EMIs tab.
+const kEmiTip = _emiTip;
 const _emiTip = InfoTip(
   title: 'Card EMI',
   message:
-      'An EMI (equated monthly instalment) repays a card purchase in equal '
-      'monthly parts. The bank blocks the whole amount against the card on '
+      '$kEmiWhatItIs The bank blocks the whole amount against the card on '
       'the day you buy, then bills a part of it each month with its '
       'interest, the processing fee on the first bill, and GST on the '
       'interest and the fee. Only what is billed counts as owed on the card '
@@ -48,6 +53,42 @@ List<String>? cardEmiFacts(FinanceProvider finance, Account card) {
     tail = '${plans.length} plans';
   }
   return ['EMI not billed yet ${fmtMoney(emi)}', tail];
+}
+
+/// Every active EMI plan on an open credit card, its outstanding known or
+/// not, with its next bill (the first dated after today), soonest first:
+/// the Ahead tab's Card EMIs line and Cockpit's EMIs tab.
+List<({Account card, EmiPlan plan, EmiBill next})> openCardEmiPlans(
+  FinanceProvider finance,
+) {
+  final now = finance.figuresNow;
+  final today = DateTime(now.year, now.month, now.day);
+  return [
+    for (final a in finance.openAccounts)
+      if (a.isCard)
+        for (final p in finance.activeEmiPlans(a))
+          (
+            card: a,
+            plan: p,
+            next: p.bills.firstWhere((b) => b.date.isAfter(today)),
+          ),
+  ]..sort((x, y) => x.next.date.compareTo(y.next.date));
+}
+
+/// The Card EMIs line: "2 plans · next bill 20 Dec ₹4,301", the soonest
+/// bill's whole total; "next bills" and their sum when several plans bill
+/// that day.
+String cardEmisLine(List<({Account card, EmiPlan plan, EmiBill next})> plans) {
+  final n = plans.length;
+  final day = plans.first.next.date;
+  final bills = [
+    for (final e in plans)
+      if (e.next.date == day) e.next,
+  ];
+  final total = bills.fold(0.0, (s, b) => s + b.total);
+  return '$n ${n == 1 ? 'plan' : 'plans'} · next '
+      '${bills.length == 1 ? 'bill' : 'bills'} '
+      '${fmtDateCompact(day)} ${fmtMoneyWhole(total)}';
 }
 
 /// The open card's line under Outstanding while an EMI plan is active:

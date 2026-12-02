@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
@@ -48,6 +49,7 @@ import 'dashboard_screen.dart';
 import 'home_app_bar.dart';
 import 'people_screen.dart';
 import 'search_screen.dart';
+import 'settings_screen.dart' show openBackupAndData;
 import 'transactions_screen.dart';
 
 /// An import's figures for its toast: "8 added, 2 to review" when some rows
@@ -1470,8 +1472,24 @@ class _StorageWarningBanners extends StatefulWidget {
   State<_StorageWarningBanners> createState() => _StorageWarningBannersState();
 }
 
+/// The banner's words for accounts set aside at load, by their stored
+/// names ([FinanceProvider.setAsideAccountNames]; null where none reads).
+String setAsideAccountsMessage(List<String?> names) {
+  final several = names.length > 1;
+  final who = several
+      ? '${names.length} accounts'
+      : (names.isEmpty ? null : names.single) ?? 'An account';
+  final it = several ? 'them' : 'it';
+  final restored = several ? 'they are' : 'it is';
+  return '$who could not be read, so balances leave $it out. Imports while '
+      'the app is closed, card EMI charges and Drive backups are paused '
+      'until $restored restored. Import an earlier backup from Settings, '
+      'Backup and data.';
+}
+
 class _StorageWarningBannersState extends State<_StorageWarningBanners> {
   bool _loadWarningDismissed = false;
+  bool _accountsWarningDismissed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1481,17 +1499,49 @@ class _StorageWarningBannersState extends State<_StorageWarningBanners> {
     final persistFailed = context.select<FinanceProvider, bool>(
       (f) => f.persistFailed,
     );
+    // An account set aside gets its own banner, naming it; the other
+    // warnings keep the general one.
+    final asideNames = context.select<FinanceProvider, String?>(
+      (f) => f.loadWarnings.contains('some accounts')
+          ? jsonEncode(f.setAsideAccountNames)
+          : null,
+    );
+    final others = [
+      for (final w in loadWarnings.split(', '))
+        if (w.isNotEmpty && w != 'some accounts') w,
+    ].join(', ');
     final scheme = Theme.of(context).colorScheme;
     // Plain text on the surface; the red icon carries the warning.
     return Column(
       children: [
-        if (loadWarnings.isNotEmpty && !_loadWarningDismissed)
+        if (asideNames != null && !_accountsWarningDismissed)
+          MaterialBanner(
+            backgroundColor: scheme.surfaceContainerHigh,
+            leading: Icon(Icons.error_outline, color: scheme.error),
+            content: Text(
+              setAsideAccountsMessage([
+                for (final n in jsonDecode(asideNames) as List) n as String?,
+              ]),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => openBackupAndData(context),
+                child: const Text('Backup and data'),
+              ),
+              TextButton(
+                onPressed: () =>
+                    setState(() => _accountsWarningDismissed = true),
+                child: const Text('Dismiss'),
+              ),
+            ],
+          ),
+        if (others.isNotEmpty && !_loadWarningDismissed)
           MaterialBanner(
             backgroundColor: scheme.surfaceContainerHigh,
             leading: Icon(Icons.error_outline, color: scheme.error),
             content: Text(
               'Some stored data could not be read and was skipped '
-              '($loadWarnings). Restore from a backup if needed.',
+              '($others). Restore from a backup if needed.',
             ),
             actions: [
               TextButton(

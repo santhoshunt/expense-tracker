@@ -132,12 +132,22 @@ class DashboardLayoutTab extends StatelessWidget {
                 ),
               ),
               title: Text(s.label),
+              subtitle: s == DashboardSection.cardEmis
+                  ? Text(
+                      'Shows while an EMI plan runs',
+                      style: text.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    )
+                  : null,
               // The fold arrow stays, disabled, while the section is
-              // hidden, so the switch beside it never moves.
+              // hidden, so the switch beside it never moves. A link row has
+              // no arrow: it never folds open.
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (folds) _StartsOpen(section: s, enabled: shown),
+                  if (folds && !s.isLink)
+                    _StartsOpen(section: s, enabled: shown),
                   Semantics(
                     label: 'Show ${s.label}',
                     child: Switch(

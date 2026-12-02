@@ -57,6 +57,7 @@ const int kCockpitTabDashTrends = 9;
 const int kCockpitTabDashBreakdown = 10;
 const int kCockpitTabGroups = 11;
 const int kCockpitTabDashAhead = 12;
+const int kCockpitTabEmis = 13;
 
 /// The Cockpit's groups, each one page holding the tabs in [tabs]
 /// (kCockpitTab* ids, in tab order). Six tabs on one bar were too many to
@@ -77,6 +78,7 @@ enum CockpitGroup {
     kCockpitTabBudgets,
     kCockpitTabReminders,
     kCockpitTabSubscriptions,
+    kCockpitTabEmis,
   ]),
   dashboard('Dashboard layout', Icons.dashboard_customize_outlined, [
     kCockpitTabDashOverview,
@@ -108,6 +110,7 @@ const Map<int, String> _kCockpitTabLabels = {
   kCockpitTabBudgets: 'Budgets',
   kCockpitTabReminders: 'Reminders',
   kCockpitTabSubscriptions: 'Subscriptions',
+  kCockpitTabEmis: 'EMIs',
   kCockpitTabTags: 'Tags',
   kCockpitTabDashOverview: 'Overview',
   kCockpitTabDashAhead: 'Ahead',
@@ -377,6 +380,33 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
     super.dispose();
   }
 
+  /// Whether every tab label fits its equal share of the bar ([fit]): four
+  /// tabs with "Subscriptions" among them do not at 412dp, so that bar
+  /// scrolls. And whether the labels at their own widths fit the bar
+  /// whole ([whole]), when the scrolling bar centres them.
+  ({bool fit, bool whole}) _labelsFit(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.tabBarTheme.labelStyle ?? theme.textTheme.titleSmall;
+    final width = MediaQuery.sizeOf(context).width;
+    // The bar's 8dp padding on each side of a label.
+    final share = width / _tabs.length - 16;
+    var fit = true;
+    var total = 0.0;
+    for (final t in _tabs) {
+      final painter = TextPainter(
+        text: TextSpan(text: _kCockpitTabLabels[t], style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final w = painter.width;
+      painter.dispose();
+      if (w > share) fit = false;
+      total += w + 16;
+    }
+    return (fit: fit, whole: total <= width);
+  }
+
   Widget _tabBody(int tab) => switch (tab) {
     kCockpitTabRules => _RulesTab(),
     kCockpitTabImport => _ImportTab(),
@@ -385,6 +415,7 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
     kCockpitTabGroups => const GroupsTab(),
     kCockpitTabBudgets => const BudgetsTab(),
     kCockpitTabSubscriptions => const SubscriptionsTab(),
+    kCockpitTabEmis => const EmisTab(),
     kCockpitTabTags => const TagsTab(),
     kCockpitTabDashOverview => const DashboardLayoutTab(
       page: DashboardPage.overview,
@@ -440,7 +471,12 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
       context,
       const Duration(milliseconds: 200),
     );
-    final scrollTabs = MediaQuery.textScalerOf(context).scale(1) > 1;
+    final scaled = MediaQuery.textScalerOf(context).scale(1) > 1;
+    final labels = _labelsFit(context);
+    final scrollTabs = scaled || !labels.fit;
+    // Scrolling only for an uneven share while the labels fit the width
+    // whole: centred, as the fixed bar would sit.
+    final centred = !scaled && !labels.fit && labels.whole;
     return CockpitScope(
       controller: tab,
       tabs: _tabs,
@@ -463,7 +499,11 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
                     // to grow, so even Android's 1.15 step cuts it short
                     // in fixed quarters.
                     isScrollable: scrollTabs,
-                    tabAlignment: scrollTabs ? TabAlignment.start : null,
+                    tabAlignment: centred
+                        ? TabAlignment.center
+                        : scrollTabs
+                        ? TabAlignment.start
+                        : null,
                     tabs: [
                       for (final t in _tabs) Tab(text: _kCockpitTabLabels[t]),
                     ],

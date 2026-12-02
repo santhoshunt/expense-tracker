@@ -711,8 +711,8 @@ void main() {
     expect(p.accountForKey('manual:$id')?.id, cash);
   });
 
-  test('one unreadable account fails the accounts whole, and every link to '
-      'them stays in place', () async {
+  test('one unreadable account is set aside, and every link to it stays in '
+      'place', () async {
     final p = FinanceProvider();
     await p.load();
     final spend = await p.addAccount(name: 'Spend', type: AccountType.bank);
@@ -749,16 +749,26 @@ void main() {
 
     final q = FinanceProvider();
     await q.load();
-    // All or nothing, as in v2.3.3: a partial list would be saved over the
-    // stored one by the first write.
-    expect(q.loadWarnings, contains('accounts'));
-    expect(q.loadWarnings, isNot(contains('some accounts')));
-    expect(q.accounts, isEmpty);
+    // Entry by entry since v2.3.9: the others load, and the unreadable one
+    // is set aside and written back by every save.
+    expect(q.loadWarnings, contains('some accounts'));
+    expect(q.loadWarnings, isNot(contains('accounts')));
+    expect(q.accounts.map((a) => a.id), [spend, card]);
+    expect(q.accountById(card)!.linkedAccountId, hidden);
     expect(jsonDecode(broken), hasLength(3));
     expect([spend, card], everyElement(isNot(hidden)));
     expect(q.reminders.single.accountId, hidden);
     expect(q.savedFilters.single.accountId, hidden);
-    expect(prefs.getString('accounts_v1'), broken);
+    expect(
+      (jsonDecode(prefs.getString('accounts_v1')!) as List).where(
+        (a) => (a as Map)['id'] == hidden,
+      ),
+      [
+        (jsonDecode(broken) as List).firstWhere(
+          (a) => (a as Map)['id'] == hidden,
+        ),
+      ],
+    );
     expect(prefs.getString('accounts_v1_corrupt'), broken);
     expect(prefs.getString('reminders_v1'), reminders);
     expect(prefs.getString('saved_filters_v1'), filters);

@@ -391,6 +391,8 @@ void goCockpitSubscriptions(BuildContext c) =>
     AppNav.instance.openCockpit(c, kCockpitTabSubscriptions);
 void goCockpitTags(BuildContext c) =>
     AppNav.instance.openCockpit(c, kCockpitTabTags);
+void goCockpitEmis(BuildContext c) =>
+    AppNav.instance.openCockpit(c, kCockpitTabEmis);
 
 /// Cockpit, Dashboard: the tab that orders and hides [page]'s sections.
 void goCockpitDashboard(BuildContext c, DashboardPage page) =>

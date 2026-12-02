@@ -412,7 +412,10 @@ void main() {
   testWidgets('at normal text the Cockpit tab bars stay fixed', (tester) async {
     final p = FinanceProvider();
     await p.load();
-    await pumpCockpit(tester, p, tab: kCockpitTabBudgets);
+    // A group whose labels fit their share of the bar. Since 2.3.9 the
+    // Budgets and bills bar holds four tabs, Subscriptions among them, and
+    // scrolls whenever a label would not fit its quarter.
+    await pumpCockpit(tester, p, tab: kCockpitTabTags);
     expect(tester.widget<TabBar>(find.byType(TabBar)).isScrollable, isFalse);
   });
 

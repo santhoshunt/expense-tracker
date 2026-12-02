@@ -394,6 +394,12 @@ class _CardRewardsListPage extends StatelessWidget {
   }
 }
 
+/// Settings, Backup and data, pushed over whatever is open: the home
+/// banner for an account that did not load leads there.
+void openBackupAndData(BuildContext context) => Navigator.of(
+  context,
+).push(MaterialPageRoute<void>(builder: (_) => const _BackupDataPage()));
+
 /// Google Drive backup and the file-based export, import and wipe. They
 /// share a page because the Drive description points at Data's import.
 class _BackupDataPage extends StatelessWidget {

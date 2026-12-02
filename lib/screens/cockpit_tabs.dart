@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:provider/provider.dart';
 
+import '../models/account.dart';
+import '../models/dashboard_layout.dart' show kAheadDays;
+import '../models/emi_plan.dart';
 import '../models/reminder.dart';
 import '../models/spend_budget.dart';
 import '../models/subscription_cycle.dart';
@@ -19,9 +22,11 @@ import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
 import '../utils/format.dart';
 import '../widgets/budget_dialog.dart';
+import '../widgets/emi_plan_editor.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/fold_section.dart';
 import '../widgets/info_tip.dart';
+import '../widgets/link_pill.dart';
 import '../widgets/picker_sheet.dart';
 import '../widgets/rename_merchant_dialog.dart';
 import '../widgets/reminder_editor_dialog.dart';
@@ -685,6 +690,292 @@ class _SubscriptionTile extends StatelessWidget {
           },
         );
     }
+  }
+}
+
+/// Every card EMI plan still running, across the open credit cards: what
+/// the bills in the Ahead window come to and what is not billed yet, then
+/// one row a plan, soonest bill first. A row opens the plan's editor, as
+/// the card's own EMI plans section does; Add EMI plan asks which card
+/// when there are several. Finished plans are not listed.
+class EmisTab extends StatelessWidget {
+  const EmisTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final finance = context.watch<FinanceProvider>();
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final plans = openCardEmiPlans(finance);
+    final cards = [
+      for (final a in finance.openAccounts)
+        if (a.isCard) a,
+    ];
+    final now = finance.figuresNow;
+    final today = DateTime(now.year, now.month, now.day);
+    final end = DateTime(today.year, today.month, today.day + kAheadDays - 1);
+    var coming = 0.0;
+    var notBilled = 0.0;
+    for (final e in plans) {
+      notBilled += e.plan.unbilled(now);
+      for (final b in e.plan.bills) {
+        if (b.date.isAfter(today) && !b.date.isAfter(end)) coming += b.total;
+      }
+    }
+    final add = TextButton.icon(
+      onPressed: () => _addEmiPlan(context, cards),
+      icon: const Icon(Icons.add),
+      label: const Text('Add EMI plan'),
+    );
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 120),
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _TabHeading(
+                label: Text('Card EMIs', style: text.titleMedium),
+                tip: kEmiTip,
+              ),
+            ),
+            if (plans.isNotEmpty) add,
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (plans.isEmpty)
+          FrostedPanel(
+            radius: BorderRadius.circular(AppRadius.card),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('No EMI plans', style: text.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '$kEmiWhatItIs Add one to see each bill on the Ahead tab '
+                    'and keep the part not billed yet out of net balance.',
+                    style: muted,
+                  ),
+                  const SizedBox(height: 8),
+                  if (cards.isEmpty) ...[
+                    Text(
+                      'No open credit card yet. Add one on Accounts first.',
+                      style: muted,
+                    ),
+                    const SizedBox(height: 8),
+                    LinkPill(
+                      label: 'Open Accounts',
+                      onTap: () => goAccounts(context),
+                    ),
+                  ] else
+                    // Starts on the text's left edge.
+                    TextButton.icon(
+                      style: flushTextButtonStyle,
+                      onPressed: () => _addEmiPlan(context, cards),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add EMI plan'),
+                    ),
+                ],
+              ),
+            ),
+          )
+        else ...[
+          FrostedPanel(
+            radius: BorderRadius.circular(AppRadius.card),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: _EmiFigures(coming: coming, notBilled: notBilled),
+            ),
+          ),
+          const SizedBox(height: 12),
+          FrostedPanel(
+            radius: BorderRadius.circular(AppRadius.card),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final e in plans)
+                    _EmiPlanRow(card: e.card, plan: e.plan, next: e.next),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Add EMI plan: the editor on the one open credit card, or on the card
+/// picked when there are several.
+Future<void> _addEmiPlan(BuildContext context, List<Account> cards) async {
+  if (cards.isEmpty) return;
+  var card = cards.first;
+  if (cards.length > 1) {
+    final picked = await showPickerSheet<String>(
+      context: context,
+      title: 'Which card?',
+      items: [for (final c in cards) PickerItem(value: c.id, label: c.name)],
+    );
+    final id = picked?.value;
+    if (id == null || !context.mounted) return;
+    card = cards.firstWhere((c) => c.id == id);
+  }
+  await showEmiPlanEditor(context, card: card);
+}
+
+/// The EMIs tab's two figures, each a label over its amount: side by side,
+/// or one under the other at large text or on a narrow screen.
+class _EmiFigures extends StatelessWidget {
+  final double coming;
+  final double notBilled;
+
+  const _EmiFigures({required this.coming, required this.notBilled});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final amount = text.titleMedium?.copyWith(fontWeight: FontWeight.w600);
+    Widget figure(String label, double value, CrossAxisAlignment align) =>
+        Column(
+          crossAxisAlignment: align,
+          children: [
+            Text(label, style: muted),
+            // Whole rupees, as the rows below and the Ahead tab show bills.
+            Text(fmtMoneyWhole(value), style: amount),
+          ],
+        );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (isLargeTextScale(context) || constraints.maxWidth < 300) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              figure(
+                'Bills in the next $kAheadDays days',
+                coming,
+                CrossAxisAlignment.start,
+              ),
+              const SizedBox(height: 8),
+              figure(
+                'Not billed yet, all plans',
+                notBilled,
+                CrossAxisAlignment.start,
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: figure(
+                'Bills in the next $kAheadDays days',
+                coming,
+                CrossAxisAlignment.start,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: figure(
+                'Not billed yet, all plans',
+                notBilled,
+                CrossAxisAlignment.end,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One plan on the EMIs tab: its name, its card and months left, its next
+/// bill's date, and that bill's whole amount on the right edge.
+class _EmiPlanRow extends StatelessWidget {
+  final Account card;
+  final EmiPlan plan;
+  final EmiBill next;
+
+  const _EmiPlanRow({
+    required this.card,
+    required this.plan,
+    required this.next,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final now = context.read<FinanceProvider>().figuresNow;
+    final label = plan.label.trim();
+    final when = 'Next bill ${fmtDateCompact(next.date)}';
+    // Whole rupees, as the Ahead tab's Card EMIs line shows the bill.
+    final amount = fmtMoneyWhole(next.total);
+    return InkWell(
+      key: ValueKey('emis-tab-${plan.id}'),
+      borderRadius: BorderRadius.circular(AppRadius.control),
+      onTap: () => showEmiPlanEditor(context, card: card, existing: plan),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // At large text or on a narrow screen the amount joins the
+              // last line, so the facts keep the row's whole width.
+              final stacked =
+                  isLargeTextScale(context) || constraints.maxWidth < 320;
+              return Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label.isEmpty ? 'EMI' : label,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodyLarge,
+                        ),
+                        // One fact a line when both do not fit one.
+                        FactLines([
+                          card.name,
+                          '${plan.monthsLeft(now)} of ${plan.months} months '
+                              'left',
+                        ], style: muted),
+                        if (stacked)
+                          FactLines([when, amount], style: muted)
+                        else
+                          Text(when, style: muted),
+                      ],
+                    ),
+                  ),
+                  if (!stacked) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      amount,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
   }
 }
 

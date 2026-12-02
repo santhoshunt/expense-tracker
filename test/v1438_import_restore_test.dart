@@ -201,7 +201,7 @@ void main() {
         expect(json, isNot(contains('QUILLFERN')));
         expect(json, isNot(contains('XX3141')));
         final data = jsonDecode(json) as Map<String, dynamic>;
-        expect(data['version'], 37);
+        expect(data['version'], 38);
         expect(data['discardedImports'], hasLength(1));
 
         SharedPreferences.setMockInitialValues({});
@@ -534,7 +534,7 @@ void main() {
       expect(await p.addSavedTag('Diwali', null), isTrue);
       final data =
           jsonDecode(jsonEncode(p.exportData())) as Map<String, dynamic>;
-      expect(data['version'], 37);
+      expect(data['version'], 38);
 
       SharedPreferences.setMockInitialValues({});
       final phone = await fresh();
@@ -759,7 +759,7 @@ void main() {
       await p.saveFilter(trip('flt_1_0', 'Hill trip'));
       final data =
           jsonDecode(jsonEncode(p.exportData())) as Map<String, dynamic>;
-      expect(data['version'], 37);
+      expect(data['version'], 38);
       expect(data['savedFilters'], [trip('flt_1_0', 'Hill trip').toJson()]);
 
       SharedPreferences.setMockInitialValues({});

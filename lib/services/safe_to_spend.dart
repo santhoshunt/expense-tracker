@@ -1,3 +1,4 @@
+import '../models/emi_plan.dart';
 import '../models/reminder.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -69,7 +70,9 @@ class DueBill {
   /// The reminder's id; null for a detected payment.
   final String? reminderId;
 
-  /// A card EMI instalment's plan id; only the Ahead series holds these.
+  /// A card EMI plan's id: on the Ahead series, an instalment; in the
+  /// Monthly budget's bills ([emiChargesDue]), a bill's charges the app
+  /// records itself on its date.
   final String? emiPlanId;
   const DueBill({
     required this.due,
@@ -179,6 +182,49 @@ List<DueBill> billsDue(
   return out;
 }
 
+/// The charges of card EMI bills dated in [now]'s month that the charges
+/// run has still to record ([FinanceProvider.postDueEmiCharges]): on an
+/// open credit card, a bill [EmiPlan.billsToCharge] names by the month's
+/// end, with charges of a paisa or more. A bill dated today or earlier
+/// stays until the run records it, however long that waits (a load
+/// warning holds the run back). The amount is the charges alone, rounded
+/// as the run rounds: the purchase already counted as spending. Once the
+/// run records the row, which then counts as spent, the plan's handled
+/// date leaves the bill out of this list. Soonest first. The Ahead series
+/// never reads these: it steps by the whole bill on its own.
+List<DueBill> emiChargesDue(FinanceProvider finance, {required DateTime now}) {
+  final monthEnd = DateTime(
+    now.year,
+    now.month,
+    daysInMonth(now.year, now.month),
+  );
+  final out = <DueBill>[];
+  for (final card in finance.accounts) {
+    // A closed card's bills are dealt with and get no row.
+    if (!card.isCard || card.isClosed) continue;
+    for (final plan in card.emiPlans) {
+      for (final bill in plan.billsToCharge(monthEnd)) {
+        // A bill missed in an earlier month counts in that month's spend.
+        if (bill.date.year != now.year || bill.date.month != now.month) {
+          continue;
+        }
+        final amount = (bill.charges * 100).round() / 100;
+        if (amount < 0.01) continue;
+        out.add(
+          DueBill(
+            due: bill.date,
+            label: emiChargesPayee(plan),
+            amount: amount,
+            emiPlanId: plan.id,
+          ),
+        );
+      }
+    }
+  }
+  out.sort((a, b) => a.due.compareTo(b.due));
+  return out;
+}
+
 /// Whether a row waiting for review counts as money already spent: an
 /// expense, not suspected spam, not a transfer, and counted in totals.
 bool pendingIsSpend(FinanceProvider finance, Tx t) =>
@@ -230,6 +276,11 @@ SafeToSpend? computeSafeToSpend(
     to: DateTime(now.year, now.month, last),
     now: now,
   );
+  // Each after the bills due on or before its date, so their order stays.
+  for (final e in emiChargesDue(finance, now: now)) {
+    final at = dueList.lastIndexWhere((b) => !b.due.isAfter(e.due));
+    dueList.insert(at + 1, e);
+  }
   final bills = dueList.fold(0.0, (s, b) => s + b.amount);
   var pendingMonth = 0.0;
   var pendingToday = 0.0;

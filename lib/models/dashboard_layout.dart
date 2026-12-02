@@ -22,6 +22,8 @@ enum DashboardSection {
   // Ahead
   // The 31-day expected balance: open, so the page leads with it.
   projection(DashboardPage.ahead, 'Expected balance', true),
+  // One row that opens Cockpit's EMIs tab: it never opens in place.
+  cardEmis(DashboardPage.ahead, 'Card EMIs', false),
   upcoming(DashboardPage.ahead, 'Next 7 days', false),
   bigBills(DashboardPage.ahead, 'Big bills ahead', false),
   subscriptions(DashboardPage.ahead, 'Subscriptions', false),
@@ -53,6 +55,10 @@ enum DashboardSection {
   /// too: it shows only in Year view, where the month sections above it
   /// step aside. Overview never folds.
   final bool openByDefault;
+
+  /// A row that opens another page rather than folding open (Card EMIs):
+  /// it has no starts open or folded setting.
+  bool get isLink => this == cardEmis;
 
   /// [p]'s sections in their default order.
   static List<DashboardSection> of(DashboardPage p) => [

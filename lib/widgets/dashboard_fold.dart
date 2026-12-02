@@ -41,6 +41,10 @@ class DashboardFold extends StatefulWidget {
   final bool first;
   final bool last;
 
+  /// Set, the row is a way somewhere else rather than a fold: a tap calls
+  /// it, the chevron points right and the summary always shows.
+  final VoidCallback? onTap;
+
   /// The space above a [first] row: the page's gap at the top of the page,
   /// [AppSpace.gap] between one card and the next.
   final double gapAbove;
@@ -56,6 +60,7 @@ class DashboardFold extends StatefulWidget {
     this.memoryFor,
     this.first = true,
     this.last = true,
+    this.onTap,
     this.gapAbove = AppSpace.gap + 6,
   });
 
@@ -107,16 +112,22 @@ class _DashboardFoldState extends State<DashboardFold> {
   @override
   Widget build(BuildContext context) => _grouped(context);
 
-  Widget _chevron(BuildContext context, double size) => AnimatedRotation(
-    turns: widget.open ? 0 : 0.5,
-    duration: motionDuration(context, const Duration(milliseconds: 250)),
-    curve: Curves.easeOutCubic,
-    child: Icon(
-      Icons.expand_less,
-      size: size,
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
-    ),
-  );
+  Widget _chevron(BuildContext context, double size) => widget.onTap != null
+      ? Icon(
+          Icons.chevron_right,
+          size: size,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        )
+      : AnimatedRotation(
+          turns: widget.open ? 0 : 0.5,
+          duration: motionDuration(context, const Duration(milliseconds: 250)),
+          curve: Curves.easeOutCubic,
+          child: Icon(
+            Icons.expand_less,
+            size: size,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        );
 
   Widget _grouped(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -131,6 +142,7 @@ class _DashboardFoldState extends State<DashboardFold> {
       :gapAbove,
     ) = widget;
     final line = widget.summary;
+    final link = widget.onTap;
     return Padding(
       // A card's first row keeps its gap above it.
       padding: EdgeInsets.only(top: first ? gapAbove : 0),
@@ -144,9 +156,14 @@ class _DashboardFoldState extends State<DashboardFold> {
               // Its own node: an open body's text must not merge into it.
               container: true,
               button: true,
-              expanded: open,
+              expanded: link == null ? open : null,
+              // A link reads as one button: its title and its line.
+              label: link == null ? null : [title, ?line].join('\n'),
+              excludeSemantics: link != null,
+              // Excluding drops the InkWell's own tap: it goes here.
+              onTap: link,
               child: InkWell(
-                onTap: () => onChanged(!open),
+                onTap: link ?? () => onChanged(!open),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 52),
                   // 2dp above and below: an open heading's 48dp tip keeps the
@@ -185,7 +202,7 @@ class _DashboardFoldState extends State<DashboardFold> {
                                     InfoTipTarget(size: 48, child: tip),
                                 ],
                               ),
-                              if (!open && line != null)
+                              if ((!open || link != null) && line != null)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 2),
                                   child: Text(
