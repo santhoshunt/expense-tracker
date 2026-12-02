@@ -1,4 +1,6 @@
+import '../models/account.dart';
 import '../models/dashboard_layout.dart' show kAheadDays;
+import '../models/emi_plan.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../utils/dates.dart';
@@ -80,6 +82,9 @@ class ForwardSeries {
   /// Spend items from a reminder.
   double get spendReminders =>
       _sum((i) => i.kind == ForwardKind.spend && i.bill.reminderId != null);
+
+  /// Card EMI instalments billed in the window.
+  double get cardEmi => _sum((i) => i.bill.emiPlanId != null);
 
   double get savings => _sum((i) => i.kind == ForwardKind.savings);
   double get income => _sum((i) => i.kind == ForwardKind.income);
@@ -264,6 +269,78 @@ ForwardSeries buildForwardSeries(
           DueBill(due: due, label: r.name, amount: amount, reminderId: r.id),
           kind,
           r.categoryId,
+        ),
+      );
+    }
+  }
+
+  // A card EMI bill joins its card's outstanding, and leaves net balance,
+  // on its bill date: its part of the purchase, and its interest, fee and
+  // GST as the row the app records that day. A known bill from tomorrow
+  // on, never a budget's spending. Cards with no known outstanding count
+  // in no net balance. Each step is what the card's due (outstanding less
+  // the EMI not billed yet it holds out, [FinanceProvider.emiHeldFor])
+  // moves by that day, so where the rule holds less than the whole bill
+  // the step is what the app's own Due will do.
+  final byCard = <String, List<({Account card, EmiPlan plan})>>{};
+  for (final e in finance.activeCardEmiPlans) {
+    (byCard[e.card.id] ??= []).add(e);
+  }
+  for (final entries in byCard.values) {
+    final card = entries.first.card;
+    var owed = finance.accountOutstanding(card)!;
+    // Each plan's amount not billed as the bills come; held out by the
+    // same rule as Due ([FinanceProvider.emiHeldFor]). The charges rows to
+    // come are rows since the source and make no plan's purchase newer.
+    final unbilled = {for (final e in entries) e.plan.id: e.plan.unbilled(now)};
+    // A plan's purchase dated after today joins the outstanding on its
+    // date, and the plan is held from then. The purchase itself is not an
+    // item: the series leaves out rows dated after today.
+    final countedLate = <String, double>{};
+    double dueNow() =>
+        owed -
+        (finance.emiHeldFor(
+              card,
+              unbilledOf: (p) => unbilled[p.id] ?? 0,
+              owed: owed,
+              countedLate: countedLate,
+            ) ??
+            0);
+    final rowsComing = [
+      for (final r in finance.emiRowsComing(card))
+        if (!day(r.date).isAfter(end)) r,
+    ];
+    final coming = [
+      for (final e in entries)
+        for (final bill in e.plan.bills)
+          if (bill.date.isAfter(today) && !bill.date.isAfter(end))
+            (plan: e.plan, bill: bill),
+    ]..sort((a, b) => a.bill.date.compareTo(b.bill.date));
+    for (final (:plan, :bill) in coming) {
+      for (final r in rowsComing.toList()) {
+        if (day(r.date).isAfter(bill.date)) continue;
+        owed += r.amount;
+        countedLate[r.plan.id] = r.amount;
+        rowsComing.remove(r);
+      }
+      final before = dueNow();
+      unbilled[plan.id] = unbilled[plan.id]! - bill.principalPart;
+      owed += bill.charges;
+      final step = dueNow() - before;
+      if (step < 0.005) continue;
+      final label = plan.label.trim();
+      items.add(
+        ForwardItem(
+          DueBill(
+            due: bill.date,
+            label: label.isEmpty
+                ? '${card.name} EMI'
+                : '$label EMI · ${card.name}',
+            amount: step,
+            emiPlanId: plan.id,
+          ),
+          ForwardKind.spend,
+          kCardBillCategoryId,
         ),
       );
     }

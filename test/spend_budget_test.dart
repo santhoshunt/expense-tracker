@@ -321,7 +321,7 @@ void main() {
 
       expect(
         find.text(
-          '${fmtDateCompact(start)} to ${fmtDateCompact(plus(start, 91))} · '
+          '${fmtDateCompact(start)} till ${fmtDateCompact(plus(start, 91))} · '
           '92 days',
         ),
         findsOneWidget,

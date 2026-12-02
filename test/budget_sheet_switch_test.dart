@@ -405,7 +405,7 @@ void main() {
       final mmm = DateFormat('MMM');
       expect(
         find.text(
-          '6 months: ${mmm.format(monthsAgo(5))} to ${mmm.format(thisMonth)}',
+          '6 months: ${mmm.format(monthsAgo(5))} till ${mmm.format(thisMonth)}',
         ),
         findsOneWidget,
       );

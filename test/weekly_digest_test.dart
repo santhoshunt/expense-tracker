@@ -259,8 +259,8 @@ void main() {
   });
 
   test('the note names the week', () {
-    expect(weekRangeLabel(DateTime(2026, 10, 12)), '12 to 18 Oct');
-    expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep to 4 Oct');
+    expect(weekRangeLabel(DateTime(2026, 10, 12)), '12 till 18 Oct');
+    expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep till 4 Oct');
   });
 
   group('the note payload', () {

@@ -153,7 +153,7 @@ void main() {
         csv.split('\r\n').first,
         endsWith(
           ',payee,acctKind,smsAt,splitId,guessed,noCashback,smsMerchant,'
-          'rewardGroup,rewardPickedAt,receivedMs',
+          'rewardGroup,rewardPickedAt,receivedMs,emiPlanId',
         ),
       );
       expect(BackupService.txsFromCsv(csv).single.payee, 'Kappa Cafe');
@@ -174,7 +174,7 @@ void main() {
         final t = p.transactions.firstWhere((t) => t.id == id);
         expect(t.payee, 'Kappa Cafe');
         expect(p.rowTitleFor(t), 'Kappa Cafe');
-        expect(p.exportData()['version'], 36);
+        expect(p.exportData()['version'], 37);
         // The stored ledger keeps it across a restart.
         final again = await loaded();
         expect(

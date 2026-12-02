@@ -13,7 +13,7 @@ import 'status_dot.dart';
 
 /// "This month so far"'s tip; the Trends fold heading shows it too.
 const String kPaceTipMessage =
-    'Spending from the 1st to today, against the same days of last month, '
+    'Spending from the 1st till today, against the same days of last month, '
     'so a half-finished month is not measured against a whole one. While '
     "the month runs, the line under the bars gives all of last month's "
     'spending. See chart opens both months day by day.';
@@ -217,13 +217,13 @@ class MonthPaceCard extends StatelessWidget {
         ? prev.reference
         : prev.actual;
     // A shorter last month is taken whole once today passes its length:
-    // on 30 March the reference is all of February, not "1 to 30 Feb".
+    // on 30 March the reference is all of February, not "1 till 30 Feb".
     final prevDays = daysInMonth(c.previousMonth.year, c.previousMonth.month);
     final prevWindow = c.throughDay >= prevDays
         ? 'all of $prevShort'
-        : '1 to ${c.throughDay} $prevShort';
+        : '1 till ${c.throughDay} $prevShort';
     final window = c.partial
-        ? '1 to ${c.throughDay} $short against $prevWindow'
+        ? '1 till ${c.throughDay} $short against $prevWindow'
         : 'All of $short against all of $prevShort';
     // While the month runs, all of last month for scale.
     final fullLine = c.partial && compared && prev.referenceFull > 0

@@ -332,7 +332,7 @@ void main() {
               context,
               subject: subject,
               months: [DateTime(2026, 8), DateTime(2026, 9)],
-              windowLabel: 'Aug to Sep 2026',
+              windowLabel: 'Aug till Sep 2026',
               yearView: false,
             ),
             child: const Text('Open'),

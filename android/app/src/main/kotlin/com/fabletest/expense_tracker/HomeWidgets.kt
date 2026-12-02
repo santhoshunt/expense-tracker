@@ -2059,18 +2059,18 @@ object HomeWidgets {
             ?: all.filter { it.optLong("startDay") > t }.minByOrNull { it.optLong("startDay") }
     }
 
-    /** A trip's dates, longest first: "12 to 16 Dec", "28 Nov to 2 Dec" or
-     * "5 Dec", with the year after it when the trip ends in another year, as
-     * the app's fmtDayRange writes them; then without the year, then with
-     * only the end's month ("28 to 2 Dec"), for a column too narrow. */
+    /** A trip's dates, longest first: "12 till 16 Dec", "28 Nov till 2 Dec"
+     * or "5 Dec", with the year after it when the trip ends in another year,
+     * as the app's fmtDayRange writes them; then without the year, then with
+     * only the end's month ("28 till 2 Dec"), for a column too narrow. */
     private fun tripDates(start: LocalDate, end: LocalDate): List<String> {
         val range = when {
             start == end -> start.format(dayMonth)
             start.year == end.year && start.month == end.month ->
-                "${start.dayOfMonth} to ${end.format(dayMonth)}"
-            else -> "${start.format(dayMonth)} to ${end.format(dayMonth)}"
+                "${start.dayOfMonth} till ${end.format(dayMonth)}"
+            else -> "${start.format(dayMonth)} till ${end.format(dayMonth)}"
         }
-        val short = if (start == end) range else "${start.dayOfMonth} to ${end.format(dayMonth)}"
+        val short = if (start == end) range else "${start.dayOfMonth} till ${end.format(dayMonth)}"
         return listOfNotNull(
             if (end.year != LocalDate.now().year) "$range ${end.year}" else null,
             range,

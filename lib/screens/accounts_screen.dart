@@ -22,6 +22,7 @@ import '../widgets/animated_fold.dart';
 import '../widgets/balance_breakdown.dart';
 import '../widgets/dispose_scope.dart';
 import '../widgets/editor_sheet.dart';
+import '../widgets/emi_plan_editor.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/glossy.dart';
 import '../widgets/grouped_surface.dart';
@@ -699,7 +700,9 @@ class _AccountCard extends StatelessWidget {
     final txCount = finance.balanceTransactionCount(account);
     final orphaned = finance.isOrphanedAccount(account);
     final muted = TextStyle(color: scheme.onSurfaceVariant, fontSize: 12);
-    final double? owed = isCard ? finance.accountOutstanding(account) : null;
+    // What the card owes now; EMI not billed yet gets its own line.
+    final double? owed = isCard ? finance.cardDue(account) : null;
+    final emiFacts = isCard ? cardEmiFacts(finance, account) : null;
     final String figure;
     if (drawsFrom != null) {
       figure = '${fmtMoney(finance.accountSpentThisMonth(account))} this month';
@@ -894,6 +897,8 @@ class _AccountCard extends StatelessWidget {
                                         ),
                                       ),
                               ),
+                            if (!expanded && emiFacts != null)
+                              FactLines(emiFacts, style: muted),
                           ],
                         ),
                       ),
@@ -1062,7 +1067,8 @@ InfoTip _netTip({String? Function()? example}) => InfoTip(
   title: 'Net balance',
   message:
       'Bank and cash balances minus credit card outstanding. Savings, asset '
-      'and wallet accounts are not included.',
+      'and wallet accounts are not included, and neither is the part of a '
+      'card EMI not billed yet.',
   example: example,
 );
 
@@ -1337,10 +1343,20 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
       : perPoint != null
       ? 'Current points'
       : 'Current balance';
+  // The outstanding typed here is the bank's whole figure: an active EMI's
+  // amount not billed yet belongs in it.
+  final emi = isCard ? finance.cardEmiPlansUnbilled(account) : 0.0;
+  final nowLines = [
+    ?_balanceNowLine(finance, account),
+    // Only when the figure looks typed without it: the EMI from before it.
+    if (isCard && finance.cardEmiAboveOutstanding(account))
+      'Include the ${fmtMoney(finance.cardEmiBeforeSource(account))} EMI '
+          'not billed yet.',
+  ];
   final text = await showOneFieldDialog(
     context,
     title: isCard ? 'Set outstanding' : 'Set balance',
-    nowLine: _balanceNowLine(finance, account),
+    nowLine: nowLines.isEmpty ? null : nowLines.join('\n'),
     label: label,
     tip: InfoTip(
       title: label,
@@ -1387,6 +1403,9 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
         ? '${account.displayName} balance cleared'
         : isCard && value < -0.005
         ? '${account.displayName} set to ${fmtMoney(-value)} in credit'
+        // With a plan the figure is the whole one, EMI included.
+        : emi > 0
+        ? '${account.displayName} outstanding set to ${fmtMoney(value)} in all'
         : '${account.displayName} balance set to ${fmtMoney(value)}',
     () => finance.restoreAccount(before),
     icon: Icons.account_balance_wallet_outlined,
@@ -1413,9 +1432,21 @@ String? _balanceNowLine(FinanceProvider finance, Account account) {
   };
   if (source == null) return null;
   // A card below zero is in credit: the bank owes the user.
-  return account.isCard && figure < -0.005
-      ? 'Now ${fmtMoney(-figure)} in credit · $source'
-      : 'Now ${fmtMoney(figure)} · $source';
+  if (account.isCard && figure < -0.005) {
+    return 'Now ${fmtMoney(-figure)} in credit · $source';
+  }
+  // With an EMI the figure here is the whole one, the EMI not billed yet
+  // inside it; the card shows only what is due. A line each: joined, the
+  // three wrap with a dot left at a line's end.
+  final emi = account.isCard ? finance.cardEmiUnbilled(account) ?? 0 : 0.0;
+  if (emi > 0.005) {
+    return [
+      'Now ${fmtMoney(figure)} in all',
+      '${fmtMoney(emi)} of it EMI not billed yet',
+      '${source[0].toUpperCase()}${source.substring(1)}',
+    ].join('\n');
+  }
+  return 'Now ${fmtMoney(figure)} · $source';
 }
 
 /// Count cash: the cash in hand now re-anchors a Cash account's balance
@@ -1733,7 +1764,7 @@ String _dayOrdinal(int d) {
 
 /// The line under the statement and due day pickers: the next bill the
 /// picked days give, and with a statement day the cycle it covers ("Next
-/// bill due Sat 6 Dec, for 19 Oct to 18 Nov").
+/// bill due Sat 6 Dec, for 19 Oct till 18 Nov").
 String cardCyclePreview(
   Account account,
   int? statementDay,
@@ -1833,7 +1864,7 @@ Future<void> showCardCycleDialog(BuildContext context, Account account) async {
                       title: 'Payment due day',
                       message:
                           'The due day sets the bill due reminder. Days 29 '
-                          'to 31 fall on the last day of a shorter month.',
+                          'till 31 fall on the last day of a shorter month.',
                     ),
                   ],
                 ),
@@ -1883,7 +1914,10 @@ class _CardFigures extends StatelessWidget {
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
     final scheme = Theme.of(context).colorScheme;
-    final outstanding = finance.accountOutstanding(account);
+    // What the card owes now, EMI not billed yet left out; the bar and
+    // Available below keep the bank's whole figure, which it has blocked.
+    final outstanding = finance.cardDue(account);
+    final emiLine = cardEmiWholeLine(finance, account);
     final available = finance.accountAvailable(account);
     final limit = finance.accountCreditLimit(account);
     final p = finance.accountProvenance(account);
@@ -1956,6 +1990,47 @@ class _CardFigures extends StatelessWidget {
             ),
           ),
         ] else ...[
+          if (emiLine != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              emiLine,
+              key: const ValueKey('card-emi-whole'),
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+            ),
+          ],
+          if (cardEmiCappedLine(finance, account) case final capped?) ...[
+            const SizedBox(height: 4),
+            // The remedy is one tap away: the line opens Set outstanding.
+            Semantics(
+              button: true,
+              child: InkWell(
+                key: const ValueKey('card-emi-capped'),
+                borderRadius: BorderRadius.circular(AppRadius.control),
+                onTap: () => showSetBalanceDialog(context, account),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          capped,
+                          style: TextStyle(
+                            color: scheme.onSurfaceVariant,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
           // Same "how was this calculated" line the bank tiles carry.
           Text(
@@ -2104,6 +2179,10 @@ class _CardFigures extends StatelessWidget {
               );
             },
           ),
+        ],
+        if (finance.activeEmiPlans(account).isNotEmpty) ...[
+          const SizedBox(height: 10),
+          EmiPlansSection(card: account),
         ],
       ],
     );
@@ -2298,6 +2377,8 @@ class _AccountMenu extends StatelessWidget {
             showCardCycleDialog(context, account);
           case 'rewards':
             openCardRewards(context, account.id);
+          case 'emi':
+            showEmiPlanEditor(context, card: account);
           case 'balance':
             showSetBalanceDialog(context, account);
           case 'merge':
@@ -2361,6 +2442,8 @@ class _AccountMenu extends StatelessWidget {
                 ),
               if (account.isCard)
                 const PopupMenuItem(value: 'rewards', child: Text('Rewards…')),
+              if (account.isCard)
+                const PopupMenuItem(value: 'emi', child: Text('Add EMI plan…')),
               if (account.isDebitCard)
                 const PopupMenuItem(value: 'draws', child: Text('Draws from…')),
               // A linked debit card has no balance of its own to set.

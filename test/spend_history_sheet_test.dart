@@ -80,7 +80,7 @@ void main() {
                     context,
                     subject: subject,
                     months: months,
-                    windowLabel: yearView ? '2025' : '12 months to Dec 2025',
+                    windowLabel: yearView ? '2025' : '12 months till Dec 2025',
                     yearView: yearView,
                     icon: Icons.restaurant,
                     color: Colors.orange,
@@ -105,8 +105,8 @@ void main() {
     expect(find.text('Food & Dining'), findsOneWidget);
     // The records start in March: the months before it are left out, and
     // the window says so.
-    expect(find.text('12 months to Dec 2025'), findsNothing);
-    expect(find.text('Mar to December 2025'), findsOneWidget);
+    expect(find.text('12 months till Dec 2025'), findsNothing);
+    expect(find.text('Mar till December 2025'), findsOneWidget);
     expect(
       tester.widget<MonthlyBarChart>(find.byType(MonthlyBarChart)).months,
       [for (var m = 3; m <= 12; m++) DateTime(2025, m)],
@@ -137,7 +137,7 @@ void main() {
       date: DateTime(2024, 6, 3),
     );
     await open(tester, p);
-    expect(find.text('12 months to Dec 2025'), findsOneWidget);
+    expect(find.text('12 months till Dec 2025'), findsOneWidget);
     expect(
       tester.widget<MonthlyBarChart>(find.byType(MonthlyBarChart)).months,
       months,

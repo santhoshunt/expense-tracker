@@ -81,7 +81,8 @@ List<UpcomingItem> buildUpcomingItems(
   for (final a in finance.openAccounts) {
     final s = cardBillStatus(a, now);
     if (s == null) continue;
-    final out = finance.accountOutstanding(a);
+    // What the card owes now: EMI not billed yet is no part of a bill.
+    final out = finance.cardDue(a);
     if (out == null || out <= 0) continue;
     items.add(
       UpcomingItem(

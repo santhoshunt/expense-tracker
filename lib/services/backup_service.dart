@@ -243,6 +243,9 @@ class BackupService {
     // (Tx.receivedAt); empty on manual rows and older imports. A rescan
     // recognises the alert by it, so a restore must keep it.
     'receivedMs',
+    // The card EMI plan a charges row records (Tx.emiPlanId); usually
+    // empty.
+    'emiPlanId',
   ];
 
   /// A split's people as one CSV cell:
@@ -463,6 +466,7 @@ class BackupService {
                 : t.rewardPickedAt?.toIso8601String() ?? '',
           ),
           t.receivedAt?.millisecondsSinceEpoch.toString() ?? '',
+          _csvEscape(t.emiPlanId ?? ''),
         ].join(','),
       );
     }
@@ -648,6 +652,8 @@ class BackupService {
     // Older files lack it; their imported rows are recognised on a rescan
     // by their date, as before.
     final receivedMsCol = col('receivedms');
+    // Older files lack it; no row of theirs is a card EMI's charges.
+    final emiPlanIdCol = col('emiplanid');
     final kinds = <String, String>{};
 
     String cell(List<String> r, int? c) {
@@ -786,6 +792,10 @@ class BackupService {
                   ms.abs() <= 8640000000000000 =>
             DateTime.fromMillisecondsSinceEpoch(ms),
           _ => null,
+        },
+        emiPlanId: switch (cell(r, emiPlanIdCol)) {
+          '' => null,
+          final p => p,
         },
       );
       final kind = cell(r, acctKindCol).toLowerCase();
@@ -1239,7 +1249,8 @@ class BackupService {
                     if (finance.linkedAccountOf(a) case final bank?)
                       'via ${bank.displayName}'
                     else if (a.isCard)
-                      switch (finance.accountOutstanding(a)) {
+                      // What it owes now, EMI not billed yet left out.
+                      switch (finance.cardDue(a)) {
                         null => 'owed —',
                         // Below zero the bank owes the user.
                         final o when o < -0.005 =>
@@ -1284,6 +1295,11 @@ class BackupService {
               _netLine(
                 'In savings & assets (not liquid)',
                 _money.format(finance.savingsBalanceTotal),
+              ),
+            if (finance.cardEmiUnbilledTotal > 0)
+              _netLine(
+                'Card EMI not billed yet (not in net balance)',
+                _money.format(finance.cardEmiUnbilledTotal),
               ),
           ],
           if (catEntries.isNotEmpty) ...[

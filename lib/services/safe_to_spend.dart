@@ -68,12 +68,16 @@ class DueBill {
 
   /// The reminder's id; null for a detected payment.
   final String? reminderId;
+
+  /// A card EMI instalment's plan id; only the Ahead series holds these.
+  final String? emiPlanId;
   const DueBill({
     required this.due,
     required this.label,
     required this.amount,
     this.patternKey,
     this.reminderId,
+    this.emiPlanId,
   });
 }
 

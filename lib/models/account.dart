@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'card_rewards.dart';
+import 'emi_plan.dart';
 
 /// A bank account, credit card or savings instrument (RD/FD/PPF) the app
 /// tracks money against.
@@ -147,6 +148,10 @@ class Account {
   /// ([FinanceProvider.defaultCashAccount]). At most one is set.
   final bool cashDefault;
 
+  /// Credit cards only: purchases repaid in monthly instalments. Their
+  /// part not billed yet stays out of what the card shows as due.
+  final List<EmiPlan> emiPlans;
+
   Account({
     required this.id,
     required this.name,
@@ -169,6 +174,7 @@ class Account {
     this.linkedAccountId,
     this.rewards,
     this.cashDefault = false,
+    this.emiPlans = const [],
   });
 
   /// Credit cards only: debit cards have no limit, outstanding or bill.
@@ -242,6 +248,7 @@ class Account {
     CardRewards? rewards,
     bool clearRewards = false,
     bool? cashDefault,
+    List<EmiPlan>? emiPlans,
   }) => Account(
     id: id,
     name: name ?? this.name,
@@ -274,6 +281,7 @@ class Account {
         : (linkedAccountId ?? this.linkedAccountId),
     rewards: clearRewards ? null : (rewards ?? this.rewards),
     cashDefault: cashDefault ?? this.cashDefault,
+    emiPlans: emiPlans ?? this.emiPlans,
   );
 
   Map<String, dynamic> toJson() => {
@@ -299,6 +307,7 @@ class Account {
     if (linkedAccountId != null) 'linkedAccountId': linkedAccountId,
     if (rewards != null) 'rewards': rewards!.toJson(),
     if (cashDefault) 'cashDefault': true,
+    if (emiPlans.isNotEmpty) 'emiPlans': [for (final p in emiPlans) p.toJson()],
   };
 
   factory Account.fromJson(Map<String, dynamic> json) {
@@ -350,6 +359,11 @@ class Account {
         idPrefix: '${json['id']}-',
       ),
       cashDefault: json['cashDefault'] == true,
+      // An unreadable plan is dropped; the account still loads.
+      emiPlans: List.unmodifiable([
+        if (json['emiPlans'] case final List plans)
+          for (final p in plans) ?EmiPlan.tryFromJson(p),
+      ]),
     );
   }
 

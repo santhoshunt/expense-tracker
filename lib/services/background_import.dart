@@ -211,6 +211,13 @@ Future<BackgroundImportResult> runBackgroundImport(
       // The import itself still ran; the next open retries these.
       debugPrint('Background reminder entries failed: $e');
     }
+    // Card EMI bills' interest, fee and GST, on the same terms, and on
+    // their own: one failing never stops the other.
+    try {
+      await finance.postDueEmiCharges(at);
+    } catch (e) {
+      debugPrint('Background card EMI charges failed: $e');
+    }
   }
   final full = await _fullPassDue(
     trigger,

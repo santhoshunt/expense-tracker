@@ -74,6 +74,10 @@ class RecurringHit {
 /// user's note steps in — so a consistent note ("EB bill") turns otherwise
 /// anonymous imported payments into a detectable pattern.
 String? recurringKeyOf(Tx t) {
+  // A card EMI's charges row is the bank's charge on a known schedule, not
+  // a payment to a merchant: no pattern, subscription or guess grows from
+  // it, and the Ahead tab already holds its bills.
+  if (t.emiPlanId != null) return null;
   final identity = merchantIdentityOf(t);
   return identity == null ? null : '${t.type.name}|$identity';
 }
@@ -93,6 +97,7 @@ String? merchantIdentityOf(Tx t) {
 /// Subscriptions path (and the pin prune that keeps its marks) reads it, so
 /// spend paths never see a savings pattern.
 String? subscriptionKeyOf(Tx t) {
+  if (t.emiPlanId != null) return null;
   if (t.type != TxType.expense ||
       t.suspectedSpam ||
       t.categoryId == kCardBillCategoryId ||

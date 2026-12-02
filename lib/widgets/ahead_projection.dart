@@ -823,6 +823,8 @@ class _Totals extends StatelessWidget {
           joinFacts([
             'From ${fmtMoneyWhole(headline)} today',
             if (waiting > 0) 'waiting for review ${fmtMoneyWhole(-waiting)}',
+            if (series.cardEmi > 0)
+              'card EMI bills ${fmtMoneyWhole(-series.cardEmi)}',
             if (income > 0) '${allSalary ? 'salary' : 'income'} $incomeText',
           ]),
           style: muted,
@@ -1149,7 +1151,7 @@ class _DayRows extends StatelessWidget {
     Widget quiet(int from, int to) {
       final label = from == to
           ? '${_dayLabel(series, from)} · nothing due'
-          : '${_dayLabel(series, from)} to ${_dayLabel(series, to)} · '
+          : '${_dayLabel(series, from)} till ${_dayLabel(series, to)} · '
                 'nothing due';
       final balance = days[to].balance;
       return frame(

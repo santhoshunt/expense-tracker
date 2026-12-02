@@ -429,7 +429,7 @@ Future<void> showBudgetDetailSheet(
                           // they are no longer the last six.
                           label: Text(
                             '${months.length} months: '
-                            '${shortMonthFormat.format(months.first)} to '
+                            '${shortMonthFormat.format(months.first)} till '
                             '${shortMonthFormat.format(months.last)}',
                             style: Theme.of(ctx).textTheme.titleSmall,
                           ),

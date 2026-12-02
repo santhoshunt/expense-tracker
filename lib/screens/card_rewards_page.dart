@@ -84,14 +84,14 @@ String rewardEstimateLine(Account card, RewardEstimate e) {
   return e.capped ? '$figure · capped' : figure;
 }
 
-/// The muted line under the estimate: "Cycle 16 Oct to 15 Nov · last cycle
+/// The muted line under the estimate: "Cycle 16 Oct till 15 Nov · last cycle
 /// ₹290", or "Last month ₹290" for a card with no statement day.
 String rewardCycleLine(Account card, CardCycle cycle, RewardEstimate last) {
   final earned = card.rewards?.unit == RewardUnit.points
       ? fmtPoints(last.earned)
       : fmtMoneyWhole(last.earned);
   if (card.statementDay == null) return 'Last month $earned';
-  return 'Cycle ${fmtDateCompact(cycle.start)} to '
+  return 'Cycle ${fmtDateCompact(cycle.start)} till '
       '${fmtDateCompact(cycle.end)} · last cycle $earned';
 }
 

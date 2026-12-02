@@ -152,7 +152,7 @@ void main() {
     final day = DateTime.now().day;
     final lastDay = DateTime(now.year, now.month + 1, 0).day;
     expect(
-      inPace(find.textContaining(day < lastDay ? '1 to $day ' : 'All of ')),
+      inPace(find.textContaining(day < lastDay ? '1 till $day ' : 'All of ')),
       findsOneWidget,
     );
     // The headline and this month's bar.

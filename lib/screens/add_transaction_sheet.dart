@@ -20,6 +20,7 @@ import '../widgets/animated_fold.dart';
 import '../widgets/date_time_picker.dart';
 import '../widgets/dialog_expander.dart';
 import '../widgets/editor_sheet.dart';
+import '../widgets/emi_plan_editor.dart';
 import '../widgets/grouped_surface.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/motion.dart';
@@ -953,17 +954,23 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           ];
     // An account change also moves `manual:<id>` keys between accounts,
     // which a row snapshot cannot put back: the accounts it touches, whole.
-    final movedKeys =
+    final movedIds =
         isEditing && _accountId != null && _accountId != _initialAccountId
         ? {
             for (final t in finance.withSplitSiblings([widget.existing!.id]))
-              'manual:${t.id}',
+              t.id,
           }
         : const <String>{};
+    final movedKeys = {for (final id in movedIds) 'manual:$id'};
+    // The card holding an EMI plan made from a moved row: the plan moves
+    // with it, and the Undo must bring it back.
     final accountsBefore = [
       if (movedKeys.isNotEmpty)
         for (final a in finance.accounts)
-          if (a.id == _accountId || a.keys.any(movedKeys.contains)) a,
+          if (a.id == _accountId ||
+              a.keys.any(movedKeys.contains) ||
+              a.emiPlans.any((p) => movedIds.contains(p.sourceTxId)))
+            a,
     ];
     // A refund link made or undone in this sheet after it opened; the
     // snapshot the sheet started from does not have it.
@@ -1401,6 +1408,70 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     ];
   }
 
+  /// Under the account, on a saved expense on a credit card: "Pay in
+  /// instalments (EMI)" opens the EMI editor filled from the row, or "Open
+  /// EMI plan" opens the plan made from it, on whichever card holds it
+  /// now. On an EMI's own charges row, "Open EMI plan" opens its plan
+  /// while it exists. The row as saved decides, so the changes are saved
+  /// first. A change in the editor leaves this sheet's button out of date,
+  /// so the sheet closes and the toasts go where a delete's would, as the
+  /// split editor does.
+  List<Widget> _emiButton(BuildContext context) {
+    if (!isEditing || _kind != _EntryKind.expense) return const [];
+    final finance = context.watch<FinanceProvider>();
+    final tx = _live(finance);
+    // Never on a split.
+    if (tx == null || tx.type != TxType.expense || tx.splitId != null) {
+      return const [];
+    }
+    final charges = tx.emiPlanId;
+    final made = charges != null
+        ? finance.emiPlanById(charges)
+        : finance.emiPlanForTx(tx.id);
+    if (charges != null && made == null) return const [];
+    final card = made?.card ?? finance.accountForKey(tx.acctKey);
+    if (card == null || !card.isCard) return const [];
+    return [
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          key: const ValueKey('tx-emi'),
+          onPressed: _busy
+              ? null
+              : () async {
+                  if (_fingerprint() != _initialFingerprint) {
+                    showAppToast(context, 'Save your changes first');
+                    return;
+                  }
+                  final navigator = Navigator.of(context);
+                  final route = ModalRoute.of(context);
+                  final changed = await showEmiPlanEditor(
+                    context,
+                    card: card,
+                    existing: made?.plan,
+                    label: finance.rowTitleFor(tx) ?? tx.category.label,
+                    amount: tx.amount,
+                    purchaseDate: tx.date,
+                    // Only a new plan is made from this row; an existing
+                    // one keeps its own source, none included.
+                    sourceTxId: made == null ? tx.id : null,
+                    messenger: _outerMessenger(),
+                  );
+                  if (changed) _close(navigator, route);
+                },
+          // No side padding: the icon lines up with the fields above.
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+          ),
+          icon: const Icon(Icons.calendar_month_outlined, size: 18),
+          label: Text(
+            made == null ? 'Pay in instalments (EMI)' : 'Open EMI plan',
+          ),
+        ),
+      ),
+    ];
+  }
+
   /// Opens the split editor for [tx]. A change there leaves this sheet's
   /// fields describing a row that no longer exists as shown, so the sheet
   /// closes, and the Undo goes where a delete's would.
@@ -1442,6 +1513,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     if (_type != TxType.expense) return null;
     final e = widget.existing;
     if (e != null && finance.isSplitPart(e)) return null;
+    // A card EMI's interest, fee and GST earn nothing (earnsOnCard).
+    if (e?.emiPlanId != null) return null;
     final split = e != null && e.splitId != null;
     final categories = split
         ? [
@@ -3079,6 +3152,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                                       );
                                     },
                                   ),
+                                ..._emiButton(context),
                               ],
                             ),
                           );

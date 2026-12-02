@@ -167,6 +167,24 @@ Future<void> showBalanceBreakdownSheet(
                           amount: fmtMoney(finance.savingsBalanceTotal),
                         ),
                       ],
+                      // Beside net balance, never in it: billed a month at
+                      // a time. Opens Accounts on its Credit cards filter.
+                      if (finance.cardEmiUnbilledTotal > 0) ...[
+                        const SizedBox(height: 8),
+                        BreakdownRow(
+                          icon: Icons.credit_card,
+                          color: AppColors.of(ctx).orange,
+                          label: 'Card EMI not billed yet (not in net balance)',
+                          amount: fmtMoney(finance.cardEmiUnbilledTotal),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            AppNav.instance.openAccounts(
+                              context,
+                              type: AccountType.creditCard,
+                            );
+                          },
+                        ),
+                      ],
                     ] else ...[
                       BreakdownRow(
                         icon: Icons.arrow_downward,

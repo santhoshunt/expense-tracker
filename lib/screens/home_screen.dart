@@ -35,6 +35,7 @@ import '../utils/dates.dart' show addCalendarDays;
 import '../utils/format.dart';
 import '../utils/haptics.dart';
 import '../widgets/editor_sheet.dart';
+import '../widgets/emi_plan_editor.dart' show showEmiChargesToast;
 import '../widgets/glossy.dart';
 import '../widgets/lock_gate.dart';
 import '../widgets/motion.dart';
@@ -283,7 +284,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               categoryId: categoryId,
               range: range,
               rangeCounted: true,
-              // "12 to 18 Dec", as the trip shows it.
+              // "12 till 18 Dec", as the trip shows it.
               rangeLabel: fmtDayRange(range, DateTime.now()),
             ),
     );
@@ -1043,40 +1044,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return found ?? home;
   }
 
-  /// Records the expenses Add it for me reminders owe up to today, with a
-  /// toast whose Remove deletes them (the occurrences stay done, so they
-  /// are not added again). Background imports do the same silently.
+  /// Records the expenses Add it for me reminders owe up to today, and the
+  /// charges of card EMI bills billed by today, with a toast whose Remove
+  /// deletes them (the occurrences stay done, so they are not added
+  /// again). Background imports do the same silently.
   Future<void> _postDueReminders() async {
     if (!mounted) return;
     final finance = context.read<FinanceProvider>();
     // A ledger that failed to load must not be written to.
     if (finance.loadWarnings.isNotEmpty) return;
-    final messenger = ScaffoldMessenger.of(context);
-    final List<String> ids;
-    try {
-      ids = await finance.postDueReminders(DateTime.now());
-    } catch (e) {
-      debugPrint('Reminder entries failed: $e');
-      return;
-    }
-    if (ids.isEmpty) return;
-    final wanted = ids.toSet();
-    final rows = [
-      for (final t in finance.transactions)
-        if (wanted.contains(t.id)) t,
-    ];
-    final message = rows.length == 1
-        ? 'Added ${rows.first.note} ${fmtMoney(rows.first.amount)} from its '
-              'reminder'
-        : 'Added ${ids.length} entries from reminders';
-    showAppToastOn(
-      messenger,
-      message,
-      tone: AppToastTone.success,
-      icon: Icons.event_repeat,
-      actionLabel: 'Remove',
-      onAction: () => finance.deleteTransactions(ids),
-      duration: const Duration(seconds: 6),
+    await postDueEntries(
+      ScaffoldMessenger.of(context),
+      finance,
+      DateTime.now(),
     );
   }
 
@@ -1631,4 +1611,60 @@ class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
       ),
     );
   }
+}
+
+/// Records the expenses Add it for me reminders owe up to [now], then the
+/// card EMI charges due by then, and says so with one toast whose Remove
+/// deletes what was added (the occurrences stay done, so nothing is added
+/// again). A failed EMI run never costs the reminders their toast.
+/// [emiCharges] stands in for [FinanceProvider.postDueEmiCharges] in
+/// tests.
+Future<void> postDueEntries(
+  ScaffoldMessengerState messenger,
+  FinanceProvider finance,
+  DateTime now, {
+  Future<List<String>> Function(DateTime now)? emiCharges,
+}) async {
+  final List<String> ids;
+  try {
+    ids = await finance.postDueReminders(now);
+  } catch (e) {
+    debugPrint('Reminder entries failed: $e');
+    return;
+  }
+  var emiIds = const <String>[];
+  try {
+    // Card EMI bills' interest, fee and GST, on the same terms.
+    emiIds = await (emiCharges ?? finance.postDueEmiCharges)(now);
+  } catch (e) {
+    debugPrint('Card EMI charges failed: $e');
+  }
+  if (ids.isEmpty) {
+    showEmiChargesToast(messenger, finance, emiIds);
+    return;
+  }
+  final all = [...ids, ...emiIds];
+  final String message;
+  if (emiIds.isNotEmpty) {
+    message = 'Added ${all.length} entries from reminders and card EMIs';
+  } else {
+    final wanted = ids.toSet();
+    final rows = [
+      for (final t in finance.transactions)
+        if (wanted.contains(t.id)) t,
+    ];
+    message = rows.length == 1
+        ? 'Added ${rows.first.note} ${fmtMoney(rows.first.amount)} from its '
+              'reminder'
+        : 'Added ${ids.length} entries from reminders';
+  }
+  showAppToastOn(
+    messenger,
+    message,
+    tone: AppToastTone.success,
+    icon: Icons.event_repeat,
+    actionLabel: 'Remove',
+    onAction: () => finance.deleteTransactions(all),
+    duration: const Duration(seconds: 6),
+  );
 }

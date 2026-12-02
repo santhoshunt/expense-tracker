@@ -42,34 +42,41 @@ void main() {
       'Rs.450.00 spent on card XX7731 at KETTLE NOOK on 05-09-26. '
       'Avl lmt Rs.20,000.00';
 
-  Tx smsRow({String id = 's1', String body = alertBody, String merchant = ''}) =>
-      Tx(
-        id: id,
-        type: TxType.expense,
-        categoryId: 'food',
-        amount: 450,
-        note: '',
-        smsBody: body,
-        smsMerchant: merchant,
-        date: DateTime(2026, 9, 5, 12),
-        source: TxSource.sms,
-        sender: 'VM-KTLBNK',
-        acctKey: 'KTL:7731',
-      );
+  Tx smsRow({
+    String id = 's1',
+    String body = alertBody,
+    String merchant = '',
+  }) => Tx(
+    id: id,
+    type: TxType.expense,
+    categoryId: 'food',
+    amount: 450,
+    note: '',
+    smsBody: body,
+    smsMerchant: merchant,
+    date: DateTime(2026, 9, 5, 12),
+    source: TxSource.sms,
+    sender: 'VM-KTLBNK',
+    acctKey: 'KTL:7731',
+  );
 
-  Tx manualRow(String id, {String note = 'tea', String? rewardGroup,
-          DateTime? pickedAt, double? balanceAfter}) =>
-      Tx(
-        id: id,
-        type: TxType.expense,
-        categoryId: 'food',
-        amount: 120,
-        note: note,
-        date: DateTime(2026, 9, 6, 12),
-        rewardGroup: rewardGroup,
-        rewardPickedAt: pickedAt,
-        balanceAfter: balanceAfter,
-      );
+  Tx manualRow(
+    String id, {
+    String note = 'tea',
+    String? rewardGroup,
+    DateTime? pickedAt,
+    double? balanceAfter,
+  }) => Tx(
+    id: id,
+    type: TxType.expense,
+    categoryId: 'food',
+    amount: 120,
+    note: note,
+    date: DateTime(2026, 9, 6, 12),
+    rewardGroup: rewardGroup,
+    rewardPickedAt: pickedAt,
+    balanceAfter: balanceAfter,
+  );
 
   group('a CSV round trip', () {
     test('keeps the merchant of an SMS row and a reward pick', () async {
@@ -113,9 +120,10 @@ void main() {
 
     test('a pick time with no pick is not read', () {
       final csv = BackupService.buildCsvOf([manualRow('m1')]).replaceFirst(
-        // rewardGroup, rewardPickedAt, then the empty receivedMs (v2.3.4).
-        RegExp(r'"","",$', multiLine: true),
-        '"","2026-09-06T13:15:00.000",',
+        // rewardGroup, rewardPickedAt, then the empty receivedMs (v2.3.4)
+        // and emiPlanId (v2.3.8).
+        RegExp(r'"","",,""$', multiLine: true),
+        '"","2026-09-06T13:15:00.000",,""',
       );
       final back = BackupService.txsFromCsv(csv).single;
       expect(back.rewardGroup, isNull);
@@ -127,17 +135,18 @@ void main() {
         smsRow(),
         manualRow('m1', rewardGroup: 'grp_dining'),
       ]);
-      // The three, and receivedMs that v2.3.4 appended after them.
-      String dropLast4(String line) {
+      // The three, and receivedMs (v2.3.4) and emiPlanId (v2.3.8) appended
+      // after them.
+      String dropLast5(String line) {
         var end = line.length;
-        for (var i = 0; i < 4; i++) {
+        for (var i = 0; i < 5; i++) {
           end = line.lastIndexOf(',', end - 1);
         }
         return line.substring(0, end);
       }
 
       final old = [
-        for (final line in csv.split('\r\n')) dropLast4(line),
+        for (final line in csv.split('\r\n')) dropLast5(line),
       ].join('\r\n');
       expect(old.split('\r\n').first, endsWith(',noCashback'));
       final back = {for (final t in BackupService.txsFromCsv(old)) t.id: t};
@@ -244,7 +253,10 @@ void main() {
         s.mode == ThemeMode.light ? ThemeMode.dark : ThemeMode.light,
       );
       await s.setAlertThreshold(80, false);
-      expect(logs.where((l) => l.startsWith('Settings persist failed')), isEmpty);
+      expect(
+        logs.where((l) => l.startsWith('Settings persist failed')),
+        isEmpty,
+      );
     });
   });
 

@@ -85,6 +85,8 @@ List<PairSuggestion> suggestTransferPairs(
     if (t.isSplit || t.categoryId == kRepaidToMeCategoryId) continue;
     // A category split's part is one share of a payment, never a whole leg.
     if (t.splitId != null) continue;
+    // A card EMI's charges row is a bank charge, never a leg of a move.
+    if (t.emiPlanId != null) continue;
     // A refund pays back a purchase; the same amount reaching another
     // account is not the other leg of a move.
     if (t.type == TxType.income &&

@@ -573,6 +573,11 @@ class Tx {
   /// kept, and with no pick; it clears with [rewardGroup].
   final DateTime? rewardPickedAt;
 
+  /// On a row the app recorded for a card EMI bill's interest, fee and
+  /// GST: the plan's id (EmiPlan.id). Such a row is a bank charge, not a
+  /// payment to a merchant. Null everywhere else.
+  final String? emiPlanId;
+
   const Tx({
     required this.id,
     required this.type,
@@ -607,6 +612,7 @@ class Tx {
     this.cashbackOff = false,
     this.rewardGroup,
     this.rewardPickedAt,
+    this.emiPlanId,
   });
 
   /// The date period figures use: [countIn] when set, else [date].
@@ -690,6 +696,7 @@ class Tx {
       cashbackOff: cashbackOff,
       rewardGroup: rewardGroup,
       rewardPickedAt: rewardPickedAt,
+      emiPlanId: emiPlanId,
     );
   }
 
@@ -780,6 +787,8 @@ class Tx {
     rewardPickedAt: clearRewardGroup
         ? null
         : (rewardPickedAt ?? this.rewardPickedAt),
+    // Carried verbatim: it names who recorded the row.
+    emiPlanId: emiPlanId,
   );
 
   Map<String, dynamic> toJson() => {
@@ -818,6 +827,7 @@ class Tx {
     if (rewardGroup != null) 'rewardGroup': rewardGroup,
     if (rewardGroup != null && rewardPickedAt != null)
       'rewardPickedAt': rewardPickedAt!.toIso8601String(),
+    if (emiPlanId != null) 'emiPlanId': emiPlanId,
   };
 
   factory Tx.fromJson(Map<String, dynamic> json) {
@@ -888,6 +898,9 @@ class Tx {
         final String s => DateTime.tryParse(s),
         _ => null,
       },
+      emiPlanId: json['emiPlanId'] is String
+          ? json['emiPlanId'] as String
+          : null,
     );
   }
 }

@@ -384,7 +384,7 @@ class NotificationService {
   }
 
   /// Schedules the Monday note that [week]'s digest is ready, replacing any
-  /// pending one (same id). [weekLabel] names its dates ("12 to 18 Oct").
+  /// pending one (same id). [weekLabel] names its dates ("12 till 18 Oct").
   /// No amounts, for the same reasons as [scheduleRecap], which this
   /// mirrors. The payload carries [week], so a late tap still opens it.
   Future<void> scheduleWeeklyDigest(

@@ -229,7 +229,8 @@ class UpcomingMonitor {
         // close the due date sits.
         final s = cardBillStatus(a, clock);
         if (s == null || s.phase != CardBillPhase.billed) continue;
-        final out = finance.accountOutstanding(a);
+        // As the card's Next 7 days row: EMI not billed yet is not due.
+        final out = finance.cardDue(a);
         if (out == null || out <= 0) continue;
         if (s.daysUntil > cardWindowDays) continue;
         final text = notificationText(NoteKind.cardBill, (

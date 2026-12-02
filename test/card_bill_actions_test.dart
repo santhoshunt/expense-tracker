@@ -277,7 +277,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        'The due day sets the bill due reminder. Days 29 to 31 fall on the '
+        'The due day sets the bill due reminder. Days 29 till 31 fall on the '
         'last day of a shorter month.',
       ),
       findsOneWidget,

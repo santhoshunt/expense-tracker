@@ -230,9 +230,9 @@ List<double?> usualWeekByDay(FinanceProvider finance, DateTime weekStart) {
   ];
 }
 
-/// The week's dates as the note names them: "12 to 18 Oct", or
-/// "28 Sep to 4 Oct" across a month end. [withWeekday] names the days too,
-/// as the digest sheet does: "Mon 12 to Sun 18 Oct".
+/// The week's dates as the note names them: "12 till 18 Oct", or
+/// "28 Sep till 4 Oct" across a month end. [withWeekday] names the days
+/// too, as the digest sheet does: "Mon 12 till Sun 18 Oct".
 String weekRangeLabel(DateTime week, {bool withWeekday = false}) {
   final start = weekStartOf(week);
   final end = DateTime(start.year, start.month, start.day + 6);
@@ -241,7 +241,7 @@ String weekRangeLabel(DateTime week, {bool withWeekday = false}) {
   final from = start.month == end.month
       ? day.format(start)
       : dMmm.format(start);
-  return '$from to ${dMmm.format(end)}';
+  return '$from till ${dMmm.format(end)}';
 }
 
 // Made once rather than on every label: building a DateFormat parses its

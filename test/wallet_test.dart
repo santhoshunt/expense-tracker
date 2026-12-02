@@ -375,7 +375,7 @@ void main() {
       final p = await loaded();
       await walletWithSpend(p, counted: true, points: true);
       final data = jsonDecode(jsonEncode(p.exportData()));
-      expect(data['version'], 36);
+      expect(data['version'], 37);
       final q = await loaded();
       await q.importData(data as Map<String, dynamic>, replace: true);
       final a = q.accounts.single;
@@ -448,7 +448,7 @@ void main() {
         endsWith(
           ',countIn,walletCounted,unseen,refundOf,payee,acctKind,smsAt,'
           'splitId,guessed,noCashback,smsMerchant,rewardGroup,rewardPickedAt,'
-          'receivedMs',
+          'receivedMs,emiPlanId',
         ),
       );
       expect(BackupService.txsFromCsv(csv).single.walletCounted, isTrue);

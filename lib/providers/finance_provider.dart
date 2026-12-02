@@ -12,6 +12,7 @@ import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/category_group.dart';
 import '../models/default_rules.dart';
+import '../models/emi_plan.dart';
 import '../models/import_rule.dart';
 import '../models/reminder.dart';
 import '../models/saved_filter.dart';
@@ -194,6 +195,19 @@ class _AccountFigures {
   final double? creditLimit;
   final bool limitIsEstimated;
   final double? outstanding;
+
+  /// [outstanding] as its source stated it, before the rows since that
+  /// source: the typed figure, or the one a bank alert gave. Null with
+  /// [outstanding].
+  final double? sourceOutstanding;
+
+  /// Cards only: the rows counted on top of that source, by id, so
+  /// [outstanding] is [sourceOutstanding] plus their movement.
+  final Map<String, Tx> idsAfterSource;
+
+  /// Cards with EMI plans only: this card's rows the figures do not count
+  /// yet, by id: waiting for review, or dated after today.
+  final Map<String, Tx> idsNotCounted;
   final double? available;
   final double spentThisMonth;
   final int txCount;
@@ -217,6 +231,9 @@ class _AccountFigures {
     required this.creditLimit,
     required this.limitIsEstimated,
     required this.outstanding,
+    required this.sourceOutstanding,
+    required this.idsAfterSource,
+    required this.idsNotCounted,
     required this.available,
     required this.spentThisMonth,
     required this.txCount,
@@ -3167,6 +3184,8 @@ class FinanceProvider extends ChangeNotifier {
         countIn: anchor.countIn,
         walletCounted: anchor.walletCounted,
         tags: anchor.tags,
+        // A card EMI's charges stay its charges when split.
+        emiPlanId: anchor.emiPlanId,
       );
       _transactions.add(asPart(part, parts[k]));
       afterIds.add(part.id);
@@ -4916,8 +4935,10 @@ class FinanceProvider extends ChangeNotifier {
     final out = <String>[];
     final seen = <String>{};
     for (final t in transactions) {
+      // A card EMI's charges row names no payee the user would type.
       if ((t.source != TxSource.manual && t.payee.trim().isEmpty) ||
           t.type != type ||
+          t.emiPlanId != null ||
           isTransferCategory(t.categoryId)) {
         continue;
       }
@@ -5258,6 +5279,93 @@ class FinanceProvider extends ChangeNotifier {
     return added;
   }
 
+  /// Records each card EMI bill's interest, fee and GST as spending: one
+  /// row on the card, on the bill's date, marked with [Tx.emiPlanId], for
+  /// each bill [EmiPlan.billsToCharge] names: dated today or earlier, on
+  /// or after the setup day, in a calendar month after
+  /// [EmiPlan.chargedThrough]. That date then moves to the bill's, so a
+  /// second run, or a row the user deleted, adds nothing, whatever later
+  /// edits do to the schedule. A bill the card already holds a charges row
+  /// for on its date gets no second one: a row of this plan, or of a plan
+  /// gone from every card with the same amount to the paisa (a plan made
+  /// again). A closed card's bills are dealt with and get no row. Runs
+  /// where Add it for me reminders post ([postDueReminders]) and after a
+  /// plan is saved. Returns the ids of the rows it added.
+  Future<List<String>> postDueEmiCharges(DateTime now) async {
+    final added = <String>[];
+    var changed = false;
+    final livePlans = {
+      for (final a in _accounts)
+        for (final p in a.emiPlans) p.id,
+    };
+    String dayKey(String? cardId, DateTime d) =>
+        '$cardId|${d.year}-${d.month}-${d.day}';
+    // The charges rows already there, by card and date.
+    final recorded = <String, List<Tx>>{};
+    for (final t in _transactions) {
+      if (t.emiPlanId == null) continue;
+      (recorded[dayKey(_keyIndex[t.acctKey], t.date)] ??= []).add(t);
+    }
+    bool alreadyThere(String cardId, EmiPlan p, DateTime d, double amount) =>
+        (recorded[dayKey(cardId, d)] ?? const <Tx>[]).any(
+          (t) =>
+              t.emiPlanId == p.id ||
+              (!livePlans.contains(t.emiPlanId) &&
+                  (t.amount * 100).round() == (amount * 100).round()),
+        );
+    for (var ai = 0; ai < _accounts.length; ai++) {
+      final card = _accounts[ai];
+      if (!card.isCard || card.emiPlans.isEmpty) continue;
+      var plansChanged = false;
+      final plans = <EmiPlan>[];
+      for (final p in card.emiPlans) {
+        final due = p.billsToCharge(now);
+        if (due.isEmpty) {
+          plans.add(p);
+          continue;
+        }
+        for (final bill in due) {
+          final amount = _paise(bill.charges);
+          // A no-cost EMI's bills have nothing to record, and a bill
+          // already recorded (a plan made again, a merge) is not twice.
+          if (card.isClosed ||
+              amount < 0.01 ||
+              alreadyThere(card.id, p, bill.date, amount)) {
+            continue;
+          }
+          final id = _newId();
+          _transactions.add(
+            Tx(
+              id: id,
+              type: TxType.expense,
+              categoryId: kEmiChargesCategoryId,
+              amount: amount,
+              note: emiChargesNote(bill),
+              payee: emiChargesPayee(p),
+              date: bill.date,
+              emiPlanId: p.id,
+            ),
+          );
+          _assignInPlace(_transactions.length - 1, ai);
+          (recorded[dayKey(card.id, bill.date)] ??= []).add(_transactions.last);
+          added.add(id);
+        }
+        plans.add(p.copyWith(chargedThrough: due.last.date));
+        plansChanged = true;
+      }
+      if (!plansChanged) continue;
+      // After the rows: assigning them gave the card their keys.
+      _accounts[ai] = _accounts[ai].copyWith(
+        emiPlans: List.unmodifiable(plans),
+      );
+      changed = true;
+    }
+    if (!changed) return added;
+    notifyListeners();
+    await _persist(tx: added.isNotEmpty, accounts: true, accountsFirst: true);
+    return added;
+  }
+
   /// Marks a plain reminder paid when one of [rows] is its payment: money
   /// out of the same amount (to the rupee) dated from 15 days before to 7
   /// days after a due date not yet marked. Each row pays at most one
@@ -5285,7 +5393,11 @@ class FinanceProvider extends ChangeNotifier {
     // the alert (its anchor); its other parts pay nothing.
     Map<String, ({Tx anchor, double total})>? splits;
     for (final row in ordered) {
-      if (row.type != TxType.expense || row.suspectedSpam || row.pending) {
+      // A card EMI's charges row pays no reminder: it is the app's own.
+      if (row.type != TxType.expense ||
+          row.suspectedSpam ||
+          row.pending ||
+          row.emiPlanId != null) {
         continue;
       }
       var t = row;
@@ -6058,10 +6170,14 @@ class FinanceProvider extends ChangeNotifier {
     };
     var deltaAfterAnchor = 0.0;
     var rowsAfterAnchor = 0;
+    // On a card, which rows count on top of each source: an EMI plan made
+    // from one of them arrived after the figure ([cardEmiUnbilled]).
+    final idsAfterAnchor = <String, Tx>{};
     for (var i = anchorIndex + 1; i < txs.length; i++) {
       if (splitsInAnchor.contains(txs[i].splitId)) continue;
       deltaAfterAnchor += signed(txs[i]);
       rowsAfterAnchor++;
+      if (acc.isCard) idsAfterAnchor[txs[i].id] = txs[i];
     }
 
     // A manual figure with no timestamp (possible in a hand-edited or older
@@ -6079,13 +6195,25 @@ class FinanceProvider extends ChangeNotifier {
 
     var deltaAfterManual = 0.0;
     var rowsAfterManual = 0;
+    final idsAfterManual = <String, Tx>{};
     if (manualIsNewer) {
       for (final t in txs) {
         if (!t.date.isAfter(manualAt)) continue;
         deltaAfterManual += signed(t);
         rowsAfterManual++;
+        if (acc.isCard) idsAfterManual[t.id] = t;
       }
     }
+    // A plan made from one of these holds nothing until its row counts
+    // ([emiHeldFor]).
+    final idsNotCounted = <String, Tx>{
+      if (acc.isCard && acc.emiPlans.isNotEmpty) ...{
+        for (final t in all)
+          if (!t.date.isBefore(endOfToday)) t.id: t,
+        for (final t in pendingTransactions)
+          if (_keyIndex[t.acctKey] == acc.id) t.id: t,
+      },
+    };
 
     final limitIsEstimated = acc.creditLimit == null;
     final limit = acc.creditLimit ?? maxSeen;
@@ -6123,11 +6251,17 @@ class FinanceProvider extends ChangeNotifier {
         limitIsEstimated && anchor != null && anchor.balanceAfter == maxSeen;
 
     final double? outstanding;
+    // The outstanding as its source stated it, and the rows counted on top
+    // of it: what a card EMI's amount not billed yet is held against.
+    double? sourceOutstanding;
+    var idsAfterSource = const <String, Tx>{};
     OutstandingBlocker? outstandingBlocker;
     if (manualIsNewer) {
       // No floor: below zero the card is in credit, as when a refund lands
       // after the bill was paid in full.
       outstanding = acc.manualBalance! - deltaAfterManual;
+      sourceOutstanding = acc.manualBalance!;
+      idsAfterSource = idsAfterManual;
     } else if (limit == null || anchor == null || limitCollapsed) {
       outstanding = null;
       // Cards only — a bank reaching this branch is normal, not blocked.
@@ -6143,6 +6277,8 @@ class FinanceProvider extends ChangeNotifier {
       // A user-entered limit lets the card go into credit. A guessed one
       // keeps the floor: below zero there may just mean the guess is low.
       outstanding = limitIsEstimated ? math.max(0.0, owed) : owed;
+      sourceOutstanding = limit - anchor.balanceAfter!;
+      idsAfterSource = idsAfterAnchor;
     }
 
     return _AccountFigures(
@@ -6152,6 +6288,9 @@ class FinanceProvider extends ChangeNotifier {
       creditLimit: limit,
       limitIsEstimated: limitIsEstimated,
       outstanding: outstanding,
+      sourceOutstanding: sourceOutstanding,
+      idsAfterSource: idsAfterSource,
+      idsNotCounted: idsNotCounted,
       // Always the exact complement of outstanding, so the two figures shown
       // on a card can never contradict each other.
       available: (limit == null || outstanding == null)
@@ -6293,27 +6432,311 @@ class FinanceProvider extends ChangeNotifier {
       _cashAccounts.where((a) => a.cashDefault).firstOrNull ??
       _cashAccounts.firstOrNull;
 
-  /// Sum of credit-card outstanding amounts (0 where unknown — see
-  /// [cardsMissingLimit], which counts what this is silently omitting).
-  /// Only cards that owe add to it, so one card in credit never hides
-  /// another card's due.
+  /// The moment account figures are worked out at ([figuresClock]): what
+  /// an EMI plan's months left are counted from on screen.
+  DateTime get figuresNow => figuresClock();
+
+  /// [account]'s EMI plans with an instalment still to be billed, cards
+  /// only.
+  List<EmiPlan> activeEmiPlans(Account account) {
+    final acc = _accountsById[account.id] ?? account;
+    if (!acc.isCard) return const [];
+    final now = figuresClock();
+    return [
+      for (final p in acc.emiPlans)
+        if (p.isActive(now)) p,
+    ];
+  }
+
+  /// What [account]'s EMI plans have not billed yet, as the plans state it:
+  /// the figure Set outstanding asks the user to include.
+  double cardEmiPlansUnbilled(Account account) {
+    final now = figuresClock();
+    return _paise(
+      activeEmiPlans(account).fold(0.0, (s, p) => s + p.unbilled(now)),
+    );
+  }
+
+  /// [account]'s outstanding as its source stated it (the typed figure, or
+  /// a bank alert's), before the rows since; null when unknown.
+  double? cardSourceOutstanding(Account account) =>
+      _figures(account).sourceOutstanding;
+
+  /// The part of a card's outstanding that is EMI not billed yet, left out
+  /// of what it owes now ([emiHeldFor] on the figures as they stand). Null
+  /// when the outstanding is unknown.
+  double? cardEmiUnbilled(Account account) => emiHeldFor(account);
+
+  /// How much of a card's outstanding is held out as EMI not billed yet,
+  /// the one rule Due and the Ahead tab share. With S the outstanding as
+  /// its source stated it and O the running figure:
+  /// - a plan made from a row counted after the source (the purchase came
+  ///   in after the figure) is held in full, never above that row's
+  ///   amount (a split row's parts on this card counted after the source,
+  ///   all together);
+  /// - a plan made from a row on this card the figures do not count yet
+  ///   (waiting for review, or dated after today) holds nothing till it
+  ///   counts;
+  /// - every other plan (bought before the source, from another card's
+  ///   row, from a row gone, or from none) is held only as far as S;
+  /// - the two together never above O, so an EMI never pushes Due below
+  ///   zero: a card is in credit only when O is.
+  /// [unbilledOf] and [owed] stand in for each plan's amount not billed
+  /// and O while the Ahead tab steps through the bills to come;
+  /// [countedLate] holds, by plan id, the purchase amount of a plan whose
+  /// row the Ahead tab has stepped past the date of. Null when the
+  /// outstanding is unknown.
+  double? emiHeldFor(
+    Account account, {
+    double Function(EmiPlan plan)? unbilledOf,
+    double? owed,
+    Map<String, double> countedLate = const {},
+  }) {
+    final f = _figures(account);
+    final o = owed ?? f.outstanding;
+    final s = f.sourceOutstanding;
+    if (f.outstanding == null || o == null || s == null) return null;
+    final now = figuresClock();
+    final u = unbilledOf ?? (EmiPlan p) => p.unbilled(now);
+    var after = 0.0;
+    var before = 0.0;
+    for (final p in activeEmiPlans(account)) {
+      final row = countedLate[p.id] ?? _emiRowAfterSource(f, p.sourceTxId);
+      if (row != null) {
+        after += math.min(u(p), row);
+      } else if (!f.idsNotCounted.containsKey(p.sourceTxId)) {
+        before += u(p);
+      }
+    }
+    return math.min(
+      after + math.min(before, math.max(0.0, s)),
+      math.max(0.0, o),
+    );
+  }
+
+  /// The amount not billed yet of [account]'s plans from before its
+  /// outstanding's source ([emiHeldFor]): what a typed figure should have
+  /// included.
+  double cardEmiBeforeSource(Account account) {
+    final f = _figures(account);
+    final now = figuresClock();
+    return _paise(
+      activeEmiPlans(account)
+          .where(
+            (p) =>
+                !f.idsAfterSource.containsKey(p.sourceTxId) &&
+                !f.idsNotCounted.containsKey(p.sourceTxId),
+          )
+          .fold(0.0, (s, p) => s + p.unbilled(now)),
+    );
+  }
+
+  /// The purchase amount a plan made from row [id] is held to when that
+  /// row is counted after its card's source ([emiHeldFor]): with a split
+  /// row, its parts on the card counted after the source together. Null
+  /// when the row is not one of them.
+  double? _emiRowAfterSource(_AccountFigures f, String? id) {
+    final row = f.idsAfterSource[id];
+    if (row == null) return null;
+    final sid = row.splitId;
+    if (sid == null) return row.amount;
+    return f.idsAfterSource.values
+        .where((t) => t.splitId == sid)
+        .fold<double>(0, (s, t) => s + t.amount);
+  }
+
+  /// The rows on [card] its figures do not count yet that EMI plans were
+  /// made from, by plan id, with the date each starts to count and the
+  /// amount it adds then (a split row's parts on the card together). The
+  /// Ahead tab steps them in ([emiHeldFor]'s countedLate). Rows waiting for
+  /// review have no date to count from and are left out.
+  List<({EmiPlan plan, DateTime date, double amount})> emiRowsComing(
+    Account card,
+  ) {
+    final f = _figures(card);
+    return [
+      for (final p in activeEmiPlans(card))
+        if (f.idsNotCounted[p.sourceTxId] case final row? when !row.pending)
+          (
+            plan: p,
+            date: row.date,
+            amount: row.splitId == null
+                ? row.amount
+                : f.idsNotCounted.values
+                      .where((t) => !t.pending && t.splitId == row.splitId)
+                      .fold<double>(0, (s, t) => s + t.amount),
+          ),
+    ];
+  }
+
+  /// Whether [account]'s plans from before its outstanding's source have
+  /// more not billed than that figure: a typed figure that left the EMI
+  /// out.
+  bool cardEmiAboveOutstanding(Account account) {
+    final source = cardSourceOutstanding(account);
+    return source != null &&
+        cardEmiBeforeSource(account) - math.max(0.0, source) > 0.005;
+  }
+
+  /// What a card owes now: its outstanding less the EMI not billed yet
+  /// ([cardEmiUnbilled]). What the app shows as the card's outstanding and
+  /// what net balance takes off; below zero (only when the outstanding is)
+  /// the card is in credit.
+  /// [accountOutstanding] stays the bank's whole figure. Null when the
+  /// outstanding is unknown.
+  double? cardDue(Account account) {
+    final out = accountOutstanding(account);
+    if (out == null) return null;
+    return out - (cardEmiUnbilled(account) ?? 0);
+  }
+
+  /// The EMI not billed yet across the cards [cardOutstandingTotal] sums:
+  /// shown beside net balance, never in it.
+  double get cardEmiUnbilledTotal =>
+      _cardTotalAccounts.fold(0.0, (s, a) => s + (cardEmiUnbilled(a) ?? 0));
+
+  /// The active EMI plans behind [cardEmiUnbilledTotal], card by card.
+  List<({Account card, EmiPlan plan})> get activeCardEmiPlans => [
+    for (final a in _cardTotalAccounts)
+      if (accountOutstanding(a) != null)
+        for (final p in activeEmiPlans(a)) (card: a, plan: p),
+  ];
+
+  /// The card and plan made from row [txId], on any card; null when none.
+  ({Account card, EmiPlan plan})? emiPlanForTx(String txId) {
+    for (final a in _accounts) {
+      for (final p in a.emiPlans) {
+        if (p.sourceTxId == txId) return (card: a, plan: p);
+      }
+    }
+    return null;
+  }
+
+  /// The card and plan with id [planId], on any card; null when it is gone.
+  ({Account card, EmiPlan plan})? emiPlanById(String planId) {
+    for (final a in _accounts) {
+      for (final p in a.emiPlans) {
+        if (p.id == planId) return (card: a, plan: p);
+      }
+    }
+    return null;
+  }
+
+  /// A fresh id for a new EMI plan.
+  String newEmiPlanId() =>
+      'emi_${DateTime.now().microsecondsSinceEpoch}_${_acctSeq++}';
+
+  /// Adds [plan] to card [cardId], or replaces the plan with its id there;
+  /// [index] puts a returning plan back where it was. Ignored on any other
+  /// account.
+  Future<void> saveEmiPlan(String cardId, EmiPlan plan, {int? index}) async {
+    final i = _accounts.indexWhere((a) => a.id == cardId);
+    if (i == -1 || !_accounts[i].isCard) return;
+    final plans = [..._accounts[i].emiPlans];
+    final at = plans.indexWhere((p) => p.id == plan.id);
+    if (at != -1) {
+      plans[at] = plan;
+    } else {
+      plans.insert((index ?? plans.length).clamp(0, plans.length), plan);
+    }
+    _accounts[i] = _accounts[i].copyWith(emiPlans: List.unmodifiable(plans));
+    notifyListeners();
+    await _persist(accounts: true);
+  }
+
+  /// Removes plan [planId] from card [cardId]: its whole remaining amount
+  /// is due again, as after a foreclosed or cancelled EMI. Returns the plan
+  /// and its place for an Undo; null when there was none.
+  Future<({EmiPlan plan, int index})?> deleteEmiPlan(
+    String cardId,
+    String planId,
+  ) async {
+    final i = _accounts.indexWhere((a) => a.id == cardId);
+    if (i == -1) return null;
+    final plans = [..._accounts[i].emiPlans];
+    final at = plans.indexWhere((p) => p.id == planId);
+    if (at == -1) return null;
+    final gone = plans.removeAt(at);
+    _accounts[i] = _accounts[i].copyWith(emiPlans: List.unmodifiable(plans));
+    notifyListeners();
+    await _persist(accounts: true);
+    return (plan: gone, index: at);
+  }
+
+  /// [device]'s EMI plans with [from]'s folded in, or null when nothing
+  /// changes or [device] is not a card: a plan [device] lacks is added; one
+  /// both hold keeps [device]'s terms and the later
+  /// [EmiPlan.chargedThrough].
+  static List<EmiPlan>? _mergedEmiPlans(Account device, Account from) {
+    if (!device.isCard || from.emiPlans.isEmpty) return null;
+    final byId = {for (final p in from.emiPlans) p.id: p};
+    var changed = false;
+    final merged = <EmiPlan>[];
+    for (final p in device.emiPlans) {
+      final theirs = byId.remove(p.id)?.chargedThrough;
+      final mine = p.chargedThrough;
+      if (theirs != null && (mine == null || theirs.isAfter(mine))) {
+        merged.add(p.copyWith(chargedThrough: theirs));
+        changed = true;
+      } else {
+        merged.add(p);
+      }
+    }
+    if (byId.isEmpty && !changed) return null;
+    return List.unmodifiable([...merged, ...byId.values]);
+  }
+
+  /// Moves the EMI plans made from rows [txIds] to card [ai] when it is a
+  /// card: the plan follows its purchase. The caller notifies and persists.
+  bool _moveEmiPlansWithRows(Set<String> txIds, int ai) {
+    final to = _accounts[ai];
+    if (!to.isCard) return false;
+    var changed = false;
+    for (var j = 0; j < _accounts.length; j++) {
+      if (j == ai) continue;
+      final a = _accounts[j];
+      final moving = [
+        for (final p in a.emiPlans)
+          if (txIds.contains(p.sourceTxId)) p,
+      ];
+      if (moving.isEmpty) continue;
+      _accounts[j] = a.copyWith(
+        emiPlans: List.unmodifiable([
+          for (final p in a.emiPlans)
+            if (!moving.contains(p)) p,
+        ]),
+      );
+      _accounts[ai] = _accounts[ai].copyWith(
+        emiPlans: List.unmodifiable([..._accounts[ai].emiPlans, ...moving]),
+      );
+      changed = true;
+    }
+    return changed;
+  }
+
+  /// Sum of credit-card amounts due ([cardDue]: outstanding less EMI not
+  /// billed yet; 0 where unknown — see [cardsMissingLimit], which counts
+  /// what this is silently omitting). Only cards that owe add to it, so
+  /// one card in credit never hides another card's due.
   double get cardOutstandingTotal => _cardTotalAccounts.fold(
     0.0,
-    (s, a) => s + math.max(0.0, accountOutstanding(a) ?? 0),
+    (s, a) => s + math.max(0.0, cardDue(a) ?? 0),
   );
 
-  /// What the banks owe back on cards in credit, as a positive sum. A card
-  /// counts only past half a paisa, so rounding never shows "₹0.00".
+  /// What the banks owe back on cards in credit, as a positive sum: each
+  /// card's [cardDue] below zero, so a refund after an EMI card's bill was
+  /// paid shows as credit though the bank's whole figure is still owed. A
+  /// card counts only past half a paisa, so rounding never shows "₹0.00".
   double get cardCreditTotal => _cardTotalAccounts.fold(0.0, (s, a) {
-    final o = accountOutstanding(a) ?? 0;
+    final o = cardDue(a) ?? 0;
     return o < -0.005 ? s - o : s;
   });
 
   /// How many cards owe something: the ones that add more than zero to
-  /// [cardOutstandingTotal]. A card known to owe nothing is not counted.
-  int get cardOutstandingCount => _cardTotalAccounts
-      .where((a) => (accountOutstanding(a) ?? 0) > 0.005)
-      .length;
+  /// [cardOutstandingTotal]. A card known to owe nothing, or only EMI not
+  /// billed yet, is not counted.
+  int get cardOutstandingCount =>
+      _cardTotalAccounts.where((a) => (cardDue(a) ?? 0) > 0.005).length;
 
   /// Open accounts of the kinds [netWorth] is made of: banks, debit cards
   /// linked to none, Cash and credit cards. Emptied accounts and cards with
@@ -6322,8 +6745,9 @@ class FinanceProvider extends ChangeNotifier {
       .where((a) => !a.isClosed && (_isBankLike(a) || a.isCard || a.isCash))
       .length;
 
-  /// Liquid money on hand: bank and cash balances minus card outstanding,
-  /// plus credit on cards.
+  /// Liquid money on hand: bank and cash balances minus what cards owe now
+  /// ([cardOutstandingTotal], EMI not billed yet left out), plus credit on
+  /// cards.
   /// Savings/asset accounts are NOT included — they aren't spendable. The
   /// authoritative figure once accounts exist, since bank-stated balances
   /// don't depend on the SMS history being complete.
@@ -6553,6 +6977,8 @@ class FinanceProvider extends ChangeNotifier {
   /// split part (its anchor earns for it), and [earnsCardRewards].
   bool earnsOnCard(Tx t) =>
       t.type == TxType.expense &&
+      // A card EMI's interest, fee and GST are charges, not purchases.
+      t.emiPlanId == null &&
       !t.cashbackOff &&
       !isSplitPart(t) &&
       earnsCardRewards([
@@ -7207,6 +7633,13 @@ class FinanceProvider extends ChangeNotifier {
         ..._accounts[ti].linkedByHand,
         ..._accounts[si].linkedByHand,
       },
+      // A card's EMI plans go with its rows onto a card.
+      emiPlans: _accounts[ti].isCard
+          ? List.unmodifiable([
+              ..._accounts[ti].emiPlans,
+              ..._accounts[si].emiPlans,
+            ])
+          : null,
     );
     _accounts.removeAt(si);
     // Debit cards drawing from the source draw from the target now when it
@@ -7293,6 +7726,7 @@ class FinanceProvider extends ChangeNotifier {
       }
     }
     if (!changed) return;
+    _moveEmiPlansWithRows(ids, ai);
     notifyListeners();
     await _persist(tx: true, accounts: true, accountsFirst: true);
   }
@@ -7423,6 +7857,7 @@ class FinanceProvider extends ChangeNotifier {
       }
     }
     if (changed > 0) {
+      _moveEmiPlansWithRows(ids, ai);
       notifyListeners();
       await _persist(tx: true, accounts: true, accountsFirst: true);
     }
@@ -9629,6 +10064,8 @@ class FinanceProvider extends ChangeNotifier {
     // v35: card rewards may carry 'wholeHundreds'.
     // v36: SMS transactions may carry 'receivedMs' (when the alert reached
     // the phone, epoch milliseconds).
+    // v37: credit cards may carry 'emiPlans'; transactions may carry
+    // 'emiPlanId' (a card EMI bill's charges).
     'version': _backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
@@ -9680,7 +10117,7 @@ class FinanceProvider extends ChangeNotifier {
 
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
-  static const int _backupVersion = 36;
+  static const int _backupVersion = 37;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.
@@ -10313,8 +10750,23 @@ class FinanceProvider extends ChangeNotifier {
     // Imported account id -> the device account it folded into, so an
     // imported reminder paying from it keeps paying from the same account.
     final foldedInto = <String, String>{};
+    // A card's EMI plans join the device's card: new ids are added, and a
+    // plan on both keeps the larger count of bills dealt with, so no bill
+    // is recorded twice.
+    bool foldPlans(int i, Account from) {
+      final merged = _mergedEmiPlans(_accounts[i], from);
+      if (merged == null) return false;
+      _accounts[i] = _accounts[i].copyWith(emiPlans: merged);
+      return true;
+    }
+
     for (final a in accounts) {
-      if (acctIds.contains(a.id)) continue;
+      if (acctIds.contains(a.id)) {
+        if (foldPlans(_accounts.indexWhere((e) => e.id == a.id), a)) {
+          accountKeysFolded = true;
+        }
+        continue;
+      }
       // A same-class owner first: a wallet sharing one stray key mustn't
       // stop a bank from folding into the device's own bank.
       final sameClass = _accounts.indexWhere(
@@ -10361,6 +10813,7 @@ class FinanceProvider extends ChangeNotifier {
           );
           accountKeysFolded = true;
         }
+        if (foldPlans(ownerIdx, a)) accountKeysFolded = true;
       }
     }
     // Merge categories by id — existing definitions win, like tx/accounts.

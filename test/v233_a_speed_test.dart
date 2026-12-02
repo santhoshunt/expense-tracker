@@ -1324,10 +1324,10 @@ void main() {
         );
         expect(usualWeekByDay(p, start), usualAsBefore(p, start));
       }
-      expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep to 4 Oct');
+      expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep till 4 Oct');
       expect(
         weekRangeLabel(DateTime(2026, 10, 12), withWeekday: true),
-        'Mon 12 to Sun 18 Oct',
+        'Mon 12 till Sun 18 Oct',
       );
     });
 

@@ -420,7 +420,7 @@ void main() {
       final p = await tagged();
       await p.setTagColor('Work', pink);
       final data = p.exportData();
-      expect(data['version'], 36);
+      expect(data['version'], 37);
       final fresh = FinanceProvider();
       await fresh.load();
       await fresh.importData(data, replace: true);

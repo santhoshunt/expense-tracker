@@ -471,7 +471,7 @@ void main() {
     expect(find.textContaining('They show in Next 7 days'), findsOneWidget);
     await tester.tap(find.text('New reminder'));
     await pumpThrough(tester);
-    await expectTip(tester, 'Due day', 'Days 29 to 31 fall');
+    await expectTip(tester, 'Due day', 'Days 29 till 31 fall');
     await expectTip(tester, 'Category', 'Sets the icon and colour');
     // The footnote moved into the Repeats tip; one summary line stays.
     await expectTip(

@@ -59,7 +59,7 @@ Future<void> showSpendHistorySheet(
             : shown.length == 1
             ? fmtMonth(shown.last)
             : '${(shown.first.year == shown.last.year ? shortMonthFormat : shortMonthYearFormat).format(shown.first)} '
-                  'to ${fmtMonth(shown.last)}';
+                  'till ${fmtMonth(shown.last)}';
         final h = buildSpendHistory(
           finance,
           subject: subject,

@@ -182,7 +182,7 @@ class _AppearancePage extends StatelessWidget {
             title: 'Year starts in',
             message:
                 "Where the dashboard's Year view and the year report start. "
-                'April gives the Indian financial year, April to March, '
+                'April gives the Indian financial year, April till March, '
                 'shown as FY 2026-27.',
           ),
         ),
@@ -196,8 +196,8 @@ class _AppearancePage extends StatelessWidget {
           selected: settings.yearStart,
           onChanged: (y) => context.read<SettingsProvider>().setYearStart(y),
           subtitle: (y) => switch (y) {
-            YearStart.january => 'Calendar year, January to December',
-            YearStart.april => 'Financial year, April to March',
+            YearStart.january => 'Calendar year, January till December',
+            YearStart.april => 'Financial year, April till March',
           },
         ),
       ],

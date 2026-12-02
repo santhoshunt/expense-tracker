@@ -871,7 +871,7 @@ class _TripBudgetFormState extends State<_TripBudgetForm> {
             // Wraps at large text on a narrow phone rather than cutting
             // the end date.
             child: Text(
-              '${fmtDateCompact(_range.start)} to '
+              '${fmtDateCompact(_range.start)} till '
               '${fmtDateCompact(_range.end)} · '
               '$days ${days == 1 ? 'day' : 'days'}',
             ),

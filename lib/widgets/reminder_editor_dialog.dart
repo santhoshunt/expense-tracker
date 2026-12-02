@@ -330,7 +330,7 @@ Future<void> showReminderEditor(
               const InfoTip(
                 title: 'Due day',
                 message:
-                    'Days 29 to 31 fall on the last day of shorter months.',
+                    'Days 29 till 31 fall on the last day of shorter months.',
               ),
             ],
           );

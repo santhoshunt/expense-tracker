@@ -61,7 +61,7 @@ void main() {
         endsWith(
           ',walletCounted,unseen,refundOf,payee,acctKind,smsAt,splitId,'
           'guessed,noCashback,smsMerchant,rewardGroup,rewardPickedAt,'
-          'receivedMs',
+          'receivedMs,emiPlanId',
         ),
       );
       final back = {for (final t in BackupService.txsFromCsv(csv)) t.id: t};
@@ -75,17 +75,18 @@ void main() {
       final csv = BackupService.buildCsvOf([row('a', unseen: true)]);
       // The same file as an older build wrote it: no trailing unseen,
       // refundOf, payee, acctKind, smsAt, splitId, guessed, noCashback,
-      // smsMerchant, rewardGroup, rewardPickedAt or receivedMs cell.
-      String dropLast12(String line) {
+      // smsMerchant, rewardGroup, rewardPickedAt, receivedMs or emiPlanId
+      // cell.
+      String dropLast13(String line) {
         var end = line.length;
-        for (var i = 0; i < 12; i++) {
+        for (var i = 0; i < 13; i++) {
           end = line.lastIndexOf(',', end - 1);
         }
         return line.substring(0, end);
       }
 
       final old = [
-        for (final line in csv.split('\r\n')) dropLast12(line),
+        for (final line in csv.split('\r\n')) dropLast13(line),
       ].join('\r\n');
       expect(old.split('\r\n').first, endsWith(',walletCounted'));
       expect(BackupService.txsFromCsv(old).single.unseen, isFalse);
@@ -265,20 +266,20 @@ void main() {
   test('weekRangeLabel names the weekdays when asked', () {
     expect(
       weekRangeLabel(DateTime(2026, 10, 12), withWeekday: true),
-      'Mon 12 to Sun 18 Oct',
+      'Mon 12 till Sun 18 Oct',
     );
     expect(
       weekRangeLabel(DateTime(2026, 9, 28), withWeekday: true),
-      'Mon 28 Sep to Sun 4 Oct',
+      'Mon 28 Sep till Sun 4 Oct',
     );
     // A mid-week day reads as its week.
     expect(
       weekRangeLabel(DateTime(2026, 10, 15), withWeekday: true),
-      'Mon 12 to Sun 18 Oct',
+      'Mon 12 till Sun 18 Oct',
     );
     // The default stays as the Monday note words it.
-    expect(weekRangeLabel(DateTime(2026, 10, 12)), '12 to 18 Oct');
-    expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep to 4 Oct');
+    expect(weekRangeLabel(DateTime(2026, 10, 12)), '12 till 18 Oct');
+    expect(weekRangeLabel(DateTime(2026, 9, 28)), '28 Sep till 4 Oct');
   });
 
   group('FigureTile', () {

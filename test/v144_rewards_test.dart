@@ -471,7 +471,7 @@ void main() {
           cycle,
           const RewardEstimate(earned: 290, capped: false),
         ),
-        'Cycle 16 Oct to 15 Nov · last cycle ₹290',
+        'Cycle 16 Oct till 15 Nov · last cycle ₹290',
       );
       final points = card(
         rewards: const CardRewards(unit: RewardUnit.points, pointValue: 0.25),

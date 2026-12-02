@@ -291,7 +291,7 @@ void main() {
       tester,
     ) async {
       await show(tester, MonthPaceCard(comparison: made()));
-      expect(find.textContaining('1 to 17 Sep'), findsOneWidget);
+      expect(find.textContaining('1 till 17 Sep'), findsOneWidget);
       expect(find.textContaining('August'), findsWidgets);
     });
 

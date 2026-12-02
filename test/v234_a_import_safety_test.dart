@@ -540,9 +540,10 @@ void main() {
       await p.load();
       await p.addImported(_parsedNow());
       final csv = utf8.decode(await BackupService.csvBytes(p));
+      // receivedMs and the emiPlanId column v2.3.8 appended after it.
       final older = [
         for (final line in csv.split('\r\n'))
-          line.substring(0, line.lastIndexOf(',')),
+          line.substring(0, line.lastIndexOf(',', line.lastIndexOf(',') - 1)),
       ].join('\r\n');
       expect(older.split('\r\n').first, endsWith(',rewardPickedAt'));
       final (txs, kinds) = BackupService.csvImportOf(older);
@@ -581,7 +582,8 @@ void main() {
       final back = {for (final t in BackupService.txsFromCsv(csv)) t.id: t};
       expect(back['m1']!.receivedAt, isNull);
       expect(back['s1']!.receivedAt, DateTime(2026, 3, 12, 9, 0, 0, 417));
-      final bad = csv.replaceFirst(RegExp(r',\d+$'), ',soon');
+      // receivedMs, then the empty emiPlanId cell (v2.3.8).
+      final bad = csv.replaceFirst(RegExp(r',\d+,""$'), ',soon,""');
       expect(BackupService.txsFromCsv(bad).last.receivedAt, isNull);
     });
   });

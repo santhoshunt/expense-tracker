@@ -329,7 +329,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
       windowLabel: _yearMode
           ? yearLabel(year, sm)
-          : '12 months to ${fmtMonth(_month)}',
+          : '12 months till ${fmtMonth(_month)}',
       yearView: _yearMode,
       icon: icon,
       color: color,
@@ -1819,7 +1819,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ? 'Months of ${yearLabel(year, sm)}'
           : _month == thisMonth
           ? 'Last 6 months'
-          : '6 months to ${fmtMonth(_month)}';
+          : '6 months till ${fmtMonth(_month)}';
       // The chart's months that have ended and are fully on record: a
       // running month, one before the records, one they start part-way
       // through or one with nothing recorded (an import gap) would drag it
@@ -3641,7 +3641,8 @@ class _BalanceCard extends StatelessWidget {
                               'on credit cards. Savings, wallet and '
                               'closed accounts are left out. A card '
                               'with no '
-                              'known outstanding counts as zero.',
+                              'known outstanding counts as zero. The part '
+                              'of a card EMI not billed yet is left out.',
                           // The balance breakdown sheet's own figures.
                           example: () =>
                               'Now: ${fmtMoney(finance.bankBalanceTotal)} '
