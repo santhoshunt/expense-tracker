@@ -28,37 +28,12 @@ import 'package:expense_tracker/services/upcoming_monitor.dart';
 import 'package:expense_tracker/services/weekly_digest.dart';
 
 import 'background_import_test.dart' show CountingImport;
+import 'ledger_test_files.dart';
 import 'upcoming_monitor_test.dart' show FakeNotifications;
 
-/// The in-memory store, counting writes of the ledger.
-class _CountingStore extends InMemorySharedPreferencesStore {
-  _CountingStore() : super.empty();
-
-  int txWrites = 0;
-
-  @override
-  Future<bool> setValue(String valueType, String key, Object value) {
-    if (key == 'flutter.transactions_v1') txWrites++;
-    return super.setValue(valueType, key, value);
-  }
-}
-
-/// The in-memory store, except that the first write of the ledger reports
-/// false, as Android's commit() does when it cannot write.
-class _FailOnceStore extends InMemorySharedPreferencesStore {
-  _FailOnceStore() : super.empty();
-
-  bool _failed = false;
-
-  @override
-  Future<bool> setValue(String valueType, String key, Object value) async {
-    if (!_failed && key == 'flutter.transactions_v1') {
-      _failed = true;
-      return false;
-    }
-    return super.setValue(valueType, key, value);
-  }
-}
+// Ledger writes are counted, and failed, on the ledger's own files
+// (ledger_test_files.dart): since 2.4.0 the ledger is no longer a
+// preferences key.
 
 /// The in-memory store, except that writing the home-screen widgets'
 /// snapshot throws while [failing], so a widget sync fails.
@@ -452,15 +427,15 @@ void main() {
     }) async {
       final p = await _load(seedValues);
       if (before != null) await before(p);
-      final store = _CountingStore();
-      SharedPreferencesStorePlatform.instance = store;
+      final ledger = await currentLedgerFiles();
+      final savesBefore = ledger.ledgerSaves;
       var notes = 0;
       p.addListener(() => notes++);
       await action(p);
-      final stored = (await store.getAll())['flutter.transactions_v1'];
-      final saved = jsonDecode(stored! as String) as List;
+      final stored = await storedLedger();
+      final saved = jsonDecode(stored!) as List;
       expect(saved, hasLength(p.transactionCount));
-      return (p: p, notes: notes, writes: store.txWrites);
+      return (p: p, notes: notes, writes: ledger.ledgerSaves - savesBefore);
     }
 
     test('recordCardPayment: once, ending as its steps one by one did',
@@ -614,8 +589,9 @@ void main() {
     test('an action that throws still ends its batch', () async {
       final now = DateTime.now();
       final p = await _load(seed(now));
-      final store = _CountingStore();
-      SharedPreferencesStorePlatform.instance = store;
+      final ledger = await currentLedgerFiles();
+      final base = ledger.ledgerSaves;
+      int txWrites() => ledger.ledgerSaves - base;
       var notes = 0;
       p.addListener(() => notes++);
       await expectLater(
@@ -632,7 +608,7 @@ void main() {
         throwsStateError,
       );
       expect(notes, 1);
-      expect(store.txWrites, 1);
+      expect(txWrites(), 1);
       // Closed: the next change tells and saves at once.
       await p.addTransaction(
         type: TxType.expense,
@@ -642,15 +618,16 @@ void main() {
         date: now.subtract(const Duration(minutes: 4)),
       );
       expect(notes, 2);
-      expect(store.txWrites, 2);
+      expect(txWrites(), 2);
     });
 
     test('a change made outside the action, while it waits, notifies and '
         'saves at once', () async {
       final now = DateTime.now();
       final p = await _load(seed(now));
-      final store = _CountingStore();
-      SharedPreferencesStorePlatform.instance = store;
+      final ledger = await currentLedgerFiles();
+      final base = ledger.ledgerSaves;
+      int txWrites() => ledger.ledgerSaves - base;
       var notes = 0;
       p.addListener(() => notes++);
       final gate = Completer<void>();
@@ -681,11 +658,11 @@ void main() {
         date: now.subtract(const Duration(minutes: 3)),
       );
       expect(notes, 1);
-      expect(store.txWrites, 1);
+      expect(txWrites(), 1);
       gate.complete();
       await action;
       expect(notes, 2);
-      expect(store.txWrites, 2);
+      expect(txWrites(), 2);
       expect(p.transactions.where((t) => t.note.startsWith('inside')), hasLength(2));
     });
 
@@ -693,7 +670,8 @@ void main() {
         () async {
       final now = DateTime.now();
       final p = await _load(seed(now));
-      SharedPreferencesStorePlatform.instance = _FailOnceStore();
+      // The next ledger write fails, as Android's commit() could.
+      (await currentLedgerFiles()).failNextSaves = 1;
       await p.recordCardPayment(
         accountId: 'acct_card',
         amount: 2500,

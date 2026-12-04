@@ -9,6 +9,8 @@ import 'package:expense_tracker/providers/finance_provider.dart';
 import 'package:expense_tracker/services/backup_service.dart';
 import 'package:expense_tracker/utils/format.dart';
 
+import 'ledger_test_files.dart';
+
 /// Who owes you: people on split bills, the rules that keep them honest on
 /// every write, the running balances, the settle and link actions, and the
 /// backups that carry them.
@@ -344,8 +346,9 @@ void main() {
       final p = await loaded();
       expect(row(p, 'old').myShare, isNull);
       expect(row(p, 'old').people, isEmpty);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('transactions_v1'), isNot(contains('myShare')));
+      final stored = await storedLedger();
+      expect(stored, isNotNull);
+      expect(stored, isNot(contains('myShare')));
     });
 
     test('imports and restores go through the same rules', () async {

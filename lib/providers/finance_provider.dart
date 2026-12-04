@@ -24,6 +24,7 @@ import '../services/card_bill.dart';
 import '../services/card_rewards.dart';
 import '../services/category_guess.dart';
 import '../services/import_health.dart' show kImportHealthKey;
+import '../services/ledger_store.dart';
 import '../services/recurring_detector.dart';
 import '../services/refund_matching.dart';
 import '../services/reminder_schedule.dart';
@@ -1612,8 +1613,11 @@ class FinanceProvider extends ChangeNotifier {
     // them. The next save writes only what loaded, and without the copy the
     // rest would be gone for good. Like the ledger's copy has always been,
     // it is rewritten on every load that fails.
-    Future<void> Function() copyOf(String key, String raw) =>
-        () => prefs.setString('${key}_corrupt', raw);
+    // The ledger's copy goes where the ledger lives: its own folder once
+    // the ledger has moved there.
+    Future<void> Function() copyOf(String key, String raw) => key == _txKey
+        ? () => _ledger.quarantine(prefs, raw)
+        : () => prefs.setString('${key}_corrupt', raw);
     // Some entries were left out: the user is told, and the bytes are kept.
     // Called last in a decode, so a later throw cannot add a second warning.
     Future<void> partly(String name, String key, String raw) async {
@@ -1623,7 +1627,17 @@ class FinanceProvider extends ChangeNotifier {
       } catch (_) {}
     }
 
-    final txRaw = prefs.getString(_txKey);
+    // The store settles where the ledger is read from (its own files, or
+    // the preferences key until they hold it) before anything decodes, so
+    // the copy of unreadable bytes goes to the right place.
+    final ledger = await _ledger.open(prefs);
+    if (ledger.failed) {
+      // No readable copy, or the files cannot be reached: never an empty
+      // ledger that looks whole.
+      _transactions.clear();
+      _loadWarnings.add('transactions');
+    }
+    final txRaw = ledger.payload;
     if (txRaw != null) {
       await _guardedLoad(
         'transactions',
@@ -1640,6 +1654,14 @@ class FinanceProvider extends ChangeNotifier {
         _transactions.clear,
         quarantine: copyOf(_txKey, txRaw),
       );
+      // Read from a copy other than ledger.json (the backup, a temporary
+      // file, the copy made at the move): rows saved after it are missing,
+      // as with a partly read ledger. Added once: a copy that also had
+      // rows left out already carries the warning. Its file stays, so no
+      // second copy is made.
+      if (ledger.stale && _loadedWhole('transactions')) {
+        _loadWarnings.add('some transactions');
+      }
     }
     final rulesRaw = prefs.getString(_rulesKey);
     if (rulesRaw != null) {
@@ -2485,6 +2507,15 @@ class FinanceProvider extends ChangeNotifier {
     return await compute(jsonDecode, raw, debugLabel: 'decodeTxBlob') as List;
   }
 
+  /// Where the ledger's files are kept: the app's folder on a phone. Tests
+  /// set an in-memory set of files (test/flutter_test_config.dart), and
+  /// change it to fail or stop file operations one at a time.
+  static LedgerFilesSource ledgerFiles = DiskLedgerFiles.app;
+
+  /// The transactions ledger's store (lib/services/ledger_store.dart). It
+  /// reads [ledgerFiles] on each use, so a test's change applies at once.
+  late final LedgerStore _ledger = LedgerStore((prefs) => ledgerFiles(prefs));
+
   /// Monotonic sequence for transaction-blob writes; see the ordering guard
   /// in _persistOrThrow.
   int _txWriteSeq = 0;
@@ -2647,7 +2678,8 @@ class FinanceProvider extends ChangeNotifier {
       );
       if (seq > _txWriteDispatched) {
         _txWriteDispatched = seq;
-        final write = prefs.setString(_txKey, blob);
+        // The store answers false or throws when the save did not land.
+        final write = _ledger.save(prefs, blob);
         _txWriteInFlight = write;
         await saved(write);
       } else {
@@ -10071,8 +10103,20 @@ class FinanceProvider extends ChangeNotifier {
     ]) {
       await _removeCorruptCopy(prefs, key);
     }
+    // The store removes the older copies of the ledger, each holding bank
+    // alert text, and writes the empty ledger with no backup, as one job.
+    // The save below writes it again (its backup then holds the empty
+    // ledger). When the store could not write it, the ledger is left out
+    // of that save, whose backup would hold the old rows; the banner shows,
+    // and deleting again removes them.
+    var ledgerCleared = true;
+    try {
+      await _ledger.clearForDeleteAll(prefs);
+    } catch (_) {
+      ledgerCleared = false;
+    }
     await _persist(
-      tx: true,
+      tx: ledgerCleared,
       accounts: true,
       rules: includeConfig,
       importRules: includeConfig,
@@ -10084,6 +10128,10 @@ class FinanceProvider extends ChangeNotifier {
       reminders: includeConfig,
       marks: includeConfig,
     );
+    if (!ledgerCleared && !_persistFailed) {
+      _persistFailed = true;
+      notifyListeners();
+    }
   }
 
   /// Full snapshot of stored data, suitable for JSON backup.
@@ -10185,14 +10233,13 @@ class FinanceProvider extends ChangeNotifier {
   };
 
   /// Removes the copy [load] keeps of [key]'s bytes when they could not be
-  /// read whole. Best effort: a copy left behind only takes space.
-  static Future<void> _removeCorruptCopy(
-    SharedPreferences prefs,
-    String key,
-  ) async {
+  /// read whole. Best effort: a copy left behind only takes space. The
+  /// ledger's copy may also be a file in the ledger's folder.
+  Future<void> _removeCorruptCopy(SharedPreferences prefs, String key) async {
     try {
       await prefs.remove('${key}_corrupt');
     } catch (_) {}
+    if (key == _txKey) await _ledger.removeCorrupt();
   }
 
   /// The backup format [exportData] writes; see the history beside its

@@ -15,6 +15,8 @@ import 'package:expense_tracker/services/sms_import_service.dart';
 import 'package:expense_tracker/services/sms_parser.dart';
 import 'package:expense_tracker/services/sms_source.dart';
 
+import 'ledger_test_files.dart';
+
 // Every name, number, amount and merchant below is invented.
 
 const _lastScanKey = 'sms_last_scan_millis';
@@ -336,8 +338,7 @@ void main() {
       // The refund the old rule dated by its purchase (2 Feb), moved by the
       // user to the credit date before the app kept the original
       // ([Tx.smsAt], v1.43.8): six weeks from the date the old rule gives.
-      final prefs = await SharedPreferences.getInstance();
-      final rows = jsonDecode(prefs.getString('transactions_v1')!) as List;
+      final rows = jsonDecode((await storedLedger())!) as List;
       for (final r in rows.cast<Map<String, dynamic>>()) {
         if ((r['smsBody'] as String? ?? '').contains('LANTERN')) {
           expect(r['date'], startsWith('2026-02-02'));
@@ -345,13 +346,14 @@ void main() {
           r.remove('smsAt');
         }
       }
-      await prefs.setString('transactions_v1', jsonEncode(rows));
+      await writeStoredLedger(jsonEncode(rows));
 
       final p = FinanceProvider();
       await p.load();
       final ledger = _ledgerOf(p);
       final pending = p.pendingTransactions.length;
-      final stored = prefs.getString('transactions_v1');
+      final stored = await storedLedger();
+      expect(stored, isNotNull);
 
       // Two of the notification alerts again, as the inbox holds them: its
       // own sender and a few seconds later.
@@ -370,7 +372,7 @@ void main() {
       expect(await p.addImported([..._parsedNow(), ...inboxCopies]), (0, 0, 0));
       expect(_ledgerOf(p), ledger);
       expect(p.pendingTransactions.length, pending);
-      expect(prefs.getString('transactions_v1'), stored);
+      expect(await storedLedger(), stored);
 
       // A deleted older row stays deleted on the next rescan.
       final late = p.pendingTransactions.firstWhere(
@@ -391,8 +393,7 @@ void main() {
       );
       expect(await first.addImported(_parsedNow()), (0, 0, 0));
 
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString('transactions_v1')!;
+      final raw = (await storedLedger())!;
       for (final shift in const [
         Duration(hours: -5, minutes: -30),
         Duration(hours: 9),
@@ -432,10 +433,10 @@ void main() {
       final old = FinanceProvider();
       await old.load();
       await old.addImported([for (final p in undated) _asV233(p)]);
-      final prefs = await SharedPreferences.getInstance();
+      final stored = (await storedLedger())!;
       SharedPreferences.setMockInitialValues({
         'transactions_v1': _readInAnotherZone(
-          prefs.getString('transactions_v1')!,
+          stored,
           const Duration(hours: -3, minutes: -45),
         ),
       });

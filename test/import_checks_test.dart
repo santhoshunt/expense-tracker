@@ -14,6 +14,8 @@ import 'package:expense_tracker/services/launch_actions.dart';
 import 'package:expense_tracker/services/notification_ids.dart';
 import 'package:expense_tracker/services/notification_service.dart';
 
+import 'ledger_test_files.dart';
+
 /// The shade, faked: a posted note stays active until cancelled.
 class _Shade implements NotificationService {
   final posted = <({int id, String title, String body, String? keepLabel})>[];
@@ -349,8 +351,11 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       final store = _OneKeyFailingStore({
         for (final k in prefs.getKeys()) 'flutter.$k': prefs.get(k)!,
-      })..failKey = 'flutter.transactions_v1';
+      });
       SharedPreferencesStorePlatform.instance = store;
+      // The ledger lives in its own files: its writes fail there.
+      final ledgerFiles = await currentLedgerFiles();
+      ledgerFiles.failSaves = true;
       await ImportChecks.applyKept(p);
       expect(p.persistFailed, isTrue);
       expect(await keptQueue(), hasLength(1));
@@ -362,6 +367,7 @@ void main() {
       // The app closes before any write lands; storage works on the next
       // open, which reads the ledger as it was saved: still guessed.
       store.failKey = null;
+      ledgerFiles.failSaves = false;
       await prefs.reload();
       final next = FinanceProvider();
       await next.load();

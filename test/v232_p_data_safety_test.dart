@@ -13,6 +13,8 @@ import 'package:expense_tracker/models/transaction.dart';
 import 'package:expense_tracker/providers/finance_provider.dart';
 import 'package:expense_tracker/services/sms_parser.dart';
 
+import 'ledger_test_files.dart';
+
 /// The in-memory store, except that the first write to a key ending in
 /// [failKey] reports false, as Android's commit() does when it cannot
 /// write.
@@ -137,9 +139,8 @@ void main() {
       expect(p.loadWarnings, ['some transactions']);
 
       await addRow(p);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('transactions_v1_corrupt'), raw);
-      expect(prefs.getString('transactions_v1'), isNot(raw));
+      expect(await storedLedgerCorrupt(), raw);
+      expect(await storedLedger(), isNot(raw));
     });
 
     test('a row with a wrong-typed field cannot be read', () {
@@ -173,8 +174,7 @@ void main() {
       expect(p.transactions.map((t) => t.id), ['tx_a']);
       expect(p.pendingTransactions, isEmpty);
       expect(p.loadWarnings, ['some transactions']);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('transactions_v1_corrupt'), raw);
+      expect(await storedLedgerCorrupt(), raw);
     });
 
     test('a backup file with a "pending":"true" row is rejected', () async {
@@ -220,7 +220,7 @@ void main() {
       expect(out.pairId, 'pair_7');
       expect(p.tagColor('Goa trip'), isNotNull);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('transactions_v1'), raw);
+      expect(await storedLedger(), raw);
       expect(prefs.getString('tag_colors_v1'), colours);
       // The one-time passes wait for a ledger that loads whole.
       expect(prefs.getBool('imports_count_first_v1'), isNull);
@@ -388,7 +388,8 @@ void main() {
       await addRow(p, amount: 120, note: 'On the device');
       await p.addAccount(name: 'Device Bank', type: AccountType.bank);
       final prefs = await SharedPreferences.getInstance();
-      final txBefore = prefs.getString('transactions_v1');
+      final txBefore = await storedLedger();
+      expect(txBefore, isNotNull);
       final accountsBefore = prefs.getString('accounts_v1');
       final rulesBefore = prefs.getString('classifier_rules_v1');
 
@@ -415,8 +416,9 @@ void main() {
       expect(p.persistFailed, isFalse);
       // So does the platform store: the ledger and rules written before the
       // failed account write, and the accounts, hold the device's data.
+      // The ledger is in its own files, which hold only what was written.
       final stored = await store.getAll();
-      expect(stored['flutter.transactions_v1'], txBefore);
+      expect(await storedLedger(), txBefore);
       expect(stored['flutter.accounts_v1'], accountsBefore);
       expect(stored['flutter.classifier_rules_v1'], rulesBefore);
     });
@@ -454,9 +456,7 @@ void main() {
       );
       await edit;
       expect(p.transactionCount, 851);
-      final stored = await store.getAll();
-      final rows = jsonDecode(stored['flutter.transactions_v1']! as String)
-          as List;
+      final rows = jsonDecode((await storedLedger())!) as List;
       expect(rows, hasLength(851));
       expect(
         rows.any((r) => (r as Map)['note'] == 'Edited just before'),
@@ -525,6 +525,7 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await p.clearAll();
       expect(prefs.containsKey('transactions_v1_corrupt'), isFalse);
+      expect(await storedLedgerCorrupt(), isNull);
       expect(prefs.containsKey('accounts_v1_corrupt'), isFalse);
       // Rules and budgets are kept, and so are their copies.
       expect(prefs.containsKey('spend_budgets_v1_corrupt'), isTrue);

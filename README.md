@@ -44,7 +44,7 @@ The repo still has `web/` and `ios/` folders from the Flutter template, and the 
 
 ## Privacy
 
-- All data lives in the app's own storage on the phone (`shared_preferences`).
+- All data lives in the app's own storage on the phone: the transactions in a file of their own, everything else in `shared_preferences`.
 - `android:allowBackup` is off, so Android's cloud backup and device-to-device transfer never copy it.
 - Exports and Drive backups leave out the raw SMS text. JSON and Drive backups keep the merchant name read from each alert, so a restore keeps row titles, merchant renames and subscription marks. They also keep a hash of each deleted or discarded alert, never its text, so a rescan on the restored phone does not import it again.
 - With Protect with a passphrase on, the JSON backup and the Drive copy cannot be read without the passphrase. The key made from it, never the passphrase itself, stays in the app's storage so scheduled backups can run.
