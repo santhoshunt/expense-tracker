@@ -26,6 +26,17 @@ const String kLedgerCorrupt = 'ledger.corrupt.json';
 const String kLedgerUnreadable = 'ledger.json.unreadable';
 const String kLedgerFromOlderPrefix = 'ledger.from_older_version.';
 
+/// A valid `ledger.json` the move found holding other rows than the
+/// preferences string and than the move copy, kept as
+/// `ledger.before_move.<n>.json` before the string replaces it. Never read;
+/// Delete all data removes it.
+const String kLedgerBeforeMovePrefix = 'ledger.before_move.';
+
+/// Present while a Delete all data on this folder is unfinished, across
+/// launches. Holds the four bytes `owed`; only its presence counts. Not a
+/// ledger file: never read as one, never counted, never swept.
+const String kLedgerDeleteOwed = 'ledger.delete_owed';
+
 /// The few file operations the store needs, so a test can stop or fail
 /// them one call at a time.
 abstract class LedgerFiles {
@@ -53,7 +64,8 @@ abstract class LedgerFiles {
 
 /// Gives the files for the ledger kept beside [prefs]. Throws when the
 /// folder cannot be reached.
-typedef LedgerFilesSource = Future<LedgerFiles> Function(SharedPreferences prefs);
+typedef LedgerFilesSource =
+    Future<LedgerFiles> Function(SharedPreferences prefs);
 
 /// The files in a folder on disk.
 class DiskLedgerFiles implements LedgerFiles {
@@ -244,6 +256,23 @@ class LedgerRead {
 /// whole file, and the last rename wins: `ledger.json` holds one engine's
 /// whole ledger and the other engine's save is lost, as two writers of the
 /// preferences key lost one in 2.3.9.
+///
+/// Delete all data removes every older copy, then writes the empty ledger.
+/// Until that has run through with every copy gone, the file
+/// [kLedgerDeleteOwed] stays in the folder. Within the launch, the next
+/// ledger save removes the older copies again and keeps no backup. A later
+/// launch that finds the file finishes it at load, before it reads
+/// anything ([_finishOwedDelete]): with `ledger.json` valid (or the
+/// preferences string still the ledger) it removes the older copies, never
+/// `ledger.json`, and the file once every copy is gone; with `ledger.json`
+/// missing or damaged it removes only the file, since every copy may then
+/// be needed and the user, seeing the warning and the rows, can delete
+/// again. A delete stopped with the old ledger still whole shows the old
+/// rows at that launch. After any load nothing is owed, so that launch's
+/// saves are ordinary, and copies it sets aside are never swept by a
+/// delete from an earlier launch. A delete finished at load leaves the
+/// copies loads make, the quarantine copy and the unreadable copies, until
+/// the next Delete all data.
 class LedgerStore {
   LedgerStore(this._source);
 
@@ -257,6 +286,15 @@ class LedgerStore {
 
   SharedPreferences? _prefs;
   LedgerFiles? _files;
+
+  /// The files a Delete all data in this launch started on and has not
+  /// finished with ([clearForDeleteAll]; one from an earlier launch is
+  /// finished at load instead, [_finishOwedDelete]). Until it is finished,
+  /// each save through this store on those files first sweeps the older
+  /// copies again ([_sweepCopies]) and, in file mode, keeps no backup, so
+  /// the old rows never reach `ledger.json.bak`; a save that lands after a
+  /// clean sweep finishes it ([_finishDelete]).
+  LedgerFiles? _deleteOwedOn;
 
   /// This store's saves run one after another, in the order asked for.
   final _Lane _saves = _Lane();
@@ -355,7 +393,9 @@ class LedgerStore {
     final end = file.indexOf(10);
     if (end < 0) return null;
     try {
-      final header = jsonDecode(utf8.decode(Uint8List.sublistView(file, 0, end)));
+      final header = jsonDecode(
+        utf8.decode(Uint8List.sublistView(file, 0, end)),
+      );
       if (header is! Map ||
           header['ledger'] != 1 ||
           header['bytes'] is! int ||
@@ -387,6 +427,9 @@ class LedgerStore {
     }
     return true;
   }
+
+  /// [_same], with a missing file never the same.
+  static bool _sameAs(List<int>? a, List<int> b) => a != null && _same(a, b);
 
   /// [raw] as UTF-8, or null when it would not come back the same: a string
   /// holding a lone surrogate half cannot be kept byte for byte.
@@ -422,9 +465,13 @@ class LedgerStore {
     return _serial(files, () => _resolve(prefs, files));
   }
 
-  Future<LedgerRead> _resolve(SharedPreferences prefs, LedgerFiles files) async {
+  Future<LedgerRead> _resolve(
+    SharedPreferences prefs,
+    LedgerFiles files,
+  ) async {
     final raw = prefs.getString(kLedgerPrefsKey);
     final marker = prefs.containsKey(kLedgerMarkerKey);
+    await _finishOwedDelete(files, filesAreLedger: marker || raw == null);
     if (!marker && raw != null) {
       // The preferences string wins over any file an interrupted move
       // left behind.
@@ -474,6 +521,41 @@ class LedgerStore {
       if (!_markerPending) await _moveCorruptKey(prefs, files);
     }
     return LedgerRead(payload: found.$1, stale: found.$2);
+  }
+
+  /// A Delete all data an earlier launch did not finish ([kLedgerDeleteOwed]
+  /// is in the folder) is finished here, before the load reads anything.
+  /// With `ledger.json` valid, or the files not the ledger this launch
+  /// ([filesAreLedger] false: the preferences string still is), the older
+  /// copies go (never `ledger.json`; with the string the ledger, not the
+  /// move copy either, which the move about to run rewrites and needs to
+  /// know its own earlier output by), and the file goes once every copy
+  /// this sweep is responsible for has. The copies a load makes, the
+  /// quarantine copy and the unreadable copies, are never swept here (an
+  /// owed file that outlives a launch must not reach the copies that
+  /// launch's load made); Delete all data itself and this launch's owed
+  /// saves still remove them. Otherwise (`ledger.json` missing or damaged)
+  /// nothing is swept: keeping every copy matters more than finishing the
+  /// delete, so only the file goes. Never throws.
+  static Future<void> _finishOwedDelete(
+    LedgerFiles files, {
+    required bool filesAreLedger,
+  }) async {
+    try {
+      if (!await files.exists(kLedgerDeleteOwed)) return;
+      final sweep =
+          !filesAreLedger || payloadOf(await files.read(kLedgerFile)) != null;
+      if (sweep &&
+          !await _sweepCopies(
+            files,
+            legacy: false,
+            keepMoveCopy: !filesAreLedger,
+            keepLoadCopies: true,
+          )) {
+        return;
+      }
+      await _quietDelete(files, kLedgerDeleteOwed);
+    } catch (_) {}
   }
 
   /// Before the marker is set, a valid temporary file that is the only
@@ -555,7 +637,10 @@ class LedgerStore {
   /// With `ledger.json` valid, temporary files older than [tempKeep] are
   /// left from saves that never finished. Younger ones may be another
   /// engine's save in progress and stay. Best effort.
-  static Future<void> _dropOldTemps(LedgerFiles files, List<String> names) async {
+  static Future<void> _dropOldTemps(
+    LedgerFiles files,
+    List<String> names,
+  ) async {
     final cutoff = clock().subtract(tempKeep);
     for (final name in names) {
       final at = tempTime(name);
@@ -607,6 +692,25 @@ class LedgerStore {
     try {
       final bytes = _exactBytes(raw);
       if (bytes == null) return false;
+      // 0. A valid ledger.json holding other rows (a launch that saved to
+      // the files and then lost the marker) is kept in a file of its own:
+      // the string still wins, and the file is never saved over. One equal
+      // to the move copy is an earlier move's own output, which the string
+      // has moved on from: it goes to the backup at once, as 2.4.0 put it
+      // there, before step 1 rewrites the move copy, so a stop later in
+      // this move cannot leave it to be set aside on the next launch.
+      final current = payloadOf(await files.read(kLedgerFile));
+      if (current != null && !_same(current, bytes)) {
+        if (_sameAs(await files.read(kLedgerPremigration), current)) {
+          await files.rename(kLedgerFile, kLedgerBak);
+        } else {
+          final name = await _freeName(
+            files,
+            (n) => '$kLedgerBeforeMovePrefix$n.json',
+          );
+          await files.rename(kLedgerFile, name);
+        }
+      }
       // 1. The string as it is, kept until a later release removes it.
       await _writeReplacing(files, kLedgerPremigration, bytes);
       // 2. The ledger file, rows as stored, none re-encoded.
@@ -642,7 +746,10 @@ class LedgerStore {
 
   /// Step 6 of the move, repeated on every load until it completes: the
   /// preferences copy of unreadable ledger bytes goes to its file.
-  Future<void> _moveCorruptKey(SharedPreferences prefs, LedgerFiles files) async {
+  Future<void> _moveCorruptKey(
+    SharedPreferences prefs,
+    LedgerFiles files,
+  ) async {
     try {
       final copy = prefs.getString(kLedgerPrefsCorruptKey);
       if (copy == null) return;
@@ -761,9 +868,23 @@ class LedgerStore {
 
   Future<bool> _saveNow(SharedPreferences prefs, String blob) async {
     if (_mode == null || !identical(prefs, _prefs)) await open(prefs);
+    // A Delete all data not finished on these files is finished first.
+    final owedOn = _files != null && identical(_deleteOwedOn, _files)
+        ? _files
+        : null;
+    final owed = owedOn != null;
     switch (_mode!) {
       case LedgerMode.legacy:
-        return prefs.setString(kLedgerPrefsKey, blob);
+        if (owedOn == null) return prefs.setString(kLedgerPrefsKey, blob);
+        final clean = await _serial(
+          owedOn,
+          () => _sweepCopies(owedOn, legacy: true),
+        );
+        final saved = await prefs.setString(kLedgerPrefsKey, blob);
+        if (saved && clean) {
+          await _serial(owedOn, () => _finishDelete(owedOn));
+        }
+        return saved;
       case LedgerMode.unreachable:
         throw StateError('The ledger store cannot be reached');
       case LedgerMode.file:
@@ -772,7 +893,8 @@ class LedgerStore {
     final files = _files!;
     final bytes = utf8.encode(blob);
     return _serial(files, () async {
-      await _saveSequence(files, bytes);
+      final clean = !owed || await _sweepCopies(files, legacy: false);
+      await _saveSequence(files, bytes, backup: !owed);
       if (_markerPending) {
         final back = payloadOf(await files.read(kLedgerFile));
         if (back == null || !_same(back, bytes)) {
@@ -780,8 +902,17 @@ class LedgerStore {
         }
         _markerPending = !await _setMarker(prefs);
       }
+      if (owed && clean) await _finishDelete(files);
       return true;
     });
+  }
+
+  /// Ends the Delete all data owed on [files] (run in their lane): the
+  /// file [kLedgerDeleteOwed] goes, best effort (one that stays makes the
+  /// next launch sweep once more), and so does the state in memory.
+  Future<void> _finishDelete(LedgerFiles files) async {
+    await _quietDelete(files, kLedgerDeleteOwed);
+    _deleteOwedOn = null;
   }
 
   /// Keeps [raw], ledger bytes that did not decode whole, where this
@@ -811,35 +942,67 @@ class LedgerStore {
     } catch (_) {}
   }
 
+  /// Deletes every older copy of the ledger (each holds bank alert text)
+  /// and every temporary file; in [legacy] mode `ledger.json` too, with
+  /// [keepMoveCopy] not the move copy, and with [keepLoadCopies] not the
+  /// copies a load makes (the quarantine copy and the unreadable copies).
+  /// Throws when the folder cannot be listed. A copy that would not delete
+  /// stays, and the answer is false.
+  static Future<bool> _sweepCopies(
+    LedgerFiles files, {
+    required bool legacy,
+    bool keepMoveCopy = false,
+    bool keepLoadCopies = false,
+  }) async {
+    var clean = true;
+    for (final name in await files.list()) {
+      if (name == kLedgerBak ||
+          (name == kLedgerPremigration && !keepMoveCopy) ||
+          (name == kLedgerCorrupt && !keepLoadCopies) ||
+          (name.startsWith(kLedgerUnreadable) && !keepLoadCopies) ||
+          name.startsWith(kLedgerFromOlderPrefix) ||
+          name.startsWith(kLedgerBeforeMovePrefix) ||
+          (name.startsWith('ledger.') && name.endsWith('.tmp')) ||
+          (legacy && name == kLedgerFile)) {
+        try {
+          await files.delete(name);
+        } catch (_) {
+          clean = false;
+        }
+      }
+    }
+    return clean;
+  }
+
   /// Delete all data's part of the files, as one job in the store's lanes,
   /// so no other save of this engine runs inside it: every older copy goes
-  /// (each holds bank alert text) and every temporary file; then, in file
-  /// mode, the empty `ledger.json` is written with no backup copy. In
-  /// legacy mode `ledger.json` goes too and the caller saves the empty
-  /// preferences string. Stopped part way, the ledger is still there and
-  /// some copies are gone; the user deletes again. Throws when the empty
-  /// ledger could not be written; a copy that would not delete stays.
+  /// and every temporary file ([_sweepCopies]); then, in file mode, the
+  /// empty `ledger.json` is written with no backup copy. In legacy mode
+  /// `ledger.json` goes too and the caller saves the empty preferences
+  /// string. Throws when the folder cannot be listed or the empty ledger
+  /// could not be written. Until this job has run through with every copy
+  /// gone, the file [kLedgerDeleteOwed] stays (written first, best effort):
+  /// the next ledger save of this launch repeats the sweep and keeps no
+  /// backup ([_deleteOwedOn]), and a later launch finishes it at load
+  /// ([_finishOwedDelete]), so the old rows are not copied anywhere.
   Future<void> clearForDeleteAll(SharedPreferences prefs) =>
       _saves.run(() async {
         if (_mode == null || !identical(prefs, _prefs)) await open(prefs);
         final files = _files;
         if (files == null || _mode == LedgerMode.unreachable) return;
         final legacy = _mode == LedgerMode.legacy;
+        _deleteOwedOn = files;
         await _serial(files, () async {
-          for (final name in await files.list()) {
-            if (name == kLedgerBak ||
-                name == kLedgerPremigration ||
-                name == kLedgerCorrupt ||
-                name.startsWith(kLedgerUnreadable) ||
-                name.startsWith(kLedgerFromOlderPrefix) ||
-                (name.startsWith('ledger.') && name.endsWith('.tmp')) ||
-                (legacy && name == kLedgerFile)) {
-              await _quietDelete(files, name);
-            }
+          try {
+            await files.write(kLedgerDeleteOwed, [utf8.encode('owed')]);
+          } catch (_) {
+            // This launch still finishes it from memory.
           }
+          final clean = await _sweepCopies(files, legacy: legacy);
           if (!legacy) {
             await _saveSequence(files, utf8.encode('[]'), backup: false);
           }
+          if (clean) await _finishDelete(files);
         });
       });
 }

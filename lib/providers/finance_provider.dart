@@ -1608,6 +1608,7 @@ class FinanceProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     _loadWarnings.clear();
     _reminderMarks.clear();
+    _owedFlags.clear();
     // The stored bytes of a collection that did not load, or loaded with
     // entries left out, go under a side key before anything can save over
     // them. The next save writes only what loaded, and without the copy the
@@ -1924,9 +1925,16 @@ class FinanceProvider extends ChangeNotifier {
 
     // Index must be live before backfill so _ensureAccount sees existing keys.
     await step(_rebuildKeyIndex);
+    // The steps below that read the ledger or the reminders and then prune,
+    // link or save run only when that collection loaded whole: on a partial
+    // one their reading is wrong, and the save or the done-flag would make
+    // it final.
+    final ledgerWhole = _loadedWhole('transactions');
     // Seeding + migrations are best-effort: a failure mid-way (disk full,
     // an isolate dying during a persist) must not prevent the app from
-    // opening — flags follow data, so an aborted pass simply re-runs.
+    // opening — flags follow data, so an aborted pass simply re-runs. A
+    // flag is stored only once its pass's save has landed
+    // ([_flagOnceSaved]).
     try {
       // One-time seeding of the built-in keyword classifications as editable
       // rules. Appended after any existing user rules so user rules keep
@@ -1938,15 +1946,17 @@ class FinanceProvider extends ChangeNotifier {
       // absent behind a flag that says they exist.
       if (!(prefs.getBool(_rulesSeededKey) ?? false)) {
         _seedDefaultRules();
-        await _persist(rules: true);
-        await prefs.setBool(_rulesSeededKey, true);
+        final landed = await _persist(rules: true);
+        await _flagOnceSaved(prefs, _rulesSeededKey, landed, {'rules'});
       }
       // One-time seeding of the parser's ignore phrases and spam signals as
       // editable import rules.
       if (!(prefs.getBool(_importRulesSeededKey) ?? false)) {
         _seedDefaultImportRules();
-        await _persist(importRules: true);
-        await prefs.setBool(_importRulesSeededKey, true);
+        final landed = await _persist(importRules: true);
+        await _flagOnceSaved(prefs, _importRulesSeededKey, landed, {
+          'importRules',
+        });
       }
       // One-shot removal of retired built-in ignore phrases: 'reversed'
       // dropped refund alerts (leaving the original debit uncancelled) and
@@ -1962,8 +1972,11 @@ class FinanceProvider extends ChangeNotifier {
               retired.contains(r.pattern) &&
               r.id == _builtinImportRuleId(r.pattern, ImportRuleKind.ignore),
         );
-        if (_importRules.length != before) await _persist(importRules: true);
-        await prefs.setBool(_importRulesPrunedKey, true);
+        final landed =
+            _importRules.length == before || await _persist(importRules: true);
+        await _flagOnceSaved(prefs, _importRulesPrunedKey, landed, {
+          'importRules',
+        });
       }
       // One-time top-up with the ignore phrases added in 1.28. Only those:
       // re-running the full seed would bring back built-ins the user deleted.
@@ -1978,8 +1991,10 @@ class FinanceProvider extends ChangeNotifier {
           );
           added = true;
         }
-        if (added) await _persist(importRules: true);
-        await prefs.setBool(_importRulesSeededV2Key, true);
+        final landed = !added || await _persist(importRules: true);
+        await _flagOnceSaved(prefs, _importRulesSeededV2Key, landed, {
+          'importRules',
+        });
       }
       // The same one-time top-up for the ignore phrases added in 2.3.1.
       if (!(prefs.getBool(_importRulesSeededV3Key) ?? false)) {
@@ -1993,8 +2008,10 @@ class FinanceProvider extends ChangeNotifier {
           );
           added = true;
         }
-        if (added) await _persist(importRules: true);
-        await prefs.setBool(_importRulesSeededV3Key, true);
+        final landed = !added || await _persist(importRules: true);
+        await _flagOnceSaved(prefs, _importRulesSeededV3Key, landed, {
+          'importRules',
+        });
       }
       // One-time seeding of the starter parent groups. The flag — not the data —
       // gates reseeding, so deleting or renaming Needs/Wants sticks.
@@ -2002,11 +2019,12 @@ class FinanceProvider extends ChangeNotifier {
       // look empty. The flag stays unset, so a later launch decides.
       if (!(prefs.getBool(_groupsSeededKey) ?? false) &&
           _loadedWhole('groups')) {
+        var landed = true;
         if (_groups.isEmpty && _groupAssignments.isEmpty) {
           _seedDefaultGroups();
-          await _persist(groups: true);
+          landed = await _persist(groups: true);
         }
-        await prefs.setBool(_groupsSeededKey, true);
+        await _flagOnceSaved(prefs, _groupsSeededKey, landed, {'groups'});
       }
       // Once, on the first launch of 2.3.9: Fees & Charges joins the group
       // Bills & Utilities is in, so card EMI charges, which moved there,
@@ -2027,14 +2045,16 @@ class FinanceProvider extends ChangeNotifier {
       // persisting; one combined write at the end replaces the up-to-five full
       // ledger re-encodes a first launch after an upgrade used to cost. The
       // done-flags are only recorded after that write lands, so a crash
-      // mid-load re-runs the passes instead of silently skipping them.
+      // mid-load re-runs the passes instead of silently skipping them. Each
+      // reads the ledger: on one that did not load whole they wait, their
+      // flags unset, for a launch that reads it whole.
       var migrationTxDirty = false;
       var migrationAccountsDirty = false;
       final migrationFlags = <String>[];
       // One-time backfill: derive account keys + balances for SMS transactions
       // imported before account tracking existed, by re-reading their stored
       // SMS body. Auto-creates the discovered accounts.
-      if (!(prefs.getBool(_accountsMigratedKey) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_accountsMigratedKey) ?? false)) {
         var changed = false;
         for (var i = 0; i < _transactions.length; i++) {
           final t = _transactions[i];
@@ -2059,7 +2079,7 @@ class FinanceProvider extends ChangeNotifier {
       // what was missed — never overwriting a value that is already set, since an
       // acctKey may have been assigned by hand. Without this pass, card payments
       // already in the ledger would stay attached to no account.
-      if (!(prefs.getBool(_accountsMigratedV2Key) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_accountsMigratedV2Key) ?? false)) {
         var changed = false;
         for (var i = 0; i < _transactions.length; i++) {
           final t = _transactions[i];
@@ -2104,7 +2124,7 @@ class FinanceProvider extends ChangeNotifier {
       // Re-derive the key for every SMS transaction still carrying one of those
       // machine-derived forms. A key matching neither was assigned by hand and
       // is never touched.
-      if (!(prefs.getBool(_accountsMigratedV3Key) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_accountsMigratedV3Key) ?? false)) {
         var changed = false;
         for (var i = 0; i < _transactions.length; i++) {
           final t = _transactions[i];
@@ -2143,7 +2163,7 @@ class FinanceProvider extends ChangeNotifier {
       // hand-moved row whose own SMS does not derive a key owned by the account
       // it now resolves to — that figure describes some other account and must
       // not anchor this one.
-      if (!(prefs.getBool(_accountsMigratedV4Key) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_accountsMigratedV4Key) ?? false)) {
         var changed = false;
         for (var i = 0; i < _transactions.length; i++) {
           final t = _transactions[i];
@@ -2189,7 +2209,7 @@ class FinanceProvider extends ChangeNotifier {
       //    same alert still pairs with it.
       // A keyed row's balance is left alone: it was cleared on purpose when
       // the row moved to another account or day.
-      if (!(prefs.getBool(_accountsMigratedV5Key) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_accountsMigratedV5Key) ?? false)) {
         var txChanged = false;
         var accountsChanged = false;
         final moves = <int, (String, String, bool)>{}; // row → old, new, card
@@ -2274,7 +2294,7 @@ class FinanceProvider extends ChangeNotifier {
       // its own field so `note` can hold user text. Runs after v1–v4, which were
       // written against body-in-note data (their reads go through smsText and
       // work either way).
-      if (!(prefs.getBool(_smsBodyMigratedKey) ?? false)) {
+      if (ledgerWhole && !(prefs.getBool(_smsBodyMigratedKey) ?? false)) {
         var changed = false;
         for (var i = 0; i < _transactions.length; i++) {
           final moved = _transactions[i].migrateSmsBodyFromNote();
@@ -2285,21 +2305,26 @@ class FinanceProvider extends ChangeNotifier {
         migrationFlags.add(_smsBodyMigratedKey);
         if (changed) migrationTxDirty = true;
       }
-      if (migrationTxDirty || migrationAccountsDirty) {
-        await _persist(tx: migrationTxDirty, accounts: migrationAccountsDirty);
-      }
+      // Accounts first: a ledger that lands without the accounts its new
+      // keys need cannot be repaired by a rerun (pass v1 skips keyed rows,
+      // v5 takes a held key as in use); accounts without the ledger can.
+      final landed =
+          !(migrationTxDirty || migrationAccountsDirty) ||
+          await _persist(
+            tx: migrationTxDirty,
+            accounts: migrationAccountsDirty,
+            accountsFirst: true,
+          );
       for (final flag in migrationFlags) {
-        await prefs.setBool(flag, true);
+        await _flagOnceSaved(prefs, flag, landed, {
+          if (migrationTxDirty) 'tx',
+          if (migrationAccountsDirty) 'accounts',
+        });
       }
     } catch (_) {
       if (!_loadWarnings.contains('setup')) _loadWarnings.add('setup');
     }
     await step(_rebuildKeyIndex);
-    // The steps below that read the ledger or the reminders and then prune,
-    // link or save run only when that collection loaded whole: on a partial
-    // one their reading is wrong, and the save or the done-flag would make
-    // it final.
-    final ledgerWhole = _loadedWhole('transactions');
     final remindersWhole = _loadedWhole('reminders');
     // Category registry is final now: reminders can be validated and any
     // half-pair (a leg deleted by an older build, a hand-edited backup)
@@ -2533,6 +2558,56 @@ class FinanceProvider extends ChangeNotifier {
   bool _persistFailed = false;
   bool get persistFailed => _persistFailed;
 
+  /// Done-flags of [load]'s one-time passes whose save did not land, each
+  /// with the collections still to land and the count of
+  /// [_persistOrThrow] calls begun when it was recorded. A later write
+  /// begun after that carries the pass's result: once every one of those
+  /// collections has landed, the flag is stored ([_settleOwedFlags]).
+  /// Closed before then, the flag stays unset and the pass runs again on
+  /// the next launch, as after a crash in the middle of [load].
+  final Map<String, ({Set<String> waiting, int after})> _owedFlags = {};
+
+  /// How many [_persistOrThrow] calls have begun.
+  int _writesBegun = 0;
+
+  /// Stores the done-[flag] of a [load] pass: now when [landed] (its save
+  /// landed, or it had nothing to save), else once later writes of
+  /// [collections] have landed.
+  Future<void> _flagOnceSaved(
+    SharedPreferences prefs,
+    String flag,
+    bool landed,
+    Set<String> collections,
+  ) async {
+    if (landed) {
+      await prefs.setBool(flag, true);
+    } else {
+      _owedFlags[flag] = (waiting: {...collections}, after: _writesBegun);
+    }
+  }
+
+  /// A write that began as call [begun] landed [wrote]: the owed flags it
+  /// completes are stored. A failed flag write is not retried; that pass
+  /// runs again on the next launch.
+  Future<void> _settleOwedFlags(
+    SharedPreferences prefs,
+    int begun,
+    Set<String> wrote,
+  ) async {
+    final done = <String>[];
+    for (final MapEntry(key: flag, value: owed) in _owedFlags.entries) {
+      if (begun <= owed.after) continue;
+      owed.waiting.removeAll(wrote);
+      if (owed.waiting.isEmpty) done.add(flag);
+    }
+    done.forEach(_owedFlags.remove);
+    for (final flag in done) {
+      try {
+        await prefs.setBool(flag, true);
+      } catch (_) {}
+    }
+  }
+
   /// Rewrites every collection; the banner's Retry action.
   Future<void> retryPersist() => _persist(
     tx: true,
@@ -2562,7 +2637,9 @@ class FinanceProvider extends ChangeNotifier {
   /// Never throws: callers mutate-then-persist optimistically and many don't
   /// await, so an error here surfaces via [persistFailed] instead of
   /// vanishing (or worse, aborting a caller halfway through a batch).
-  Future<void> _persist({
+  /// Answers whether this call's write landed: false when it failed, and
+  /// when it was left to the end of an open [_batch].
+  Future<bool> _persist({
     bool tx = false,
     bool rules = false,
     bool accounts = false,
@@ -2595,7 +2672,7 @@ class FinanceProvider extends ChangeNotifier {
       batch.reminders |= reminders;
       batch.marks |= marks;
       batch.discards |= discards;
-      return;
+      return false;
     }
     try {
       await _persistOrThrow(
@@ -2617,11 +2694,13 @@ class FinanceProvider extends ChangeNotifier {
         _persistFailed = false;
         notifyListeners();
       }
+      return true;
     } catch (_) {
       if (!_persistFailed) {
         _persistFailed = true;
         notifyListeners();
       }
+      return false;
     }
   }
 
@@ -2646,6 +2725,14 @@ class FinanceProvider extends ChangeNotifier {
     // the key it leaves behind.
     bool accountsFirst = false,
   }) async {
+    final begun = ++_writesBegun;
+    // While a load pass's flag waits on the accounts, the ledger it
+    // re-keyed must not land without them: any ledger write takes the
+    // accounts along, first, whatever the caller asked.
+    if (tx && _owedFlags.values.any((o) => o.waiting.contains('accounts'))) {
+      accounts = true;
+      accountsFirst = true;
+    }
     final prefs = await SharedPreferences.getInstance();
     // The plugin reports a write it could not make (Android's commit()
     // returning false) as false, not as an exception, so it is turned into
@@ -2786,6 +2873,23 @@ class FinanceProvider extends ChangeNotifier {
       await saved(
         prefs.setStringList(_discardedImportsKey, _discardedImports.toList()),
       );
+    }
+    // Every collection asked for has landed. The marks are left out: they
+    // skip keys that failed to load, and no load pass waits on them.
+    if (_owedFlags.isNotEmpty) {
+      await _settleOwedFlags(prefs, begun, {
+        if (tx) 'tx',
+        if (rules) 'rules',
+        if (accounts) 'accounts',
+        if (importRules) 'importRules',
+        if (categories) 'categories',
+        if (overrides) 'overrides',
+        if (groups) 'groups',
+        if (budgets) 'budgets',
+        if (aliases) 'aliases',
+        if (reminders) 'reminders',
+        if (discards) 'discards',
+      });
     }
   }
 

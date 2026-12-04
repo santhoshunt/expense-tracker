@@ -341,8 +341,15 @@ void main() {
       expect(sp.containsKey(kLedgerPrefsKey), isFalse);
       expect(payload(f, kLedgerFile), raw);
       expect(text(f, kLedgerPremigration), raw);
-      // The earlier try's file is the backup now.
-      expect(payload(f, kLedgerBak), stale);
+      // Since 2.4.1 the earlier try's file is kept in a file of its own,
+      // not as the backup, which the next save would replace.
+      expect(f.files.containsKey(kLedgerBak), isFalse);
+      final aside = [
+        for (final n in f.files.keys)
+          if (n.startsWith(kLedgerBeforeMovePrefix)) n,
+      ];
+      expect(aside, hasLength(1));
+      expect(payload(f, aside.single), stale);
       expect(f.files.containsKey('$kLedgerPremigration.tmp'), isFalse);
     });
 
@@ -929,7 +936,9 @@ void main() {
       f.failNextSaves = 1;
       await p.clearAll();
       expect(p.persistFailed, isTrue);
-      expect(f.files.keys, [kLedgerFile]);
+      // Since 2.4.1 the unfinished delete also leaves its marker file: the
+      // next save of this launch, or the next launch's load, finishes it.
+      expect(f.files.keys.toSet(), {kLedgerFile, kLedgerDeleteOwed});
       expect(payload(f, kLedgerFile), before);
     });
 
