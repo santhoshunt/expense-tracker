@@ -12,6 +12,7 @@ import 'services/notification_service.dart';
 import 'services/sms_import_service.dart';
 import 'utils/app_theme.dart';
 import 'widgets/glow_tilt.dart';
+import 'widgets/import_wait_screen.dart';
 import 'widgets/keyboard_unfocus.dart';
 import 'widgets/lock_gate.dart';
 
@@ -29,7 +30,7 @@ Future<void> main() async {
   // A background import running in a headless engine holds the ledger
   // until it finishes; loading it here at the same time would let the two
   // overwrite each other's writes.
-  await BackgroundImportScheduler.awaitIdle();
+  final importWait = await waitForBackgroundImport();
   BackgroundImportScheduler.listen();
   // Prepare the local-notifications channel up front; permission is requested
   // later, from Settings, when the user enables budget alerts. Best-effort:
@@ -44,7 +45,7 @@ Future<void> main() async {
   await LaunchActions.instance.init(
     coldNotificationPayload: NotificationService.instance.launchPayload,
   );
-  runApp(const ExpenseTrackerApp());
+  runApp(ExpenseTrackerApp(importWait: importWait));
 }
 
 /// The headless engine's entry point (SmsImportWorker.kt): loads the
@@ -89,7 +90,14 @@ Future<void> backgroundImportMain() async {
 }
 
 class ExpenseTrackerApp extends StatelessWidget {
-  const ExpenseTrackerApp({super.key});
+  /// Set when the app opened during a background import: its theme stands
+  /// in until settings load, so the wait screen does not change colour,
+  /// and [_Root] keeps showing that screen until the app has loaded.
+  final ImportWait? importWait;
+
+  const ExpenseTrackerApp({super.key, this.importWait});
+
+  StartTheme? _start(SettingsProvider s) => s.loaded ? null : importWait?.theme;
 
   @override
   Widget build(BuildContext context) {
@@ -107,14 +115,14 @@ class ExpenseTrackerApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           theme: buildAppTheme(
             brightness: Brightness.light,
-            accent: settings.accent,
+            accent: _start(settings)?.accent ?? settings.accent,
           ),
           darkTheme: buildAppTheme(
             brightness: Brightness.dark,
-            accent: settings.accent,
-            palette: settings.palette,
+            accent: _start(settings)?.accent ?? settings.accent,
+            palette: _start(settings)?.palette ?? settings.palette,
           ),
-          themeMode: settings.mode,
+          themeMode: _start(settings)?.mode ?? settings.mode,
           // Mode/accent changes cross-fade instead of snapping.
           themeAnimationDuration: const Duration(milliseconds: 400),
           themeAnimationCurve: Curves.easeOutCubic,
@@ -127,7 +135,7 @@ class ExpenseTrackerApp extends StatelessWidget {
           builder: (context, child) => UnfocusOnKeyboardDismiss(
             child: LockGate(child: GlowTilt(child: child ?? const SizedBox())),
           ),
-          home: const _Root(),
+          home: _Root(importWait),
         ),
       ),
     );
@@ -135,7 +143,9 @@ class ExpenseTrackerApp extends StatelessWidget {
 }
 
 class _Root extends StatelessWidget {
-  const _Root();
+  final ImportWait? importWait;
+
+  const _Root(this.importWait);
 
   @override
   Widget build(BuildContext context) {
@@ -143,6 +153,8 @@ class _Root extends StatelessWidget {
         context.select<FinanceProvider, bool>((f) => f.loaded) &&
         context.select<SettingsProvider, bool>((s) => s.loaded);
     if (!loaded) {
+      final wait = importWait;
+      if (wait != null) return ImportWaitScreen(wait);
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return const HomeScreen();

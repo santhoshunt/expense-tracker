@@ -104,6 +104,22 @@ class BackgroundImportScheduler {
     }
   }
 
+  /// Whether a headless run holds the ledger now. False on any doubt, no
+  /// answer within 5 seconds included: start-up then waits in [awaitIdle]
+  /// all the same, only without its wait screen.
+  static Future<bool> isRunning() async {
+    if (!_android) return false;
+    try {
+      return await channel
+              .invokeMethod<bool>('importRunning')
+              .timeout(const Duration(seconds: 5)) ??
+          false;
+    } catch (e) {
+      debugPrint('importRunning: $e');
+      return false;
+    }
+  }
+
   /// Returns once no headless run holds the ledger. The native side gives
   /// up after a minute, so a stuck run cannot keep the app from opening.
   static Future<void> awaitIdle() async {

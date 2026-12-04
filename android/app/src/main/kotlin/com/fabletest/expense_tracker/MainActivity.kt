@@ -104,6 +104,8 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                     }
                     "awaitIdle" -> BackgroundImport.awaitIdle(result)
+                    // Start-up draws its own wait screen while one runs.
+                    "importRunning" -> result.success(BackgroundImport.headless != null)
                     "requestReceiveSms" -> requestReceiveSms(result)
                     else -> result.notImplemented()
                 }

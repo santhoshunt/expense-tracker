@@ -65,6 +65,10 @@ enum YearStart {
   final int month;
 }
 
+/// The theme settings, read before the provider loads
+/// ([SettingsProvider.startTheme]).
+typedef StartTheme = ({ThemeMode mode, Color accent, AppPalette palette});
+
 /// App preferences: theme mode, dark palette + accent colour, SMS
 /// auto-import cadence and monthly budget alerts.
 class SettingsProvider extends ChangeNotifier {
@@ -261,6 +265,49 @@ class SettingsProvider extends ChangeNotifier {
   /// The global search's last 5 queries, newest first. Per device: backups
   /// leave them out.
   List<String> get recentSearches => List.unmodifiable(_recentSearches);
+
+  /// The stored theme, parsed as [load] parses it, for the screen start-up
+  /// draws while a background import runs (import_wait_screen.dart).
+  /// [stored] is the preferences as the platform holds them, keys without
+  /// their `flutter.` prefix, as [SharedPreferences] caches them; a value
+  /// of the wrong type falls back as [load]'s typed reads do. Writes
+  /// nothing: the one-time accent move is applied in memory and [load]
+  /// stores it later. Never throws.
+  static StartTheme startTheme(Map<String, Object> stored) {
+    T tryRead<T>(T Function() read, T fallback) {
+      try {
+        return read();
+      } catch (_) {
+        return fallback;
+      }
+    }
+
+    final mode = tryRead(
+      () =>
+          ThemeMode.values.asNameMap()[stored[_kThemeMode] as String?] ??
+          ThemeMode.dark,
+      ThemeMode.dark,
+    );
+    final accent = tryRead(() {
+      final accent = stored[_kAccent] as int?;
+      return accent != null ? Color(accent) : FigmaPalette.defaultAccent;
+    }, FigmaPalette.defaultAccent);
+    final palette = tryRead(
+      () =>
+          AppPalette.values.asNameMap()[stored[_kPalette] as String?] ??
+          AppPalette.standard,
+      AppPalette.standard,
+    );
+    final migrated = tryRead(
+      () => (stored[_kAccentAzureMigrated] as bool?) == true,
+      false,
+    );
+    return (
+      mode: mode,
+      accent: migrated ? accent : _migrateAccent(accent, palette),
+      palette: palette,
+    );
+  }
 
   bool get loaded => _loaded;
   Future<void> load() async {
