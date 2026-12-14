@@ -15,7 +15,9 @@ import '../utils/app_theme.dart';
 import '../utils/format.dart';
 import '../utils/haptics.dart';
 import 'dashboard_fold.dart';
+import 'emi_plan_editor.dart';
 import 'motion.dart';
+import 'reminder_editor_dialog.dart';
 import 'section_label.dart';
 
 /// The clock the Ahead section reads today from. Tests move it across
@@ -34,10 +36,16 @@ class AheadProjection extends StatefulWidget {
   /// The dashboard's detected patterns (normal mode).
   final List<RecurringHit> patterns;
 
+  /// A detected payment's actions, by its [RecurringHit.key], as the
+  /// dashboard opens them; null when it has none to open.
+  final VoidCallback? Function(BuildContext context, String key)?
+  detectedActions;
+
   const AheadProjection({
     super.key,
     required this.finance,
     required this.patterns,
+    this.detectedActions,
   });
 
   @override
@@ -201,7 +209,12 @@ class _AheadProjectionState extends State<AheadProjection> {
           ),
           const Divider(height: 24),
           const SectionLabel('Day by day'),
-          _DayRows(view: view, rowKeys: _rowKeys),
+          _DayRows(
+            view: view,
+            rowKeys: _rowKeys,
+            finance: widget.finance,
+            detectedActions: widget.detectedActions,
+          ),
         ],
       ),
     );
@@ -1005,6 +1018,27 @@ class _DashedOutline extends CustomPainter {
       old.color != color || old.radius != radius;
 }
 
+/// One item line of a busy day. A tap opens what the item came from, with
+/// a ripple; an item with nothing behind it stays plain.
+class _ItemTap extends StatelessWidget {
+  final VoidCallback? onTap;
+  final Widget child;
+
+  const _ItemTap({required this.onTap, required this.child});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 2),
+    child: onTap == null
+        ? child
+        : InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.control),
+            onTap: onTap,
+            child: child,
+          ),
+  );
+}
+
 /// One row per day with payments, quiet runs merged into one muted line;
 /// the chosen day's row is outlined.
 class _DayRows extends StatelessWidget {
@@ -1014,7 +1048,47 @@ class _DayRows extends StatelessWidget {
   /// scrolls to the row that shows it.
   final List<GlobalKey> rowKeys;
 
-  const _DayRows({required this.view, required this.rowKeys});
+  final FinanceProvider finance;
+
+  /// [AheadProjection.detectedActions].
+  final VoidCallback? Function(BuildContext context, String key)?
+  detectedActions;
+
+  const _DayRows({
+    required this.view,
+    required this.rowKeys,
+    required this.finance,
+    required this.detectedActions,
+  });
+
+  /// What a tap on [item] opens: a reminder's actions, a detected
+  /// payment's, or the card EMI plan's entry screen. Null when nothing
+  /// stands behind it any more.
+  VoidCallback? _openOf(BuildContext context, ForwardItem item) {
+    final b = item.bill;
+    if (b.reminderId case final id?) {
+      final r = finance.reminders.where((r) => r.id == id).firstOrNull;
+      if (r == null) return null;
+      // A later row must not pay while an earlier date is still owed: the
+      // sheet says so.
+      return () => showReminderActions(
+        context,
+        r,
+        b.due,
+        earlierOwed: reminderEarlierOwed(r, b.due, aheadClock()),
+      );
+    }
+    if (b.emiPlanId case final id?) {
+      final e = finance.activeCardEmiPlans
+          .where((e) => e.plan.id == id)
+          .firstOrNull;
+      return e == null
+          ? null
+          : () => showEmiPlanEditor(context, card: e.card, existing: e.plan);
+    }
+    if (b.patternKey case final key?) return detectedActions?.call(context, key);
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1100,8 +1174,8 @@ class _DayRows extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             for (final item in day.items)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
+              _ItemTap(
+                onTap: _openOf(context, item),
                 child: Row(
                   children: [
                     Expanded(

@@ -609,19 +609,49 @@ void deleteReminderWithUndo(BuildContext context, String id) {
   );
 }
 
+/// The date of [r] still owed before its occurrence on [due], as of [now];
+/// null when [due] is the first one owed. Paying [due] then would mark that
+/// earlier date paid too (a paid mark covers every month up to its own),
+/// so a list showing later dates passes this to [showReminderActions] and
+/// keeps its own Paid off.
+DateTime? reminderEarlierOwed(Reminder r, DateTime due, DateTime now) {
+  final owed = reminderNextDue(r, now);
+  return owed.isBefore(DateTime(due.year, due.month, due.day)) ? owed : null;
+}
+
+/// "Mark 30 Nov 2026 paid first": why a later date cannot be paid yet.
+String reminderPayFirstLine(DateTime earlierOwed) =>
+    'Mark ${fmtDate(earlierOwed)} paid first';
+
 /// Three plain actions for a manual reminder due on [due]: mark it paid (or,
 /// for Add it for me, add it now), edit it, delete it. Opened from a row of
 /// the dashboard's Next 7 days card and from a Due row of the heatmap's day
 /// sheet. (showPickerSheet was rejected here: a list of actions, not
-/// values.)
-void showReminderActions(BuildContext context, Reminder r, DateTime due) {
+/// values.) [earlierOwed], an earlier date of the same reminder still owed
+/// (the Ahead tab lists later ones too), turns Mark paid and Add it now off:
+/// a paid mark covers every month up to its own, so paying [due] would mark
+/// that earlier one paid as well.
+void showReminderActions(
+  BuildContext context,
+  Reminder r,
+  DateTime due, {
+  DateTime? earlierOwed,
+}) {
   final finance = context.read<FinanceProvider>();
+  final payFirst = earlierOwed == null
+      ? null
+      : reminderPayFirstLine(earlierOwed);
   showModalBottomSheet<void>(
     context: context,
     useSafeArea: true,
     showDragHandle: true,
     builder: (ctx) {
       final scheme = Theme.of(ctx).colorScheme;
+      // Why paying is off, in the muted colour rather than the faded one
+      // the row's icon and title take: the one line that explains it.
+      final whyOff = payFirst == null
+          ? null
+          : Text(payFirst, style: TextStyle(color: scheme.onSurfaceVariant));
       return SafeArea(
         // Scrolls: four rows outgrow a short screen at large text.
         child: SingleChildScrollView(
@@ -636,11 +666,14 @@ void showReminderActions(BuildContext context, Reminder r, DateTime due) {
                 // It records its own expense: paying early means recording
                 // it now, since marking it paid alone would leave it out.
                 ListTile(
+                  enabled: payFirst == null,
                   leading: const Icon(Icons.add_task),
                   title: const Text('Add it now'),
-                  subtitle: const Text(
-                    'Paid early: records it today, not on the due day',
-                  ),
+                  subtitle:
+                      whyOff ??
+                      const Text(
+                        'Paid early: records it today, not on the due day',
+                      ),
                   onTap: () async {
                     Navigator.pop(ctx);
                     final messenger = ScaffoldMessenger.of(context);
@@ -667,8 +700,10 @@ void showReminderActions(BuildContext context, Reminder r, DateTime due) {
                 )
               else
                 ListTile(
+                  enabled: payFirst == null,
                   leading: const Icon(Icons.check_circle_outline),
                   title: const Text('Mark paid'),
+                  subtitle: whyOff,
                   onTap: () {
                     Navigator.pop(ctx);
                     final before = r;

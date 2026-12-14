@@ -915,10 +915,10 @@ void main() {
     expect(find.text('edge'), findsOneWidget, reason: 'end day inclusive');
     expect(find.text('early'), findsNothing);
     expect(find.text('late'), findsNothing);
-    expect(find.text('5 – 10 Jul 2026'), findsOneWidget);
+    expect(find.text('5 till 10 Jul 2026'), findsOneWidget);
 
     // Dismissing the chip clears the range.
-    await tester.tap(find.byTooltip('Remove 5 – 10 Jul 2026'));
+    await tester.tap(find.byTooltip('Remove 5 till 10 Jul 2026'));
     await tester.pumpAndSettle();
     expect(find.text('early'), findsOneWidget);
     expect(find.text('late'), findsOneWidget);

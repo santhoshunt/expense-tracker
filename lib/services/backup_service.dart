@@ -1162,7 +1162,7 @@ class BackupService {
                       pw.Text(
                         'Period: '
                         '${DateFormat('dd MMM yyyy').format(range.start)}'
-                        ' – ${DateFormat('dd MMM yyyy').format(range.end)}',
+                        ' till ${DateFormat('dd MMM yyyy').format(range.end)}',
                         style: const pw.TextStyle(
                           fontSize: 9,
                           color: PdfColors.grey200,

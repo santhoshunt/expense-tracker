@@ -10,6 +10,9 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 
 /**
  * Home-screen budget widget. Pure display: the Flutter side computes every
@@ -47,6 +50,25 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
         fun selectionOf(context: Context, appWidgetId: Int): String? =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString("$KEY_PREFIX$appWidgetId", null)
+
+        /** Today's month as the snapshots key it: year * 12 + month, a
+         * plain number no device language can change. */
+        fun monthKeyNow(): Int {
+            val now = LocalDate.now()
+            return now.year * 12 + now.monthValue
+        }
+
+        /** Today's month name, as the snapshot's monthName spells it. */
+        fun monthNameNow(): String =
+            LocalDate.now().month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+
+        /** Whether [entry] is a monthly budget written in a month that has
+         * ended: as far as the snapshot knows, nothing is spent in the new
+         * one yet. Trips, and entries from before v2.4.4, carry no
+         * monthKey and draw as written. Forward only: a clock moved back
+         * into an earlier month leaves the figures as written. */
+        fun pastMonth(entry: JSONObject): Boolean =
+            entry.has("monthKey") && entry.optInt("monthKey") < monthKeyNow()
 
         /** Re-renders every widget drawn from the budget snapshot: both
          * budget variants and Budgets list. Called when the Dart side has
@@ -137,13 +159,17 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
                 return views
             }
 
-            val spent = entry.optDouble("spent", 0.0)
+            // A monthly budget from a month that has ended: the new month
+            // draws as nothing spent yet, the whole limit left, until the
+            // app sends its figures (as Month pace does).
+            val past = pastMonth(entry)
+            val spent = if (past) 0.0 else entry.optDouble("spent", 0.0)
             val limit = entry.optDouble("limit", 0.0)
             // The text keeps counting past 100 ("110%"); only the ring stops
             // full, like the in-app budget ring.
             val pct =
                 if (limit <= 0) 0 else ((spent / limit) * 100).toInt().coerceAtLeast(0)
-            val over = entry.optBoolean("over", spent > limit)
+            val over = !past && entry.optBoolean("over", spent > limit)
             val color = theme.ringColor(pct)
 
             views.setViewVisibility(R.id.widget_body, View.VISIBLE)
@@ -165,19 +191,17 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
                 if (detailed) theme.textSecondary else theme.text
             )
             // Older snapshots carry statusLabel only.
-            val left = entry.optString("leftLabel").ifEmpty {
-                entry.optString("statusLabel")
-            }
+            val left = if (past) "${entry.optString("limitLabel")} left"
+            else entry.optString("leftLabel").ifEmpty { entry.optString("statusLabel") }
             views.setTextViewText(R.id.widget_left, left)
             views.setTextColor(R.id.widget_left, if (over) theme.over else theme.text)
 
-            val month = entry.optString("monthName").ifEmpty {
-                entry.optString("monthLabel")
-            }
+            val month = if (past) monthNameNow()
+            else entry.optString("monthName").ifEmpty { entry.optString("monthLabel") }
+            val spentLabel = if (past) WidgetKit.rupees(0.0) else entry.optString("spentLabel")
             views.setTextViewText(
                 R.id.widget_amounts,
-                "${entry.optString("spentLabel")} of ${entry.optString("limitLabel")}" +
-                    " · $pct% · $month"
+                "$spentLabel of ${entry.optString("limitLabel")} · $pct% · $month"
             )
             views.setTextColor(R.id.widget_amounts, theme.textSecondary)
             // The lines under the name hide, last first, where the height
@@ -192,9 +216,11 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
                     R.id.widget_amounts,
                     if (core + amounts <= room) View.VISIBLE else View.GONE
                 )
+                // No "updated" date beside a new month's figures: that date
+                // is last month's, so the line waits for the app's next sync.
                 views.setViewVisibility(
                     R.id.widget_meta,
-                    if (core + amounts + meta <= room) View.VISIBLE else View.GONE
+                    if (!past && core + amounts + meta <= room) View.VISIBLE else View.GONE
                 )
             } else {
                 val room = heightDp - 8f

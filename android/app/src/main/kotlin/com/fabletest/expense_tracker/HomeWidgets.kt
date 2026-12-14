@@ -762,10 +762,21 @@ object HomeWidgets {
         val list = WidgetKit.readArray(context, BudgetWidgetProvider.DATA_KEY)
         val entries = if (list == null) emptyList()
         else (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-        val first = entries.firstOrNull()
+        // The month the monthly budgets are for (today's once theirs has
+        // ended); nothing when only trips are listed, whose dates are no
+        // month. A monthly entry has a monthKey, or, written before v2.4.4,
+        // a month name that differs from its "July 2026" label; a trip
+        // carries its dates as both.
+        val monthly = entries.firstOrNull {
+            it.has("monthKey") || it.optString("monthName") != it.optString("monthLabel")
+        }
         views.setTextViewText(
             R.id.hw_side,
-            first?.optString("monthName")?.ifEmpty { first.optString("monthLabel") } ?: ""
+            when {
+                monthly == null -> ""
+                BudgetWidgetProvider.pastMonth(monthly) -> BudgetWidgetProvider.monthNameNow()
+                else -> monthly.optString("monthName").ifEmpty { monthly.optString("monthLabel") }
+            }
         )
         // As many rows as the height holds under the header (a row is its
         // gap and the 16dp ring or the 13sp line, whichever is taller), up
@@ -784,10 +795,13 @@ object HomeWidgets {
             val e = if (i < shown) entries.getOrNull(i) else null
             views.setViewVisibility(ids.row, if (e == null) View.GONE else View.VISIBLE)
             if (e == null) return@forEachIndexed
-            val spent = e.optDouble("spent", 0.0)
+            // As the budget widgets: a monthly budget from an ended month
+            // shows nothing spent yet and its whole limit left.
+            val past = BudgetWidgetProvider.pastMonth(e)
+            val spent = if (past) 0.0 else e.optDouble("spent", 0.0)
             val limit = e.optDouble("limit", 0.0)
             val pct = if (limit <= 0) 0 else ((spent / limit) * 100).toInt().coerceAtLeast(0)
-            val over = e.optBoolean("over", spent > limit)
+            val over = !past && e.optBoolean("over", spent > limit)
             // Keyed by row, so both orientations send each ring once.
             bitmaps.get("ring:$i") {
                 WidgetKit.ring(context, 16, 3f, pct, theme.ringColor(pct), theme.track)
@@ -796,7 +810,8 @@ object HomeWidgets {
             views.setTextColor(ids.name, theme.text)
             views.setTextViewText(
                 ids.amount,
-                e.optString("leftLabel").ifEmpty { e.optString("statusLabel") }
+                if (past) "${e.optString("limitLabel")} left"
+                else e.optString("leftLabel").ifEmpty { e.optString("statusLabel") }
             )
             views.setTextColor(ids.amount, if (over) theme.over else theme.text)
         }
@@ -1411,6 +1426,12 @@ object HomeWidgets {
         val room = heightDp - 2 * PAD_V - WidgetKit.lineDp(context, 12f)
         val rowDp = ROW_GAP + maxOf(16f, WidgetKit.lineDp(context, 13f))
         val fit = WidgetKit.rowsThatFit(room, rowDp, 1, accountRows.size)
+        // A snapshot from a month that has ended: nothing is spent in the
+        // new one yet, as Month pace shows. A snapshot with no key, or one
+        // from a later month (a clock moved back), draws as written.
+        val pastMonth = data?.let {
+            it.has("monthKey") && it.optInt("monthKey") < BudgetWidgetProvider.monthKeyNow()
+        } == true
         val shown = when {
             entries.size <= fit -> entries.size
             fit >= 2 -> fit - 1
@@ -1425,7 +1446,16 @@ object HomeWidgets {
             views.setTextViewText(ids.name, o.optString("name"))
             views.setTextColor(ids.name, theme.text)
             val left = o.optString("leftLabel")
-            val spent = o.optString("spentLabel")
+            // A credit card's spend is its cycle's: ₹0 once that cycle has
+            // ended, as Card cycle shows. Every other account's is the
+            // month's. What is left is a balance, not a period's figure,
+            // and stays.
+            val periodOver = if (o.optString("kind") == "card") {
+                o.day("cycleEnd")?.let { it < today() } == true
+            } else {
+                pastMonth
+            }
+            val spent = if (periodOver) WidgetKit.rupees(0.0) else o.optString("spentLabel")
             // Where spent and left would squeeze the name under 64dp (the
             // width less the side padding, the 16dp icon and its 8dp gap),
             // the row keeps what is left alone.

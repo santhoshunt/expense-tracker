@@ -47,6 +47,12 @@ int epochDay(DateTime d) =>
 /// computes and native draws; the snapshot carries dates and a usual-by-day
 /// curve so the widgets stay right across midnight without the app running.
 class HomeWidgetsService {
+  /// [headless]: synced from the background import's engine, which has no
+  /// view; see [widgetBrightness].
+  HomeWidgetsService({this.headless = false});
+
+  final bool headless;
+
   static const _dataKey = 'home_widget_data_v1';
   static const _themeKey = 'budget_widget_theme_v1';
   static const _channel = MethodChannel('expense_tracker/sms');
@@ -84,7 +90,7 @@ class HomeWidgetsService {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final now = DateTime.now();
     // Read once: the glyph colours and the theme must agree on light.
-    final brightness = PlatformDispatcher.instance.platformBrightness;
+    final brightness = await widgetBrightness(headless: headless);
     final json = jsonEncode(
       buildHomeWidgetSnapshot(
         finance,
@@ -200,7 +206,7 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
     // Left out with no big bills: the widget shows its empty line.
     if (!bigBills.isEmpty) 'bigBills': _bigBills(bigBills, month),
     'week': _week(finance, now, toReview, reviewAmountLabel),
-    'accounts': _accounts(finance),
+    'accounts': _accounts(finance, now),
     // The Expected balance widgets: whole-rupee balances day by day from
     // today. Kotlin drops the days gone by and dates the rest, so a
     // snapshot from yesterday never shows yesterday's dates.
@@ -302,8 +308,10 @@ double _reviewAmount(FinanceProvider finance, bool hideIncome) {
 /// shows the ones picked for it. A credit card's spend is its statement
 /// cycle's and its left is the available limit; a debit card drawing from a
 /// bank has no left of its own (its money is the bank's); any other account
-/// shows this month's spend and its balance.
-List<Map<String, dynamic>> _accounts(FinanceProvider finance) {
+/// shows this month's spend and its balance. A credit card's row carries its
+/// cycle's last day (`cycleEnd`, an epoch day) and the others go by the
+/// snapshot's `monthKey`: Kotlin shows ₹0 spent once either has passed.
+List<Map<String, dynamic>> _accounts(FinanceProvider finance, DateTime now) {
   const order = [
     AccountType.cash,
     AccountType.bank,
@@ -316,11 +324,15 @@ List<Map<String, dynamic>> _accounts(FinanceProvider finance) {
   return [
     for (final type in order)
       for (final a in open)
-        if (a.type == type) _accountRow(finance, a),
+        if (a.type == type) _accountRow(finance, a, now),
   ];
 }
 
-Map<String, dynamic> _accountRow(FinanceProvider finance, Account a) {
+Map<String, dynamic> _accountRow(
+  FinanceProvider finance,
+  Account a,
+  DateTime now,
+) {
   final linked = finance.linkedAccountOf(a) != null;
   final double spent;
   final double? left;
@@ -344,6 +356,7 @@ Map<String, dynamic> _accountRow(FinanceProvider finance, Account a) {
     },
     'spentLabel': fmtMoneyWhole(spent),
     'leftLabel': left == null ? '' : fmtMoneyWhole(left),
+    if (a.isCard) 'cycleEnd': epochDay(cardCycleOf(a, now).end),
   };
 }
 

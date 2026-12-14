@@ -13,6 +13,7 @@ import '../models/card_rewards.dart';
 import '../models/category_group.dart';
 import '../models/default_rules.dart';
 import '../models/emi_plan.dart';
+import '../models/heatmap_filter.dart';
 import '../models/import_rule.dart';
 import '../models/reminder.dart';
 import '../models/saved_filter.dart';
@@ -316,6 +317,9 @@ class _Derived {
   /// one full-ledger fold without a slot here.
   List<double>? weekdayAvg;
 
+  /// [weekdayAvg] for one heatmap filter, by [HeatmapFilter.stored].
+  final Map<String, List<double>> weekdayAvgBy = {};
+
   /// Gross per category over the last ~3 months — the "Most used" category
   /// picker ordering asks for this on every add-sheet open.
   Map<String, double>? categoryGross;
@@ -324,6 +328,9 @@ class _Derived {
   /// the filter sheet and the Tags tab read these on every rebuild.
   List<TagUse>? tagUses;
   List<TagSummary>? tagSummaries;
+
+  /// [FinanceProvider.heatmapTagKeys].
+  Set<String>? heatmapTagKeys;
 
   /// Rule id to [FinanceProvider.ruleUses]: one rule match per SMS row, so
   /// only the Rules tab asks for it.
@@ -1155,15 +1162,20 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Spend per day-of-month for [month] — the heatmap's cells. Uses the
   /// canonical money-out predicate (expense-typed, non-transfer), so the
-  /// days sum to the Spent card. Confirmed rows only.
-  Map<int, double> expenseByDayInMonth(DateTime month) {
+  /// days sum to the Spent card. Confirmed rows only. With [only], just the
+  /// rows it [HeatmapFilter.matches].
+  Map<int, double> expenseByDayInMonth(
+    DateTime month, {
+    HeatmapFilter? only,
+  }) {
     final rows = _byMonth[month.year * 12 + month.month];
     if (rows == null) return const {};
     final byDay = <int, double>{};
     for (final t in rows) {
       if (t.type != TxType.expense ||
           isTransferCategory(t.categoryId) ||
-          !countsInTotals(t)) {
+          !countsInTotals(t) ||
+          (only != null && !only.matches(t))) {
         continue;
       }
       final spend = netSpendOf(t);
@@ -1201,12 +1213,14 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Confirmed money-out rows counted on one calendar [day], for the
   /// heatmap's day-tap sheet. A refunded purchase stays listed, even when
-  /// refunded in full; what it adds to the day is [netSpendOf].
-  List<Tx> expensesOnDay(DateTime day) => [
+  /// refunded in full; what it adds to the day is [netSpendOf]. With
+  /// [only], just the rows it [HeatmapFilter.matches].
+  List<Tx> expensesOnDay(DateTime day, {HeatmapFilter? only}) => [
     for (final t in transactions)
       if (t.type == TxType.expense &&
           !isTransferCategory(t.categoryId) &&
           countsInTotals(t) &&
+          (only == null || only.matches(t)) &&
           t.effectiveDate.year == day.year &&
           t.effectiveDate.month == day.month &&
           t.effectiveDate.day == day.day)
@@ -1218,11 +1232,15 @@ class FinanceProvider extends ChangeNotifier {
   /// many times that weekday OCCURRED between the first transaction and
   /// today — quiet Mondays drag the Monday average down, so this answers
   /// "which days do I usually spend more", not "which days have I ever
-  /// spent on".
-  List<double> avgExpenseByWeekday() =>
-      _d.weekdayAvg ??= UnmodifiableListView(_weekdayAvg());
+  /// spent on". With [only], just the rows it [HeatmapFilter.matches],
+  /// still divided over the whole history's weekdays.
+  List<double> avgExpenseByWeekday({HeatmapFilter? only}) => only == null
+      ? _d.weekdayAvg ??= UnmodifiableListView(_weekdayAvg())
+      : _d.weekdayAvgBy[only.stored] ??= UnmodifiableListView(
+          _weekdayAvg(only),
+        );
 
-  List<double> _weekdayAvg() {
+  List<double> _weekdayAvg([HeatmapFilter? only]) {
     final rows = _ordered;
     if (rows.isEmpty) return List.filled(7, 0);
     final totals = List<double>.filled(7, 0);
@@ -1233,7 +1251,8 @@ class FinanceProvider extends ChangeNotifier {
       if (d.isBefore(first)) first = d;
       if (t.type != TxType.expense ||
           isTransferCategory(t.categoryId) ||
-          !countsInTotals(t)) {
+          !countsInTotals(t) ||
+          (only != null && !only.matches(t))) {
         continue;
       }
       totals[d.weekday - 1] += netSpendOf(t);
@@ -8135,6 +8154,20 @@ class FinanceProvider extends ChangeNotifier {
       byKey.values.toList()..sort((a, b) => b.lastUsed.compareTo(a.lastUsed)),
     );
   }();
+
+  /// The tags (by [tagKey]) on at least one row the Spending heatmap counts,
+  /// by [expenseByDayInMonth]'s rule: confirmed spending, not a transfer,
+  /// counted in totals, not refunded in full. The heatmap offers only these;
+  /// a tag found only on transfers or income would always show nothing.
+  Set<String> get heatmapTagKeys => _d.heatmapTagKeys ??= {
+    for (final (t, _) in _ordered)
+      if (t.tags.isNotEmpty &&
+          t.type == TxType.expense &&
+          !isTransferCategory(t.categoryId) &&
+          countsInTotals(t) &&
+          !(netSpendOf(t) < 0.005 && refundedFor(t) > 0))
+        for (final tag in t.tags) tagKey(tag),
+  };
 
   /// All-time figures per tag over confirmed rows, most recently used
   /// first — the Tags tab.

@@ -28,6 +28,12 @@ const String kOverallBudgetWidgetId = '_overall';
 /// the app runs, so a widget always shows "as of last app use" and labels
 /// the month and date honestly.
 class BudgetWidgetService {
+  /// [headless]: synced from the background import's engine, which has no
+  /// view; see [widgetBrightness].
+  BudgetWidgetService({this.headless = false});
+
+  final bool headless;
+
   static const _dataKey = 'budget_widget_data_v1';
   static const _themeKey = 'budget_widget_theme_v1';
   static const _channel = MethodChannel('expense_tracker/sms');
@@ -44,10 +50,7 @@ class BudgetWidgetService {
       buildWidgetSnapshot(finance, settings, DateTime.now()),
     );
     final theme = jsonEncode(
-      buildWidgetTheme(
-        settings,
-        PlatformDispatcher.instance.platformBrightness,
-      ),
+      buildWidgetTheme(settings, await widgetBrightness(headless: headless)),
     );
     if (json == _lastWritten && theme == _lastTheme) return;
     _lastWritten = json;
@@ -63,6 +66,33 @@ class BudgetWidgetService {
     } on MissingPluginException {
       // Headless/test environments have no platform handler.
     }
+  }
+}
+
+/// The brightness a widget sync resolves [ThemeMode.system] against. The
+/// app's engine has the phone's. A [headless] engine (the background
+/// import's) has no view, so it never hears the phone's and Flutter's
+/// default of light stands: it keeps the brightness the stored widget theme
+/// was drawn for instead, which the app's engine last wrote. With no stored
+/// theme, the platform's, as before. A Dark or Light setting ignores it.
+Future<Brightness> widgetBrightness({required bool headless}) async {
+  // The binding's dispatcher: PlatformDispatcher.instance in the app, and
+  // the one a test can set a brightness on.
+  final platform =
+      ServicesBinding.instance.platformDispatcher.platformBrightness;
+  if (!headless) return platform;
+  final prefs = await SharedPreferences.getInstance();
+  final stored = prefs.getString(BudgetWidgetService._themeKey);
+  if (stored == null) return platform;
+  try {
+    // Every dark palette's surface is dark; only the light theme's is this.
+    final surface = (jsonDecode(stored) as Map<String, dynamic>)['surface'];
+    if (surface is! int) return platform;
+    return surface == FigmaPaletteLight.surface.toARGB32()
+        ? Brightness.light
+        : Brightness.dark;
+  } catch (_) {
+    return platform;
   }
 }
 
@@ -165,6 +195,9 @@ List<Map<String, dynamic>> buildWidgetSnapshot(
     'icon': icon,
     'monthLabel': period ?? fmtMonth(month),
     'monthName': period ?? DateFormat('MMMM').format(month),
+    // Monthly entries only, as year * 12 + month: Kotlin draws one from an
+    // ended month as nothing spent yet. A trip is never reset.
+    if (period == null) 'monthKey': month.year * 12 + month.month,
     'updatedLabel': fmtDate(now),
     'updatedShort': DateFormat('d MMM').format(now),
   };

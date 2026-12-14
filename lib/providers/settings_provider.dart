@@ -109,6 +109,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kRecapDismissed = 'recap_dismissed_v1';
   static const _kRecentSearches = 'recent_searches_v1';
   static const _kAheadView = 'ahead_view_v1';
+  static const _kHeatmapFilter = 'heatmap_filter_v1';
 
   /// Set once the pre-1.23 coral default accent has been moved to azure.
   static const _kAccentAzureMigrated = 'accent_azure_migrated_v1';
@@ -162,6 +163,7 @@ class SettingsProvider extends ChangeNotifier {
   String? _recapDismissed;
   List<String> _recentSearches = [];
   String _aheadView = 'chart';
+  String? _heatmapFilter;
   bool _loaded = false;
 
   ThemeMode get mode => _mode;
@@ -261,6 +263,10 @@ class SettingsProvider extends ChangeNotifier {
   /// The Ahead tab opens in the view last used: the balance chart or the
   /// calendar.
   bool get aheadCalendar => _aheadView == 'calendar';
+
+  /// What the Spending heatmap shades by, as [HeatmapFilter.stored] writes
+  /// it; null is All spending. Read through [HeatmapFilter.parse].
+  String? get heatmapFilter => _heatmapFilter;
 
   /// The global search's last 5 queries, newest first. Per device: backups
   /// leave them out.
@@ -452,6 +458,7 @@ class SettingsProvider extends ChangeNotifier {
       () => prefs.getString(_kAheadView) == 'calendar' ? 'calendar' : 'chart',
       'chart',
     );
+    _heatmapFilter = tryRead(() => prefs.getString(_kHeatmapFilter), null);
     _updateInstallingTag = tryRead(
       () => prefs.getString(_kUpdateInstalling),
       null,
@@ -542,6 +549,19 @@ class SettingsProvider extends ChangeNotifier {
     await _persistPref(
       _kAheadView,
       (p) => p.setString(_kAheadView, _aheadView),
+    );
+  }
+
+  /// Sets what the Spending heatmap shades by; null is All spending.
+  Future<void> setHeatmapFilter(String? value) async {
+    if (value == _heatmapFilter) return;
+    _heatmapFilter = value;
+    notifyListeners();
+    await _persistPref(
+      _kHeatmapFilter,
+      (p) => value == null
+          ? p.remove(_kHeatmapFilter)
+          : p.setString(_kHeatmapFilter, value),
     );
   }
 
@@ -971,6 +991,8 @@ class SettingsProvider extends ChangeNotifier {
     'palette': _palette.name,
     'dashboardLayout': _dashboardLayoutJson(),
     'aheadView': _aheadView,
+    // Empty for All spending.
+    'heatmapFilter': _heatmapFilter ?? '',
     // appLock is intentionally absent — see setAppLock.
     // recentSearches is per device and intentionally absent.
   };
@@ -1042,6 +1064,9 @@ class SettingsProvider extends ChangeNotifier {
     if (map['aheadView'] is String) {
       _aheadView = map['aheadView'] == 'calendar' ? 'calendar' : 'chart';
     }
+    if (map['heatmapFilter'] case final String f) {
+      _heatmapFilter = f.isEmpty ? null : f;
+    }
     // A backup from before 1.23 may carry the old coral default.
     if (accent is int && map['accentVersion'] == null) {
       _accent = _migrateAccent(_accent, _palette);
@@ -1071,6 +1096,12 @@ class SettingsProvider extends ChangeNotifier {
       await p.setString(_kPalette, _palette.name);
       await p.setString(_kDashboardLayout, jsonEncode(_dashboardLayoutJson()));
       await p.setString(_kAheadView, _aheadView);
+      final heatmapFilter = _heatmapFilter;
+      if (heatmapFilter == null) {
+        await p.remove(_kHeatmapFilter);
+      } else {
+        await p.setString(_kHeatmapFilter, heatmapFilter);
+      }
     });
     notifyListeners();
   }

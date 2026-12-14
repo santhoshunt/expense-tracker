@@ -246,8 +246,10 @@ Future<BackgroundImportResult> runBackgroundImport(
   var clean = true;
   if (syncWidgets && full) {
     try {
-      await BudgetWidgetService().sync(finance, settings);
-      await HomeWidgetsService().sync(finance, settings);
+      // Headless: under the System theme the widgets keep the brightness
+      // the app last drew them in, not this engine's default of light.
+      await BudgetWidgetService(headless: true).sync(finance, settings);
+      await HomeWidgetsService(headless: true).sync(finance, settings);
     } catch (e) {
       clean = false;
       debugPrint('Background widget sync failed: $e');

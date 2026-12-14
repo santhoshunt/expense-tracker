@@ -205,7 +205,8 @@ String fmtAgo(DateTime day, {DateTime? now}) {
 }
 
 /// Inclusive day range, collapsing whatever the two ends share:
-/// "3 – 9 Aug 2026", "12 Jun – 3 Aug 2026", "20 Dec 2025 – 4 Jan 2026".
+/// "3 till 9 Aug 2026", "12 Jun till 3 Aug 2026",
+/// "20 Dec 2025 till 4 Jan 2026".
 String fmtDateRange(DateTimeRange r) {
   final a = r.start;
   final b = r.end;
@@ -213,12 +214,12 @@ String fmtDateRange(DateTimeRange r) {
     return fmtDate(a);
   }
   if (a.year == b.year && a.month == b.month) {
-    return '${a.day} – ${fmtDate(b)}';
+    return '${a.day} till ${fmtDate(b)}';
   }
   if (a.year == b.year) {
-    return '${dayMonthFormat.format(a)} – ${fmtDate(b)}';
+    return '${dayMonthFormat.format(a)} till ${fmtDate(b)}';
   }
-  return '${fmtDate(a)} – ${fmtDate(b)}';
+  return '${fmtDate(a)} till ${fmtDate(b)}';
 }
 
 /// The "till" style range used by the Ahead title, trip budgets and card

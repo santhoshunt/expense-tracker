@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- updatePeriodMillis=0: figures only change while the app runs (the Dart
-     side pushes updates through the method channel), so periodic launcher
-     wakeups would redraw identical data. reconfigurable: Android 12+
+<!-- Figures change while the app runs (the Dart side pushes updates
+     through the method channel). updatePeriodMillis: a 30-minute redraw
+     from the stored snapshot (Android's floor), so a monthly budget shows
+     nothing spent once its month has ended without the app running.
+     reconfigurable: Android 12+
      launchers offer the budget picker again from the widget's long-press
      menu. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -14,6 +16,6 @@
     android:targetCellHeight="1"
     android:previewLayout="@layout/budget_widget_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="0"
+    android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen"
     android:widgetFeatures="reconfigurable" />

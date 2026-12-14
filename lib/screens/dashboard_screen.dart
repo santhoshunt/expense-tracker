@@ -138,7 +138,20 @@ const _heatmapTip =
     "Each day is shaded by its spending compared with this month's biggest "
     'day, and shows what it spent. Days with no spending stay plain. A dot '
     'marks a day a bill is still due this month; tap a day for its payments '
-    'and bills, or a day ahead to set a reminder on it.';
+    'and bills, or a day ahead to set a reminder on it. Pick a category or '
+    'tag at the top to shade the days by that alone.';
+
+/// The folded heatmap's line: the bills due, else the busiest weekday,
+/// with the category or tag shown ([only]) when one is picked. Bills are
+/// never filtered, so they come first and the choice after them.
+String? _heatmapSummary({required int bills, String? busiest, String? only}) {
+  if (bills > 0) {
+    final due = '$bills ${bills == 1 ? 'bill' : 'bills'} due';
+    return only == null ? due : '$due · $only only';
+  }
+  if (only == null) return busiest == null ? null : 'Busiest on ${busiest}s';
+  return busiest == null ? '$only only' : '$only only · busiest on ${busiest}s';
+}
 
 /// The Overview's "Next 7 days" window, in days from today.
 const int _kUpcomingDays = 7;
@@ -1296,6 +1309,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final categorySort = context.select<SettingsProvider, CategorySort>(
       (s) => s.categorySort,
     );
+    final heatmapFilter = context.select<SettingsProvider, String?>(
+      (s) => s.heatmapFilter,
+    );
     // The stat cards' tips name the window their figures cover.
     final period = _yearMode ? 'this year' : 'this month';
     // One children-list builder per view; called lazily from each page's
@@ -1993,7 +2009,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     List<Widget> breakdownChildren() {
       final bills = _yearMode ? const <DueBill>[] : _heatmapBills(finance);
-      final weekdays = finance.avgExpenseByWeekday();
+      final heatmapOnly = heatmapChoice(finance, heatmapFilter);
+      final weekdays = finance.avgExpenseByWeekday(only: heatmapOnly?.filter);
       var busiest = 0;
       for (var i = 1; i < weekdays.length; i++) {
         if (weekdays[i] > weekdays[busiest]) busiest = i;
@@ -2359,17 +2376,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
         DashboardSection.heatmap: (
           visible: !_yearMode && (monthExpense > 0 || bills.isNotEmpty),
           title: null,
-          summary: bills.isNotEmpty
-              ? '${bills.length} ${bills.length == 1 ? 'bill' : 'bills'} due'
-              : weekdays[busiest] > 0
-              ? 'Busiest on ${_kWeekdayNames[busiest]}s'
-              : null,
+          summary: _heatmapSummary(
+            bills: bills.length,
+            busiest: weekdays[busiest] > 0 ? _kWeekdayNames[busiest] : null,
+            only: heatmapOnly?.label,
+          ),
           tip: const InfoTip(title: 'Spending heatmap', message: _heatmapTip),
           body: () => [
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(AppSpace.card),
-                child: SpendingHeatmap(month: _month, bills: bills),
+                child: SpendingHeatmap(
+                  month: _month,
+                  bills: bills,
+                  filter: heatmapFilter,
+                  onFilterChanged: (f) =>
+                      context.read<SettingsProvider>().setHeatmapFilter(f),
+                ),
               ),
             ),
           ],
@@ -2480,7 +2503,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
           title: null,
           summary: null,
           tip: null,
-          body: () => [AheadProjection(finance: finance, patterns: patterns)],
+          body: () => [
+            AheadProjection(
+              finance: finance,
+              patterns: patterns,
+              // The Upcoming card's actions, looked up among every pattern
+              // the series lists (savings ones too), not only its fortnight.
+              detectedActions: (ctx, key) {
+                final all = [...patterns, for (final i in subs.active) i.hit];
+                if (!all.any((h) => h.key == key)) return null;
+                return () => _UpcomingCard(
+                  finance: finance,
+                  hits: all,
+                )._showDetectedActions(ctx, key);
+              },
+            ),
+          ],
         ),
         // One row while an EMI plan runs: it opens Cockpit's EMIs tab.
         DashboardSection.cardEmis: (
@@ -3937,7 +3975,7 @@ class _BudgetCard extends StatelessWidget {
                   ),
                   label: 'Due this month (${s.bills.length})',
                   amount: bills,
-                  onTap: () => _showBillsDue(context, s.bills),
+                  onTap: () => showBillsDueSheet(context, s.bills),
                 ),
               const SizedBox(height: 8),
             ],
@@ -4235,6 +4273,11 @@ class _BudgetLegendRow extends StatelessWidget {
   }
 }
 
+/// The clock [showBillsDueSheet] reads today from. Tests pin it; nothing
+/// else should.
+@visibleForTesting
+DateTime Function() billsDueClock = DateTime.now;
+
 /// This month's bills due, one row each: what it is, when it is due, what
 /// it costs, whether it is a reminder or a payment the app detected, and a
 /// Paid button for one that was paid but still shows (a reminder not
@@ -4242,10 +4285,13 @@ class _BudgetLegendRow extends StatelessWidget {
 /// the provider, so a reminder's two rows (last month's and this month's)
 /// and a reminder's payment alert arriving meanwhile stay right. A row
 /// marked here keeps an Undo while its mark is still the current one; the
-/// total below is the unpaid rows'.
-Future<void> _showBillsDue(BuildContext context, List<DueBill> bills) {
+/// total below is the unpaid rows'. A reminder's later row keeps its Paid
+/// off while an earlier date of it is still owed: a paid mark covers every
+/// month up to its own.
+@visibleForTesting
+Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
   final finance = context.read<FinanceProvider>();
-  final now = DateTime.now();
+  final now = billsDueClock();
   final today = DateTime(now.year, now.month, now.day);
   final lastDay = DateTime(now.year, now.month + 1, 0);
   // Row index → the Paid tapped on it: whether its mark still stands (a
@@ -4268,6 +4314,15 @@ Future<void> _showBillsDue(BuildContext context, List<DueBill> bills) {
     }
     final r = reminderOf(b);
     return r != null && reminderOccurrenceDone(r, b.due);
+  }
+
+  /// Why [b]'s Paid is off: an earlier date of its reminder is still owed.
+  /// Add it for me shows no Paid, so none.
+  String? payFirstFor(DueBill b) {
+    final r = reminderOf(b);
+    if (r == null || r.autoAdd || isPaid(b)) return null;
+    final owed = reminderEarlierOwed(r, b.due, now);
+    return owed == null ? null : reminderPayFirstLine(owed);
   }
 
   /// Marks [b] paid; returns its undo when the tap changed anything.
@@ -4369,6 +4424,7 @@ Future<void> _showBillsDue(BuildContext context, List<DueBill> bills) {
                           // Add it for me records its own expense on the
                           // due day: marking it paid would skip that.
                           autoAdd: reminderOf(b)?.autoAdd ?? false,
+                          payFirst: payFirstFor(b),
                           onPaid: () {
                             final back = markPaid(b);
                             if (back != null) {
@@ -4427,6 +4483,10 @@ class _BillDueRow extends StatelessWidget {
   /// this sheet's to undo.
   final VoidCallback? onUndo;
 
+  /// Why Paid is off ("Mark 30 Nov 2026 paid first"), shown on a line of
+  /// its own under the date; null when Paid works.
+  final String? payFirst;
+
   const _BillDueRow({
     required this.bill,
     required this.today,
@@ -4434,6 +4494,7 @@ class _BillDueRow extends StatelessWidget {
     required this.autoAdd,
     required this.onPaid,
     required this.onUndo,
+    this.payFirst,
   });
 
   @override
@@ -4504,22 +4565,32 @@ class _BillDueRow extends StatelessWidget {
               else if (!paid || onUndo != null)
                 Semantics(
                   button: true,
+                  enabled: paid || payFirst == null,
                   label: paid
                       ? 'Undo marking ${b.label} paid'
                       : 'Mark ${b.label} paid',
                   excludeSemantics: true,
                   // The tap on the node itself: excludeSemantics drops the
                   // button's own, which Switch Access needs.
-                  onTap: paid ? onUndo : onPaid,
+                  onTap: paid
+                      ? onUndo
+                      : payFirst == null
+                      ? onPaid
+                      : null,
                   child: TextButton(
                     // Ends on the amounts' right edge.
                     style: flushEndTextButtonStyle,
-                    onPressed: paid ? onUndo : onPaid,
+                    onPressed: paid
+                        ? onUndo
+                        : payFirst == null
+                        ? onPaid
+                        : null,
                     child: Text(paid ? 'Undo' : 'Paid'),
                   ),
                 ),
             ],
           ),
+          if (payFirst != null && !paid) Text(payFirst!, style: muted),
         ],
       ),
     );
