@@ -372,9 +372,11 @@ void main() {
       expect(finance.reminders.map((r) => r.id), ['r_new']);
       expect(prefs.getInt('sms_last_scan_millis'), 2000);
       expect(settings.accent.toARGB32(), coral);
+      // v2.4.3: this clean load only reads and removes the move copy; a
+      // second move would write it.
       expect(
-        ops.where((o) => o.contains(kLedgerPremigration)),
-        isEmpty,
+        ops.where((o) => o.contains(kLedgerPremigration)).toList(),
+        ['read $kLedgerPremigration', 'delete $kLedgerPremigration'],
         reason: 'no second storage move',
       );
       expect(

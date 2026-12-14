@@ -276,13 +276,21 @@ void main() {
             expect(text(phone, kLedgerFile), rawFile, reason: at);
           }
 
+          // v2.4.3: a clean launch after a finished move removes the copy.
+          final movedBefore =
+              phone.pref(kLedgerMarkerKey) != null &&
+              phone.pref(kLedgerPrefsKey) == null;
           final next = await boot(phone);
           expect(rowsOf(next), rowsRaw, reason: at);
           expect(next.loadWarnings, isEmpty, reason: at);
           expect(phone.pref(kLedgerMarkerKey), kLedgerMarkerValue, reason: at);
           expect(phone.pref(kLedgerPrefsKey), isNull, reason: at);
           expect(text(phone, kLedgerFile), rawFile, reason: at);
-          expect(text(phone, kLedgerPremigration), raw, reason: at);
+          expect(
+            text(phone, kLedgerPremigration),
+            movedBefore ? isNull : raw,
+            reason: at,
+          );
           expect(holding(phone, otherFile), [setAsideName], reason: at);
         }
         expect(n, lessThan(500), reason: 'the launch ends');

@@ -287,6 +287,12 @@ class LedgerStore {
   SharedPreferences? _prefs;
   LedgerFiles? _files;
 
+  /// This launch's load found the move copy beside a valid `ledger.json`
+  /// and read the rows from that file, in file mode, with the marker set
+  /// and no preferences string when it began: the move ran in an earlier
+  /// launch, and [removeMoveCopy] may delete the copy.
+  bool _moveCopyRemovable = false;
+
   /// The files a Delete all data in this launch started on and has not
   /// finished with ([clearForDeleteAll]; one from an earlier launch is
   /// finished at load instead, [_finishOwedDelete]). Until it is finished,
@@ -447,6 +453,7 @@ class LedgerStore {
     _prefs = prefs;
     _files = null;
     _markerPending = false;
+    _moveCopyRemovable = false;
     final LedgerFiles files;
     try {
       files = await _source(prefs);
@@ -505,6 +512,10 @@ class LedgerStore {
       _mode = LedgerMode.unreachable;
       return const LedgerRead(failed: true);
     }
+    // The launch that moves, or adopts files with no marker, has not yet
+    // shown that ledger.json loads; a leftover string is told apart from
+    // the copy by comparing the two ([_settleLeftover]).
+    if (!marker || raw != null) _moveCopyRemovable = false;
     _mode = LedgerMode.file;
     if (found == null) {
       // Unreadable content warns but never locks the app: the unreadable
@@ -595,13 +606,16 @@ class LedgerStore {
   /// its file name: `ledger.json`, the backup, the newest temporary file
   /// (read only here), the copy made at the move. Null when none is valid.
   /// A temporary file never wins over `ledger.json` or the backup, so a
-  /// save that failed does not appear on the next launch.
+  /// save that failed does not appear on the next launch. The move copy
+  /// stays last in this order for as long as it exists: just after the
+  /// move it is the only other copy.
   Future<(String, bool, String)?> _readCandidates(LedgerFiles files) async {
     final names = await files.list();
     final current = await files.read(kLedgerFile);
     final currentText = _text(payloadOf(current));
     if (currentText != null) {
       await _dropOldTemps(files, names);
+      _moveCopyRemovable = names.contains(kLedgerPremigration);
       return (currentText, false, kLedgerFile);
     }
     String? text;
@@ -711,7 +725,8 @@ class LedgerStore {
           await files.rename(kLedgerFile, name);
         }
       }
-      // 1. The string as it is, kept until a later release removes it.
+      // 1. The string as it is, kept until a later launch has loaded
+      // ledger.json whole ([removeMoveCopy]).
       await _writeReplacing(files, kLedgerPremigration, bytes);
       // 2. The ledger file, rows as stored, none re-encoded.
       await _saveSequence(files, bytes);
@@ -939,6 +954,33 @@ class LedgerStore {
     if (_mode != LedgerMode.file || files == null) return;
     try {
       await _serial(files, () => files.delete(kLedgerCorrupt));
+    } catch (_) {}
+  }
+
+  /// Deletes the move copy once this launch's load has shown, after an
+  /// earlier launch's move, that `ledger.json` loads ([_moveCopyRemovable]);
+  /// the caller asks only when every row also decoded. The copy goes only
+  /// when [wholeRows] answers true for its text: a JSON array whose every
+  /// entry decodes as a row. It is the one ledger file not written from
+  /// decoded rows, so any other copy stays, as every damaged copy does: a
+  /// row it alone holds, or a load that found nothing readable since, may
+  /// have left a `ledger.json` that does not hold all of it. Best effort:
+  /// one that stays is tried again by a later launch. No file call when
+  /// the load did not list the copy.
+  Future<void> removeMoveCopy(bool Function(String text) wholeRows) async {
+    final files = _files;
+    if (!_moveCopyRemovable || _mode != LedgerMode.file || files == null) {
+      return;
+    }
+    _moveCopyRemovable = false;
+    try {
+      await _serial(files, () async {
+        final pre = await files.read(kLedgerPremigration);
+        final text = pre == null || pre.isEmpty ? null : _text(pre);
+        if (text != null && wholeRows(text)) {
+          await files.delete(kLedgerPremigration);
+        }
+      });
     } catch (_) {}
   }
 

@@ -2501,6 +2501,16 @@ class FinanceProvider extends ChangeNotifier {
     });
     _loaded = true;
     notifyListeners();
+    // A launch after the move that read ledger.json and every row whole
+    // no longer needs the copy the move kept of the old preferences string,
+    // unless the copy holds a row that does not decode: then it may be the
+    // only place that row is kept. After the listeners hear the load ended:
+    // the check parses the copy and decodes each row, once.
+    if (_loadWarnings.isEmpty) {
+      await _ledger.removeMoveCopy(
+        (text) => _decodeEach(jsonDecode(text), Tx.fromJson).$2 == 0,
+      );
+    }
   }
 
   // --- Persistence ----------------------------------------------------------
@@ -2517,6 +2527,12 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Payloads below this many characters aren't worth an isolate round-trip.
   static const _kIsolateCodecMinChars = 200000;
+
+  /// The ledger encode each save awaits; a test holds it to decide when a
+  /// save's encode finishes.
+  @visibleForTesting
+  static Future<String> Function(List<Map<String, dynamic>> maps)
+  txBlobEncoder = _encodeTxBlob;
 
   static Future<String> _encodeTxBlob(List<Map<String, dynamic>> maps) async {
     // Rough size probe without encoding: ~120–300 chars per SMS row. Cheaper
@@ -2545,6 +2561,11 @@ class FinanceProvider extends ChangeNotifier {
   /// in _persistOrThrow.
   int _txWriteSeq = 0;
   int _txWriteDispatched = 0;
+
+  /// The last transaction write whose rows were taken before Delete all
+  /// data emptied memory ([clearAll]). Such a write saves nothing to the
+  /// ledger: its rows were deleted on purpose.
+  int _txVoidThrough = 0;
 
   /// The newest dispatched transaction write. A skipped older write waits
   /// for it, so "persisted" on return means on disk: an import acks its
@@ -2675,7 +2696,7 @@ class FinanceProvider extends ChangeNotifier {
       return false;
     }
     try {
-      await _persistOrThrow(
+      final ledgerSaved = await _persistOrThrow(
         tx: tx,
         rules: rules,
         accounts: accounts,
@@ -2690,7 +2711,9 @@ class FinanceProvider extends ChangeNotifier {
         discards: discards,
         accountsFirst: accountsFirst,
       );
-      if (_persistFailed) {
+      // A voided ledger write says nothing about whether Delete all data's
+      // own saves landed, so it leaves the banner as it is.
+      if (_persistFailed && ledgerSaved) {
         _persistFailed = false;
         notifyListeners();
       }
@@ -2704,7 +2727,8 @@ class FinanceProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistOrThrow({
+  /// Answers false only when the ledger write was voided ([_txVoidThrough]).
+  Future<bool> _persistOrThrow({
     bool tx = false,
     bool rules = false,
     bool accounts = false,
@@ -2752,6 +2776,7 @@ class FinanceProvider extends ChangeNotifier {
       ),
     );
     if (accounts && accountsFirst) await writeAccounts();
+    var txVoided = false;
     if (tx) {
       // Ordering guard: two rapid mutations both persist, and with the
       // isolate codec the OLDER encode can finish LAST — writing it would
@@ -2760,10 +2785,17 @@ class FinanceProvider extends ChangeNotifier {
       // has already been dispatched (dispatch marks the sequence before
       // awaiting, so a stale job can never slip in between).
       final seq = ++_txWriteSeq;
-      final blob = await _encodeTxBlob(
+      final blob = await txBlobEncoder(
         _transactions.map((t) => t.toJson()).toList(),
       );
-      if (seq > _txWriteDispatched) {
+      // From here to the store's save call there is no await: the store
+      // takes the save's place in its queue at the call, so a write that
+      // passed this check lands before a Delete all data begun after it.
+      if (seq <= _txVoidThrough) {
+        // Rows taken before Delete all data emptied memory: deleted on
+        // purpose, and the delete saves the ledger itself.
+        txVoided = true;
+      } else if (seq > _txWriteDispatched) {
         _txWriteDispatched = seq;
         // The store answers false or throws when the save did not land.
         final write = _ledger.save(prefs, blob);
@@ -2878,7 +2910,7 @@ class FinanceProvider extends ChangeNotifier {
     // skip keys that failed to load, and no load pass waits on them.
     if (_owedFlags.isNotEmpty) {
       await _settleOwedFlags(prefs, begun, {
-        if (tx) 'tx',
+        if (tx && !txVoided) 'tx',
         if (rules) 'rules',
         if (accounts) 'accounts',
         if (importRules) 'importRules',
@@ -2891,6 +2923,7 @@ class FinanceProvider extends ChangeNotifier {
         if (discards) 'discards',
       });
     }
+    return !txVoided;
   }
 
   /// Tolerant decode for payment marks: only `yyyy-MM-dd` dates are kept.
@@ -10130,6 +10163,9 @@ class FinanceProvider extends ChangeNotifier {
     // Everything in memory is cleared and the listeners told before the
     // first await: a frame built while the storage work runs would mix the
     // emptied lists with figures cached from the old data.
+    // A ledger write that took its rows before this point and has not
+    // reached the store yet saves nothing ([_persistOrThrow]).
+    _txVoidThrough = _txWriteSeq;
     _transactions.clear();
     _accounts.clear();
     _setAsideAccounts.clear();

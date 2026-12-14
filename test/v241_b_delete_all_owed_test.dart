@@ -170,6 +170,8 @@ void main() {
       final phone = (await movedPhone()).copy();
       final f = await phone.launch();
       final p = await loaded();
+      // v2.4.3: this clean launch removed the move copy; put it back.
+      phone.files[kLedgerPremigration] = utf8.encode(raw);
       f.gate = failListing;
       await p.clearAll();
       expect(p.persistFailed, isTrue);
@@ -213,6 +215,8 @@ void main() {
         final phone = (await movedPhone()).copy();
         final f = await phone.launch();
         final p = await loaded();
+        // v2.4.3: this clean launch removed the move copy; put it back.
+        phone.files[kLedgerPremigration] = utf8.encode(raw);
         var refusals = 1;
         f.gate = (op, name) async {
           if (op == 'delete' && name == kLedgerPremigration && refusals > 0) {
@@ -239,6 +243,8 @@ void main() {
       final phone = (await movedPhone()).copy();
       final f = await phone.launch();
       final p = await loaded();
+      // v2.4.3: this clean launch removed the move copy; put it back.
+      phone.files[kLedgerPremigration] = utf8.encode(raw);
       var stuck = true;
       f.gate = (op, name) async {
         if (op == 'delete' && name == kLedgerPremigration && stuck) {

@@ -152,7 +152,13 @@ void main() {
       expect(phone.pref(kLedgerMarkerKey), kLedgerMarkerValue, reason: at);
       expect(phone.pref(kLedgerPrefsKey), isNull, reason: at);
       expect(text(phone, kLedgerFile), rawFile, reason: at);
-      expect(text(phone, kLedgerPremigration), raw, reason: at);
+      // v2.4.3: a clean launch after a finished move removes the copy; one
+      // that moves, or settles a leftover string, keeps it.
+      expect(
+        text(phone, kLedgerPremigration),
+        marker != null && key == null ? isNull : raw,
+        reason: at,
+      );
       expect(phone.pref(kLedgerPrefsCorruptKey), isNull, reason: at);
       expect(text(phone, kLedgerCorrupt), corruptRaw, reason: at);
       return true;
@@ -330,13 +336,28 @@ void main() {
         if (!second.fired) break;
         pairs++;
         final at = 'move stopped at $n, load stopped at $m, ${mode.name}';
+        await phone.settle();
+        final movedBefore =
+            phone.pref(kLedgerMarkerKey) != null &&
+            phone.pref(kLedgerPrefsKey) == null;
         final next = await boot(phone);
         expect(next.loadWarnings, isEmpty, reason: at);
         expect(rowsOf(next), rowsRaw, reason: at);
         expect(phone.pref(kLedgerMarkerKey), kLedgerMarkerValue, reason: at);
         expect(phone.pref(kLedgerPrefsKey), isNull, reason: at);
         expect(text(phone, kLedgerFile), rawFile, reason: at);
-        expect(text(phone, kLedgerPremigration), raw, reason: at);
+        // v2.4.3: the copy goes at the first clean launch after the move.
+        expect(
+          text(phone, kLedgerPremigration),
+          movedBefore ? isNull : raw,
+          reason: at,
+        );
+        await boot(phone);
+        expect(
+          phone.files.containsKey(kLedgerPremigration),
+          isFalse,
+          reason: at,
+        );
       }
       return true;
     });

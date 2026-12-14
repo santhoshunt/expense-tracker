@@ -285,6 +285,8 @@ void main() {
     final phone = (await movedPhone()).copy();
     final f = await phone.launch();
     final p = await loaded();
+    // v2.4.3: this clean launch removed the move copy; put it back.
+    phone.files[kLedgerPremigration] = utf8.encode(raw);
     stuck(f, kLedgerPremigration, 2);
     await p.clearAll();
     expect(p.persistFailed, isFalse);
@@ -300,6 +302,8 @@ void main() {
     final phone = (await movedPhone()).copy();
     final f = await phone.launch();
     final p = await loaded();
+    // v2.4.3: this clean launch removed the move copy; put it back.
+    phone.files[kLedgerPremigration] = utf8.encode(raw);
     stuck(f, kLedgerPremigration, 1);
     f.failNextSaves = 1;
     await p.clearAll();
@@ -475,7 +479,9 @@ void main() {
         'launch finishes', () async {
       final phone = await stuckAfterEmpty();
       final f = await phone.launch();
-      stuck(f, kLedgerPremigration, 1);
+      // v2.4.3: a clean load deletes the copy twice, the owed sweep and
+      // then removeMoveCopy.
+      stuck(f, kLedgerPremigration, 2);
       final p = await loaded();
       expect(p.transactions, isEmpty);
       expect(p.loadWarnings, isEmpty);
@@ -497,6 +503,8 @@ void main() {
         final phone = (await movedPhone()).copy();
         final f = await phone.launch();
         final p = await loaded();
+        // v2.4.3: this clean launch removed the move copy; put it back.
+        phone.files[kLedgerPremigration] = utf8.encode(raw);
         var left = 1;
         f.gate = (op, n) async {
           if (op == 'write' && n == deleteOwedName) {
