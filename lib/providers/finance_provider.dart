@@ -2324,6 +2324,9 @@ class FinanceProvider extends ChangeNotifier {
         migrationFlags.add(_smsBodyMigratedKey);
         if (changed) migrationTxDirty = true;
       }
+      // Every launch, no done-flag: a restored older backup brings the rows
+      // back, and the flags outlive a restore.
+      if (ledgerWhole && _moveOldEmiCharges()) migrationTxDirty = true;
       // Accounts first: a ledger that lands without the accounts its new
       // keys need cannot be repaired by a rerun (pass v1 skips keyed rows,
       // v5 takes a held key as in use); accounts without the ledger can.
@@ -6794,6 +6797,27 @@ class FinanceProvider extends ChangeNotifier {
     );
   }
 
+  /// What Set outstanding adds to a figure typed without the EMI: the
+  /// amount not billed yet of [account]'s plans bought by now. The bank's
+  /// figure holds every purchase made before now, one waiting for review
+  /// too; a plan whose row on the card is dated later adds nothing.
+  double cardEmiCountedNow(Account account) {
+    final acc = _accountsById[account.id] ?? account;
+    final f = _figures(acc);
+    final now = figuresClock();
+    final plans = activeEmiPlans(acc);
+    final ids = {for (final p in plans) ?p.sourceTxId};
+    final dates = {
+      for (final t in [..._balanceRows(acc), ...f.idsNotCounted.values])
+        if (ids.contains(t.id)) t.id: t.date,
+    };
+    return _paise(
+      plans
+          .where((p) => !(dates[p.sourceTxId]?.isAfter(now) ?? false))
+          .fold(0.0, (s, p) => s + p.unbilled(now)),
+    );
+  }
+
   /// The purchase amount a plan made from row [id] is held to when that
   /// row is counted after its card's source ([emiHeldFor]): with a split
   /// row, its parts on the card counted after the source together. Null
@@ -10156,6 +10180,7 @@ class FinanceProvider extends ChangeNotifier {
         ..clear()
         ..addAll(sanitized);
       _clearOrphanPairs();
+      _moveOldEmiCharges();
       ensureAccounts();
       notifyListeners();
       await _persist(tx: true, accounts: true);
@@ -10165,6 +10190,7 @@ class FinanceProvider extends ChangeNotifier {
     final fresh = sanitized.where((t) => !ids.contains(t.id)).toList();
     _transactions.addAll(fresh);
     if (fresh.isNotEmpty) {
+      _moveOldEmiCharges();
       _clearOrphanPairs();
       ensureAccounts();
       notifyListeners();
@@ -10481,6 +10507,23 @@ class FinanceProvider extends ChangeNotifier {
       kinds[key] = kind;
     }
     return kinds;
+  }
+
+  /// Moves the EMI charges rows v2.3.8 recorded in Bills & Utilities to
+  /// Fees & Charges ([kEmiChargesCategoryId]) in place; a row the user
+  /// picked a category for stays. Runs on every launch and restore. True
+  /// when a row moved.
+  bool _moveOldEmiCharges() {
+    var moved = false;
+    for (var i = 0; i < _transactions.length; i++) {
+      final t = _transactions[i];
+      if (t.emiPlanId == null || t.categoryId != 'bills' || t.userCategorized) {
+        continue;
+      }
+      _transactions[i] = t.copyWith(categoryId: kEmiChargesCategoryId);
+      moved = true;
+    }
+    return moved;
   }
 
   /// Restores data from an [exportData]-shaped map.
@@ -10947,6 +10990,7 @@ class FinanceProvider extends ChangeNotifier {
       // (CSV imports get this via importTransactions; this path didn't).
       sanitizeTail(_transactions.length);
       _clearOrphanPairs();
+      _moveOldEmiCharges();
       // Rows and reminders come from the file; a record from the replaced
       // ones could undo a mark on a restored row with the same id.
       _reminderMarks.clear();
@@ -11304,6 +11348,7 @@ class FinanceProvider extends ChangeNotifier {
     };
     var assignmentsChanged = false;
     _transactions.addAll(newTxs);
+    final emiChargesMoved = _moveOldEmiCharges();
     // A debit card drawing from an imported bank that folded into a device
     // account draws from that account, as reminders follow it above.
     _accounts.addAll([
@@ -11357,6 +11402,7 @@ class FinanceProvider extends ChangeNotifier {
     _importRules.addAll(newImportRules);
     final groupsChanged = newGroups.isNotEmpty || assignmentsChanged;
     if (newTxs.isNotEmpty ||
+        emiChargesMoved ||
         newAccounts.isNotEmpty ||
         accountKeysFolded ||
         setAsideAdded ||

@@ -50,6 +50,12 @@ class WidgetTheme(private val json: JSONObject?) {
     val over = c("over", 0xFFFF7CA3)
     val accent = c("accent", 0xFF4A90E2)
 
+    /** The Spending heatmap's tiles: an empty day (the app's
+     * surfaceContainerHigh) and the colour the hottest day leans to (its
+     * error colour). */
+    val heatCell = c("heatCell", 0xFF2D303E)
+    val heatHot = c("heatHot", 0xFFFF7CA3)
+
     /** The accent as small text on the card: the app's accentTextColor
      * (darkened to read on the light theme). */
     val accentText = if (json?.has("accentText") == true) c("accentText", 0) else accent
@@ -158,9 +164,19 @@ object WidgetKit {
      * ask for the same [key] they get the same instance, and RemoteViews
      * sends a shared instance once. [sizes] are the orientation sizes being
      * drawn, so a bitmap shared across them can be drawn at the larger.
-     * With [enabled] false it draws none: the fallback update. */
-    class Bitmaps(val sizes: List<Pair<Int, Int>>, val enabled: Boolean = true) {
+     * With [enabled] false it draws none: the fallback update. With [small],
+     * a widget that has a smaller form of its bitmap draws that one: the
+     * retry after a refused update. */
+    class Bitmaps(
+        val sizes: List<Pair<Int, Int>>,
+        val enabled: Boolean = true,
+        val small: Boolean = false,
+    ) {
         private val drawn = HashMap<String, Bitmap>()
+
+        /** Set by a widget that has a smaller form of its bitmap, so a
+         * refused update is tried once with [small] before none. */
+        var shrinkable = false
 
         fun get(key: String, draw: () -> Bitmap): Bitmap? =
             if (enabled) drawn.getOrPut(key, draw) else null
@@ -187,12 +203,20 @@ object WidgetKit {
             val drawn = sizes.map { (w, h) -> build(w, h, bitmaps) }
             return if (drawn.size == 1) drawn[0] else RemoteViews(drawn[0], drawn[1])
         }
+        val first = Bitmaps(sizes)
         try {
-            manager.updateAppWidget(id, views(Bitmaps(sizes)))
+            manager.updateAppWidget(id, views(first))
         } catch (_: RuntimeException) {
             // TransactionTooLargeException reaches here wrapped in a
-            // RuntimeException by AppWidgetManager.
-            manager.updateAppWidget(id, views(Bitmaps(sizes, enabled = false)))
+            // RuntimeException by AppWidgetManager. A smaller bitmap first
+            // where the widget has one (the Spending heatmap's grid).
+            val sent = first.shrinkable && try {
+                manager.updateAppWidget(id, views(Bitmaps(sizes, small = true)))
+                true
+            } catch (_: RuntimeException) {
+                false
+            }
+            if (!sent) manager.updateAppWidget(id, views(Bitmaps(sizes, enabled = false)))
         }
     }
 

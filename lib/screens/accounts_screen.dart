@@ -1346,17 +1346,19 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
   // The outstanding typed here is the bank's whole figure: an active EMI's
   // amount not billed yet belongs in it.
   final emi = isCard ? finance.cardEmiPlansUnbilled(account) : 0.0;
-  final nowLines = [
-    ?_balanceNowLine(finance, account),
-    // Only when the figure looks typed without it: the EMI from before it.
-    if (isCard && finance.cardEmiAboveOutstanding(account))
-      'Include the ${fmtMoney(finance.cardEmiBeforeSource(account))} EMI '
-          'not billed yet.',
-  ];
+  // A figure typed without the EMI not billed yet: with the switch off,
+  // Save adds it. Below zero what is typed is saved as it is: one stored
+  // figure cannot hold a credit and the EMI apart.
+  var emiNow = isCard ? finance.cardEmiCountedNow(account) : 0.0;
+  var includesEmi = true;
+  final liveKey = GlobalKey();
+  bool addsEmi(String t) =>
+      !includesEmi && emiNow > 0.005 && (parseAmount(t.trim()) ?? -1) >= 0;
   final text = await showOneFieldDialog(
     context,
     title: isCard ? 'Set outstanding' : 'Set balance',
-    nowLine: nowLines.isEmpty ? null : nowLines.join('\n'),
+    // The switch below names the EMI, so no line here does.
+    nowLine: _balanceNowLine(finance, account, emiLine: emiNow < 0.005),
     label: label,
     tip: InfoTip(
       title: label,
@@ -1375,6 +1377,58 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
         : isCard
         ? 'Leave blank to clear it. A minus means the bank owes you.'
         : 'Leave blank to clear it',
+    below: (t) {
+      final typed = parseAmount(t.trim());
+      if (emiNow < 0.005 || (typed != null && typed < 0)) return null;
+      return StatefulBuilder(
+        builder: (ctx, setRow) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SwitchListTile(
+              key: const ValueKey('set-outstanding-emi'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Includes the EMI'),
+              subtitle: Text('${fmtMoney(emiNow)} not billed yet'),
+              value: includesEmi,
+              onChanged: (v) {
+                setRow(() => includesEmi = v);
+                // On a small screen with large text the line lands
+                // below the fold.
+                if (!v) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final c = liveKey.currentContext;
+                    if (c != null && c.mounted) {
+                      Scrollable.ensureVisible(c);
+                    }
+                  });
+                }
+              },
+            ),
+            if (addsEmi(t) && typed != null)
+              Text(
+                key: liveKey,
+                'Saved as ${fmtMoney(typed + emiNow)} in all: '
+                '${fmtMoney(typed)} plus ${fmtMoney(emiNow)} EMI not '
+                'billed yet',
+                style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+    // The EMI is measured again at Save: when it has moved since it was
+    // shown (a purchase or a bill date passing), the dialog shows the new
+    // amount and waits for Save again, so what is saved is what was read.
+    readyToSave: (t) {
+      if (!addsEmi(t)) return true;
+      final now = finance.cardEmiCountedNow(account);
+      if ((now - emiNow).abs() < 0.005) return true;
+      emiNow = now;
+      return false;
+    },
     initial: manual == null
         ? ''
         : isCard && manual < 0
@@ -1395,7 +1449,10 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
   if (text == null) return;
   final before = finance.accountById(account.id) ?? account;
   final v = parseAmount(text.trim());
-  final value = v == null ? null : (perPoint == null ? v : v * perPoint);
+  // The amount shown, checked at Save ([readyToSave] above).
+  final value = v == null
+      ? null
+      : (perPoint == null ? v : v * perPoint) + (addsEmi(text) ? emiNow : 0);
   await finance.setManualBalance(account.id, value);
   showUndoSnackBarOn(
     messenger,
@@ -1414,8 +1471,13 @@ Future<void> showSetBalanceDialog(BuildContext context, Account account) async {
 
 /// Set balance's "Now" line: the figure and where it came from. A card
 /// shows its outstanding, and no line while that cannot be known; an
-/// account with no rows and no stated balance has nothing to say.
-String? _balanceNowLine(FinanceProvider finance, Account account) {
+/// account with no rows and no stated balance has nothing to say. Without
+/// [emiLine] the EMI not billed yet is left to the EMI switch below.
+String? _balanceNowLine(
+  FinanceProvider finance,
+  Account account, {
+  bool emiLine = true,
+}) {
   final figure = account.isCard
       ? finance.accountOutstanding(account)
       : finance.accountBalance(account);
@@ -1442,7 +1504,7 @@ String? _balanceNowLine(FinanceProvider finance, Account account) {
   if (emi > 0.005) {
     return [
       'Now ${fmtMoney(figure)} in all',
-      '${fmtMoney(emi)} of it EMI not billed yet',
+      if (emiLine) '${fmtMoney(emi)} of it EMI not billed yet',
       '${source[0].toUpperCase()}${source.substring(1)}',
     ].join('\n');
   }

@@ -33,8 +33,9 @@ import kotlin.math.abs
  * list, Recent, Quick actions, Big bills and This week widgets (the last
  * two in a 4x2 and a compact 4x1 size), Accounts, Payments to check,
  * Expected balance (4x2 and a compact 2x1), Card cycle, Search bar, Trip
- * budget, Cash in hand, Subscriptions, Who owes you and Cashbacks (the one
- * widget with a list that scrolls; [CashbacksWidgetService] draws its rows).
+ * budget, Cash in hand, Subscriptions, Who owes you, Cashbacks (the one
+ * widget with a list that scrolls; [CashbacksWidgetService] draws its rows)
+ * and Spending heatmap.
  * Pure display, like [BudgetWidgetProvider]: the Dart side writes the
  * snapshots (`flutter.home_widget_data_v1`, home_widgets_service.dart, and
  * the budget one for Budgets list) and this draws them. The snapshot
@@ -139,6 +140,7 @@ object HomeWidgets {
         SubscriptionsWidgetProvider::class.java,
         WhoOwesYouWidgetProvider::class.java,
         CashbacksWidgetProvider::class.java,
+        HeatmapWidgetProvider::class.java,
     )
 
     private fun today(): Long = LocalDate.now().toEpochDay()
@@ -210,6 +212,8 @@ object HomeWidgets {
                     ({ w, h, _ -> owed(context, w, h, id, data, theme) })
                 CashbacksWidgetProvider::class.java.name ->
                     ({ _, _, _ -> cashbacks(context, id, data, theme) })
+                HeatmapWidgetProvider::class.java.name ->
+                    ({ w, h, b -> heatmap(context, w, h, b, id, data, theme) })
                 else -> return
             }
             // The fallbacks are the smallest a launcher gives: 4 columns of
@@ -227,7 +231,13 @@ object HomeWidgets {
                 provider == CashInHandWidgetProvider::class.java.name ||
                 provider == WhoOwesYouWidgetProvider::class.java.name
             ) 110 else 250
-            WidgetKit.update(context, manager, id, fallbackW, if (oneRow) 48 else 110, build)
+            // The Spending heatmap is placed 4x4: four rows of about 62dp.
+            val fallbackH = when {
+                oneRow -> 48
+                provider == HeatmapWidgetProvider::class.java.name -> 250
+                else -> 110
+            }
+            WidgetKit.update(context, manager, id, fallbackW, fallbackH, build)
             // The Cashbacks rows come from CashbacksWidgetService, which
             // reads the snapshot again only when told it changed. The call
             // is deprecated from Android 15 for a way to send the rows that
@@ -2695,6 +2705,275 @@ object HomeWidgets {
         return views
     }
 
+    // --- Spending heatmap ---------------------------------------------------
+
+    /** The most pixels the heatmap grid's bitmap may have: 200,000 in
+     * ARGB_8888 is about 800 KB, about 1.6 pixels per dp at 4x4, inside
+     * the binder's 1 MB limit. An update refused at that size is tried
+     * once at [HEAT_PIXELS_SMALL] (about 400 KB) before going without. */
+    private const val HEAT_PIXELS = 200_000
+    private const val HEAT_PIXELS_SMALL = 100_000
+
+    private val shortMonth = DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH)
+    private val fullMonth = DateTimeFormatter.ofPattern("MMMM", Locale.ENGLISH)
+
+    /** [sp] text as dp at the user's font size (Android 14's nonlinear
+     * scaling included). */
+    private fun spDp(context: Context, sp: Float): Float {
+        val dm = context.resources.displayMetrics
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, dm) / dm.density
+    }
+
+    /** The side of one day's square in dp for a widget [widthDp] by
+     * [heightDp]: seven across, and the weeks plus the weekday letters
+     * (half a square) under the header and the total line. */
+    private fun heatCellDp(context: Context, widthDp: Int, heightDp: Int, weeks: Int): Float {
+        val above = maxOf(WidgetKit.lineDp(context, 13f), WidgetKit.lineDp(context, 12f)) +
+            2 + WidgetKit.lineDp(context, 12f) + 6
+        val roomW = (widthDp - 2 * PAD_H).toFloat()
+        val roomH = heightDp - 2 * PAD_V - above
+        return minOf(roomW / 7, roomH / (weeks + 0.5f))
+    }
+
+    /** The Spending heatmap: the choice picked for this widget (All
+     * spending, a category or a tag) over this month's days, shaded as the
+     * app shades them, each day with its date and, where the squares are
+     * large enough for a legible amount, what was spent. The header and the
+     * total are text views, so the widget still says something if the grid
+     * bitmap is refused. A snapshot from an earlier month draws this month
+     * with nothing spent yet. */
+    private fun heatmap(
+        context: Context,
+        widthDp: Int,
+        heightDp: Int,
+        bitmaps: WidgetKit.Bitmaps,
+        id: Int,
+        data: JSONObject?,
+        theme: WidgetTheme,
+    ): RemoteViews {
+        val block = data?.optJSONObject("heatmap")
+        val choice = block?.let {
+            HeatmapWidgetProvider.choiceIn(it, HeatmapWidgetProvider.selectionOf(context, id))
+        }
+        val views = base(
+            context, R.layout.home_widget_heatmap, theme, id,
+            QuickActions.OPEN_HEATMAP_PREFIX + (choice?.optString("id") ?: "")
+        )
+        views.setTextColor(R.id.hw_title, theme.text)
+        views.setTextColor(R.id.hw_month, theme.textSecondary)
+        views.setTextColor(R.id.hw_sub, theme.textSecondary)
+        views.setTextColor(R.id.hw_empty, theme.textSecondary)
+        if (block == null || choice == null) {
+            showEmpty(views, context.getString(R.string.home_widget_empty))
+            return views
+        }
+        showBody(views)
+        val now = LocalDate.now()
+        // Forward only: a snapshot from last month is this month at nothing.
+        val stale = data.optInt("monthKey") < BudgetWidgetProvider.monthKeyNow()
+        val spend = HashMap<Int, Double>()
+        val tiles = HashMap<Int, String>()
+        val days = if (stale) null else choice.optJSONArray("days")
+        for (i in 0 until (days?.length() ?: 0)) {
+            val d = days?.optJSONArray(i) ?: continue
+            spend[d.optInt(0)] = d.optDouble(1, 0.0)
+            tiles[d.optInt(0)] = d.optString(2)
+        }
+        val bills = HashSet<Int>()
+        val billDays = if (stale) null else block.optJSONArray("bills")
+        for (i in 0 until (billDays?.length() ?: 0)) {
+            billDays?.optInt(i)?.takeIf { it >= now.dayOfMonth }?.let { bills.add(it) }
+        }
+        val label = choice.optString("label")
+        val total = choice.optString("total").takeIf { !stale && it.isNotEmpty() }
+            ?: context.getString(R.string.home_widget_heatmap_nothing)
+        views.setTextViewText(R.id.hw_title, label)
+        views.setTextViewText(R.id.hw_month, now.format(shortMonth))
+        views.setTextViewText(R.id.hw_sub, total)
+
+        val first = now.withDayOfMonth(1)
+        val lead = first.dayOfWeek.value - 1
+        val weeks = (lead + now.lengthOfMonth() + 6) / 7
+        // One bitmap for both orientations: worked out for the smaller
+        // square (whose text must stay legible) and drawn at the larger's
+        // sharpness, so fitCenter shows the same grid in each. A square
+        // under 20dp, too small for a readable date, leaves the grid out:
+        // the header and the total stay.
+        val cells = bitmaps.sizes.map { (w, h) -> heatCellDp(context, w, h, weeks) }
+            .filter { it >= 20f }
+        val cell = heatCellDp(context, widthDp, heightDp, weeks)
+        if (cells.isEmpty() || cell < 20f) {
+            views.setViewVisibility(R.id.hw_grid, View.GONE)
+            return views
+        }
+        views.setViewVisibility(R.id.hw_grid, View.VISIBLE)
+        // TalkBack would read a tag's "#" as "number", as in the app.
+        views.setContentDescription(
+            R.id.hw_grid,
+            "${label.replaceFirst("# ", "tag ")} by day in ${now.format(fullMonth)}"
+        )
+        bitmaps.shrinkable = true
+        bitmaps.get("heat") {
+            heatGrid(
+                context, cells.min(), cells.max(), now, lead, weeks,
+                spend, tiles, bills, theme,
+                if (bitmaps.small) HEAT_PIXELS_SMALL else HEAT_PIXELS
+            )
+        }?.let { views.setImageViewBitmap(R.id.hw_grid, it) }
+        return views
+    }
+
+    /** The heatmap grid: the weekday letters, then a rounded square per
+     * day, laid out for squares [cellDp] across (the smaller orientation's)
+     * and drawn sharp enough for [largestDp]. Amounts show on every square
+     * or none: only when the widest fits a square at 10sp or more, at the
+     * user's font size, with the date and a bill dot above and below it. */
+    private fun heatGrid(
+        context: Context,
+        cellDp: Float,
+        largestDp: Float,
+        now: LocalDate,
+        lead: Int,
+        weeks: Int,
+        spend: Map<Int, Double>,
+        tiles: Map<Int, String>,
+        bills: Set<Int>,
+        theme: WidgetTheme,
+        pixels: Int,
+    ): Bitmap {
+        val wDp = 7 * cellDp
+        val hDp = (weeks + 0.5f) * cellDp
+        // Pixels per dp of this layout: the screen's (at most 2) at the
+        // larger squares, within [pixels].
+        val sharp = minOf(context.resources.displayMetrics.density, 2f) * largestDp / cellDp
+        val s = minOf(sharp, kotlin.math.sqrt(pixels / (wDp * hDp)))
+        val bmp = Bitmap.createBitmap(
+            (wDp * s).toInt().coerceAtLeast(7), (hDp * s).toInt().coerceAtLeast(7),
+            Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(bmp)
+        // Measured in dp; drawn below at s pixels per dp.
+        val gap = maxOf(1f, cellDp * 0.04f)
+        val inner = cellDp - 4 * gap
+        val dot = 4f
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        fun use(sizeDp: Float, bold: Boolean) {
+            text.textSize = sizeDp * s
+            text.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        fun lineDp(sizeDp: Float, bold: Boolean): Float {
+            use(sizeDp, bold)
+            return text.fontMetrics.let { it.descent - it.ascent } / s
+        }
+        fun widthDp(t: String, sizeDp: Float, bold: Boolean): Float {
+            use(sizeDp, bold)
+            return text.measureText(t) / s
+        }
+        val sp10 = spDp(context, 10f)
+        val sp11 = spDp(context, 11f)
+        // The widest amount at 10sp sets the size for every square, up to
+        // 11sp; under 10sp, or with no room for the date over it (and a
+        // bill dot under it, where a day has both), no square shows its
+        // amount.
+        val widest = tiles.values.maxOfOrNull { widthDp(it, sp10, false) } ?: 0f
+        val amountDp = if (widest == 0f) 0f else minOf(sp11, sp10 * inner / widest)
+        val dateDp = minOf(sp11, sp11 * inner / widthDp("30", sp11, true))
+        val dotRoom = if (tiles.keys.any { it in bills }) 1 + dot else 0f
+        val amounts = widest > 0f && amountDp >= sp10 &&
+            lineDp(dateDp, true) + lineDp(amountDp, false) + dotRoom <= inner
+        // Dates only: as large as fits beside a bill dot, up to 12sp.
+        val dateOnlyDp = if (amounts) dateDp else {
+            val wide = spDp(context, 12f) * inner / widthDp("30", spDp(context, 12f), true)
+            val tall = spDp(context, 12f) * (inner - 1 - dot) / lineDp(spDp(context, 12f), true)
+            minOf(spDp(context, 12f), wide, tall)
+        }
+
+        // The weekday letters, Monday first, in the top half square.
+        use(minOf(sp11, cellDp * 0.36f), false)
+        text.color = theme.textSecondary
+        val letterBase = cellDp * 0.25f * s - (text.ascent() + text.descent()) / 2
+        for ((i, l) in listOf("M", "T", "W", "T", "F", "S", "S").withIndex()) {
+            canvas.drawText(l, (i + 0.5f) * cellDp * s, letterBase, text)
+        }
+
+        val maxDay = spend.values.maxOrNull() ?: 0.0
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val radius = cellDp * 0.2f * s
+        val today = now.dayOfMonth
+        for (day in 1..now.lengthOfMonth()) {
+            val idx = lead + day - 1
+            val x = (idx % 7) * cellDp
+            val y = 0.5f * cellDp + (idx / 7) * cellDp
+            val v = spend[day] ?: 0.0
+            val hot = v > 0
+            val intensity = if (maxDay > 0) (v / maxDay).coerceIn(0.0, 1.0).toFloat() else 0f
+            // As the app: neutral with nothing spent, deepening toward the
+            // error colour with the day's share of the biggest day; the text
+            // flips to black or white once the fill is strong.
+            val color = if (hot) blend(theme.heatCell, theme.heatHot, 0.25f + 0.75f * intensity)
+            else theme.heatCell
+            val ink = when {
+                !hot -> theme.textSecondary
+                intensity >= 0.35f ->
+                    if (android.graphics.Color.luminance(color) > 0.179f) android.graphics.Color.BLACK
+                    else android.graphics.Color.WHITE
+                else -> theme.text
+            }
+            // A day still to come with nothing on it is an outline only;
+            // today has the accent's outline.
+            val outlined = day > today && !hot
+            val stroke = when {
+                day == today -> 1.5f
+                outlined -> 1f
+                else -> 0f
+            }
+            val r = RectF(
+                (x + gap + stroke / 2) * s, (y + gap + stroke / 2) * s,
+                (x + cellDp - gap - stroke / 2) * s, (y + cellDp - gap - stroke / 2) * s
+            )
+            if (!outlined) {
+                fill.color = color
+                canvas.drawRoundRect(r, radius, radius, fill)
+            }
+            if (stroke > 0f) {
+                line.strokeWidth = stroke * s
+                line.color = if (day == today) theme.accent else theme.track
+                canvas.drawRoundRect(r, radius, radius, line)
+            }
+            val amount = if (amounts) tiles[day] else null
+            val bill = day in bills
+            val dateH = lineDp(dateOnlyDp, hot)
+            val amountH = if (amount != null) lineDp(amountDp, false) else 0f
+            var top = y + (cellDp - dateH - amountH - if (bill) 1 + dot else 0f) / 2
+            text.color = ink
+            use(dateOnlyDp, hot)
+            val cx = (x + cellDp / 2) * s
+            canvas.drawText("$day", cx, top * s - text.ascent(), text)
+            top += dateH
+            if (amount != null) {
+                use(amountDp, false)
+                canvas.drawText(amount, cx, top * s - text.ascent(), text)
+                top += amountH
+            }
+            if (bill) {
+                fill.color = ink
+                canvas.drawCircle(cx, (top + 1 + dot / 2) * s, dot / 2 * s, fill)
+            }
+        }
+        return bmp
+    }
+
+    /** [a] moved toward [b] by [t] in each channel, as Flutter's Color.lerp. */
+    private fun blend(a: Int, b: Int, t: Float): Int {
+        fun ch(shift: Int): Int {
+            val x = (a shr shift) and 0xFF
+            val y = (b shr shift) and 0xFF
+            return Math.round(x + (y - x) * t).coerceIn(0, 255) shl shift
+        }
+        return ch(24) or ch(16) or ch(8) or ch(0)
+    }
+
     // --- Search bar ---------------------------------------------------------
 
     /** A search field that opens the search screen, and an Add button at its
@@ -2891,6 +3170,61 @@ class WhoOwesYouWidgetProvider : HomeWidgetProviderBase()
 /** Cashbacks (4x2): what each credit card with rewards earned this cycle,
  * in a list that scrolls, and their total. */
 class CashbacksWidgetProvider : HomeWidgetProviderBase()
+
+/** Spending heatmap (4x4, resizable): this month by day for the choice
+ * picked for this widget in its setup screen ([HeatmapWidgetConfigActivity]):
+ * All spending, a category or a tag. */
+class HeatmapWidgetProvider : HomeWidgetProviderBase() {
+    companion object {
+        /** Native-only state: which choice each widget instance shows, as
+         * the snapshot's `id` ('' for All spending). */
+        private const val PREFS = "heatmap_widget_prefs"
+        private const val KEY_PREFIX = "heatmap_"
+
+        /** Stores [choiceId] for [appWidgetId]. */
+        fun saveSelection(context: Context, appWidgetId: Int, choiceId: String) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString("$KEY_PREFIX$appWidgetId", choiceId)
+                .apply()
+        }
+
+        /** The choice picked for [appWidgetId]; null when none is. */
+        fun selectionOf(context: Context, appWidgetId: Int): String? =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("$KEY_PREFIX$appWidgetId", null)
+
+        /** The snapshot heatmap [block]'s choices in the app's picker
+         * order: All spending, then "Categories" and "Tags" with their
+         * entries (a section only with entries). */
+        fun sections(block: JSONObject?): List<Pair<String?, List<JSONObject>>> {
+            fun list(key: String) = block?.optJSONArray(key)?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            } ?: emptyList()
+            val all = block?.optJSONObject("all")
+                ?: JSONObject().put("id", "").put("label", "All spending")
+            return listOf(
+                null to listOf(all),
+                "Categories" to list("categories"),
+                "Tags" to list("tags"),
+            ).filter { it.second.isNotEmpty() }
+        }
+
+        /** [stored]'s choice in [block], or All spending when it is no
+         * longer offered (a category gone or now a transfer, a tag no
+         * counted row carries), as the app's heatmapChoice falls back. */
+        fun choiceIn(block: JSONObject, stored: String?): JSONObject? {
+            val all = sections(block).flatMap { it.second }
+            return all.firstOrNull { it.optString("id") == (stored ?: "") }
+                ?: block.optJSONObject("all")
+        }
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        for (id in appWidgetIds) prefs.remove("$KEY_PREFIX$id")
+        prefs.apply()
+    }
+}
 
 /** Keep on a Payments to check widget row. Queues the row's payload under
  * [HomeWidgets.KEPT_KEY], cancels its payment-to-check note and redraws the

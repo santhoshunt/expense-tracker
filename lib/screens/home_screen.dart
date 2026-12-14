@@ -229,11 +229,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return _transactionsTab!;
   }
 
-  /// A home-screen widget's tap: the Dashboard, on [section].
-  void _showSection(DashboardSection section) {
+  /// A home-screen widget's tap: the Dashboard, on [section], with the
+  /// heatmap showing [heatmapFilter] for the visit when given.
+  void _showSection(DashboardSection section, {String? heatmapFilter}) {
     setState(() => _showTab(kHomeTabDashboard));
     WidgetsBinding.instance.addPostFrameCallback(
-      (_) => AppNav.instance.showDashboardSection(section),
+      (_) => AppNav.instance.showDashboardSection(
+        section,
+        heatmapFilter: heatmapFilter,
+      ),
     );
   }
 
@@ -579,6 +583,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final action = LaunchActions.instance.pending.value;
     if (action == null) return;
     LaunchActions.instance.pending.value = null;
+    // Any other widget, note or shortcut ends a Spending heatmap visit.
+    if (action != LaunchAction.openHeatmap) AppNav.instance.endHeatmapVisit();
     switch (action) {
       case LaunchAction.addExpense:
         showAddTransactionSheet(context);
@@ -680,6 +686,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       case LaunchAction.openAhead:
         _showSection(DashboardSection.projection);
+      // The Spending heatmap widget: its choice for this visit only.
+      case LaunchAction.openHeatmap:
+        _showSection(
+          DashboardSection.heatmap,
+          heatmapFilter: LaunchActions.instance.takeHeatmapFilter() ?? '',
+        );
       // The Card cycle widget: the card on Accounts. Not openAccounts, which
       // pops routes and would skip the add sheet's unsaved-changes guard.
       case LaunchAction.openCard:
@@ -1283,6 +1295,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Every tab switch, by tap or by a link, lands with the Add button
   /// unfolded. Call inside setState.
   void _showTab(int i) {
+    // Away from the Dashboard, a Spending heatmap visit ends: coming back
+    // shows the stored choice.
+    if (i != kHomeTabDashboard) AppNav.instance.endHeatmapVisit();
     if (i != _index) {
       // Never the tab being shown: back must always land somewhere else.
       _tabHistory
@@ -1306,6 +1321,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _index = _tabHistory.removeLast();
       _fabExtended = true;
     });
+    // As in [_showTab]: away from the Dashboard, a heatmap visit ends.
+    if (_index != kHomeTabDashboard) AppNav.instance.endHeatmapVisit();
   }
 
   /// Vertical drags only: the pagers and the stat-card strip scroll

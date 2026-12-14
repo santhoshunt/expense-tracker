@@ -182,6 +182,13 @@ void main() {
             reason: why,
           );
           expect(w['bg'], app.scaffoldBackgroundColor.toARGB32(), reason: why);
+          // The Spending heatmap widget shades its tiles between these.
+          expect(
+            w['heatCell'],
+            app.colorScheme.surfaceContainerHigh.toARGB32(),
+            reason: why,
+          );
+          expect(w['heatHot'], app.colorScheme.error.toARGB32(), reason: why);
         }
       }
     }

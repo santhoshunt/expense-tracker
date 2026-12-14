@@ -69,8 +69,8 @@ void main() {
     setupDay: DateTime(2026, 11, 20),
   );
 
-  test('a new charges row goes to Fees & Charges; one already recorded '
-      'stays where it is', () async {
+  test('a new charges row goes to Fees & Charges; one already recorded in '
+      'Bills & Utilities moves there too', () async {
     final old = Tx(
       id: 'old1',
       type: TxType.expense,
@@ -95,7 +95,7 @@ void main() {
     expect(row.category.label, 'Fees & Charges');
     expect(
       p.transactions.firstWhere((t) => t.id == 'old1').categoryId,
-      'bills',
+      'fees',
     );
     // It counts as spending in its month.
     expect(p.expenseInMonth(DateTime(2026, 12)), closeTo(row.amount, 0.001));

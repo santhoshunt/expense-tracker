@@ -69,6 +69,11 @@ object QuickActions {
     /** The Who owes you widget: the people page, pushed once. */
     const val OPEN_PEOPLE = "open_people"
 
+    /** Prefix on a Spending heatmap widget tap, followed by the widget's
+     * choice as the app stores it, nothing for All spending: the heatmap
+     * on Breakdown showing that choice for the visit. */
+    const val OPEN_HEATMAP_PREFIX = "open_heatmap:"
+
     /** Opens the enabled launcher entry with [action].
      *
      * The component comes from getLaunchIntentForPackage, never from
@@ -104,7 +109,9 @@ object QuickActions {
             OPEN_SUBSCRIPTIONS, OPEN_PEOPLE -> action
             else -> action?.takeIf {
                 (it.startsWith(OPEN_TX_PREFIX) && it.length > OPEN_TX_PREFIX.length) ||
-                    (it.startsWith(OPEN_CARD_PREFIX) && it.length > OPEN_CARD_PREFIX.length)
+                    (it.startsWith(OPEN_CARD_PREFIX) && it.length > OPEN_CARD_PREFIX.length) ||
+                    // Empty after the prefix is All spending.
+                    it.startsWith(OPEN_HEATMAP_PREFIX)
             }
         }
     }

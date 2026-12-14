@@ -145,6 +145,10 @@ Map<String, int> buildWidgetTheme(
     'safe': (light ? FigmaPaletteLight.green : FigmaPalette.green).toARGB32(),
     'warn': (light ? FigmaPaletteLight.orange : FigmaPalette.orange).toARGB32(),
     'over': (light ? FigmaPaletteLight.pink : FigmaPalette.pink).toARGB32(),
+    // The Spending heatmap's day tiles, as the app shades them: from
+    // surfaceContainerHigh toward the scheme's error colour.
+    'heatCell': (light ? FigmaPaletteLight.surface2 : p.surface2).toARGB32(),
+    'heatHot': (light ? FigmaPaletteLight.pink : FigmaPalette.pink).toARGB32(),
     // The pace widget's bar and the Add buttons.
     'accent': accent.toARGB32(),
     'onAccent': onAccentFor(accent, ink).toARGB32(),

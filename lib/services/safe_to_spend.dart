@@ -182,6 +182,41 @@ List<DueBill> billsDue(
   return out;
 }
 
+/// The Spending heatmap's dots: [now]'s month's unpaid bills from today to
+/// the month's end ([billsDue]), plus reminders with no amount. The
+/// Dashboard's heatmap and the home screen widget both mark these.
+List<DueBill> heatmapBillsDue(
+  FinanceProvider finance, {
+  required List<RecurringHit> patterns,
+  required Set<String> hidden,
+  required DateTime now,
+}) {
+  final monthEnd = DateTime(now.year, now.month + 1, 0);
+  final bills = billsDue(
+    finance,
+    patterns: patterns,
+    hidden: hidden,
+    from: now,
+    to: monthEnd,
+    now: now,
+  );
+  // billsDue leaves out reminders with no amount (nothing to set aside),
+  // but their day still wants its dot: such as a one-time reminder saved
+  // from a heatmap day with the amount left blank. Amount 0 marks them;
+  // the day sheet lists them without one.
+  final amountless = [
+    for (final r in finance.reminders)
+      if (r.expectedAmount == null &&
+          !isTransferCategory(r.categoryId) &&
+          !reminderIsIncome(r))
+        for (final due in reminderDueDatesBetween(r, now, monthEnd))
+          if (!reminderOccurrenceDone(r, due))
+            DueBill(due: due, label: r.name, amount: 0, reminderId: r.id),
+  ];
+  if (amountless.isEmpty) return bills;
+  return [...bills, ...amountless]..sort((a, b) => a.due.compareTo(b.due));
+}
+
 /// The charges of card EMI bills dated in [now]'s month that the charges
 /// run has still to record ([FinanceProvider.postDueEmiCharges]): on an
 /// open credit card, a bill [EmiPlan.billsToCharge] names by the month's

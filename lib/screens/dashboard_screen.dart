@@ -497,20 +497,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
       DashboardSection.pace,
       DashboardSection.donut,
       DashboardSection.projection,
+      DashboardSection.heatmap,
     ])
       s: GlobalKey(),
   };
 
+  /// The heatmap choice a Spending heatmap widget's tap shows for this
+  /// visit, in place of the stored one, which it leaves alone; '' is All
+  /// spending, null no visit choice. Ends on leaving Breakdown or the
+  /// Dashboard tab, on a pick in the pill, or with any other launch action
+  /// ([AppNav.endHeatmapVisit]).
+  String? _heatmapVisit;
+
   /// Where a home-screen widget lands: [section]'s page on this month,
   /// its fold opened for this visit (any on Trends, Ahead and Breakdown),
   /// scrolled into view. A section hidden in Cockpit leaves
-  /// the page as it is.
-  void _showSection(DashboardSection section) {
+  /// the page as it is. [heatmapFilter], from the Spending heatmap widget,
+  /// is the choice the heatmap shows for the visit ([_heatmapVisit]).
+  void _showSection(DashboardSection section, {String? heatmapFilter}) {
     if (!mounted) return;
     final now = DateTime.now();
     setState(() {
       _month = DateTime(now.year, now.month);
       _yearMode = false;
+      // Another widget's tap ends the heatmap widget's visit.
+      _heatmapVisit = heatmapFilter;
     });
     _setView(switch (section.page) {
       DashboardPage.overview => DashboardView.overview,
@@ -625,6 +636,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (heading == null || heading == page) {
         _jumpingTo = null;
         _openedForVisit.removeWhere((s) => s.page != page);
+        if (page != DashboardPage.breakdown) _heatmapVisit = null;
       }
     });
   }
@@ -654,30 +666,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   List<DueBill> _heatmapBills(FinanceProvider finance) {
     final now = DateTime.now();
     if (_month != DateTime(now.year, now.month)) return const [];
-    final monthEnd = DateTime(now.year, now.month + 1, 0);
-    final bills = billsDue(
+    return heatmapBillsDue(
       finance,
       patterns: _patterns(finance, now),
       hidden: context.read<SettingsProvider>().hiddenUpcoming,
-      from: now,
-      to: monthEnd,
       now: now,
     );
-    // billsDue leaves out reminders with no amount (nothing to set aside),
-    // but their day still wants its dot: such as a one-time reminder saved
-    // from a heatmap day with the amount left blank. Amount 0 marks them;
-    // the day sheet lists them without one.
-    final amountless = [
-      for (final r in finance.reminders)
-        if (r.expectedAmount == null &&
-            !isTransferCategory(r.categoryId) &&
-            !reminderIsIncome(r))
-          for (final due in reminderDueDatesBetween(r, now, monthEnd))
-            if (!reminderOccurrenceDone(r, due))
-              DueBill(due: due, label: r.name, amount: 0, reminderId: r.id),
-    ];
-    if (amountless.isEmpty) return bills;
-    return [...bills, ...amountless]..sort((a, b) => a.due.compareTo(b.due));
   }
 
   /// Every live pattern, not only the next fortnight's: the monthly budget
@@ -890,6 +884,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       showCategoryHistory: _showAlertedCategory,
       showWeeklyDigest: _showWeeklyDigest,
       showBigBills: _showBigBills,
+      endHeatmapVisit: () {
+        if (mounted && _heatmapVisit != null) {
+          setState(() => _heatmapVisit = null);
+        }
+      },
     );
   }
 
@@ -1309,9 +1308,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final categorySort = context.select<SettingsProvider, CategorySort>(
       (s) => s.categorySort,
     );
-    final heatmapFilter = context.select<SettingsProvider, String?>(
+    // A widget tap's choice for this visit, else the stored one.
+    final storedHeatmapFilter = context.select<SettingsProvider, String?>(
       (s) => s.heatmapFilter,
     );
+    final heatmapFilter = _heatmapVisit ?? storedHeatmapFilter;
     // The stat cards' tips name the window their figures cover.
     final period = _yearMode ? 'this year' : 'this month';
     // One children-list builder per view; called lazily from each page's
@@ -2390,8 +2391,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   month: _month,
                   bills: bills,
                   filter: heatmapFilter,
-                  onFilterChanged: (f) =>
-                      context.read<SettingsProvider>().setHeatmapFilter(f),
+                  onFilterChanged: (f) {
+                    // A pick is the user's own choice again, and sticks.
+                    if (_heatmapVisit != null) {
+                      setState(() => _heatmapVisit = null);
+                    }
+                    context.read<SettingsProvider>().setHeatmapFilter(f);
+                  },
                 ),
               ),
             ),

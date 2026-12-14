@@ -417,6 +417,28 @@
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
             </intent-filter>
         </activity>
+        <!-- Spending heatmap widget (HomeWidgets.kt): draws from the shared
+             snapshot, the choice picked for each instance in
+             HeatmapWidgetConfigActivity. -->
+        <receiver
+            android:name=".HeatmapWidgetProvider"
+            android:exported="true"
+            android:label="@string/home_widget_heatmap_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/home_widget_heatmap_info"/>
+        </receiver>
+        <activity
+            android:name=".HeatmapWidgetConfigActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+            </intent-filter>
+        </activity>
         <receiver
             android:name=".SearchBarWidgetProvider"
             android:exported="true"

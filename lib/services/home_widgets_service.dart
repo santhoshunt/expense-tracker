@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/dashboard_layout.dart';
+import '../models/heatmap_filter.dart';
 import '../models/spend_budget.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -15,6 +16,7 @@ import '../providers/settings_provider.dart';
 import '../utils/contrast.dart';
 import '../utils/figma_palette.dart';
 import '../utils/format.dart';
+import '../widgets/spending_heatmap.dart';
 import '../widgets/trip_budget_card.dart';
 import 'big_bills.dart';
 import 'budget_widget_service.dart';
@@ -25,6 +27,7 @@ import 'import_checks.dart';
 import 'launch_actions.dart';
 import 'notification_ids.dart';
 import 'recurring_detector.dart';
+import 'safe_to_spend.dart';
 import 'spend_comparison.dart';
 import 'subscriptions.dart';
 import 'upcoming_items.dart';
@@ -42,8 +45,8 @@ int epochDay(DateTime d) =>
 
 /// Feeds the Month pace, Upcoming, Today and Add, Spending split, Recent,
 /// Big bills, This week, Accounts, Payments to check, Expected balance,
-/// Card cycle, Trip budget, Cash in hand, Subscriptions, Who owes you and
-/// Cashbacks widgets (HomeWidgets.kt). Like [BudgetWidgetService], Dart
+/// Card cycle, Trip budget, Cash in hand, Subscriptions, Who owes you,
+/// Cashbacks and Spending heatmap widgets (HomeWidgets.kt). Like [BudgetWidgetService], Dart
 /// computes and native draws; the snapshot carries dates and a usual-by-day
 /// curve so the widgets stay right across midnight without the app running.
 class HomeWidgetsService {
@@ -255,6 +258,17 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
     ),
     // The Who owes you widget: the total owed back and who owes most.
     'owed': _owedBlock(finance),
+    // The Spending heatmap widget: this month by day for each choice.
+    'heatmap': _heatmapBlock(
+      finance,
+      month,
+      heatmapBillsDue(
+        finance,
+        patterns: allPatterns,
+        hidden: settings.hiddenUpcoming,
+        now: now,
+      ),
+    ),
     // Left out while the ledger failed to load: no row could be confirmed.
     // Shown whatever the payment-to-check notes switch says.
     if (finance.loadWarnings.isEmpty)
@@ -554,6 +568,73 @@ Map<String, dynamic> _owedBlock(FinanceProvider finance) {
       for (final b in owing.take(kOwedWidgetRows))
         {'name': b.name, 'owed': b.owed},
     ],
+  };
+}
+
+/// The Spending heatmap widget's block: All spending, then every choice the
+/// heatmap's pill offers in its order (`categories`, `tags`), each as its
+/// stored value (`id`, '' for All spending) and label. A choice with
+/// spending in [month] also carries its total line and `days`, each
+/// `[day, amount, tile text]` (the in-app amount without its ₹, "1.2K");
+/// Kotlin draws one without as "Nothing spent".
+/// `bills` are the days of [month] with a bill due from today on.
+Map<String, dynamic> _heatmapBlock(
+  FinanceProvider finance,
+  DateTime month,
+  List<DueBill> bills,
+) {
+  // What this month's rows carry, in one pass: only those choices are
+  // summed, by the heatmap's own rule.
+  final cats = <String>{};
+  final tags = <String>{};
+  for (final t in finance.confirmedInMonth(month)) {
+    if (t.type != TxType.expense) continue;
+    cats.add(t.categoryId);
+    tags.addAll(t.tags.map(tagKey));
+  }
+  Map<String, dynamic> choice(String label, HeatmapFilter? f, bool any) {
+    final byDay = any
+        ? finance.expenseByDayInMonth(month, only: f)
+        : const <int, double>{};
+    final days = [
+      for (final d in byDay.keys)
+        if (byDay[d]! > 0) d,
+    ]..sort();
+    return {
+      'id': f?.stored ?? '',
+      'label': label,
+      if (days.isNotEmpty) ...{
+        'total': heatmapTotalLine(byDay),
+        'days': [
+          // The tile's amount without its ₹: the total line carries it,
+          // and the squares are small.
+          for (final d in days)
+            [
+              d,
+              (byDay[d]! * 100).round() / 100,
+              fmtMoneyCompact(byDay[d]!).replaceFirst('₹', ''),
+            ],
+        ],
+      },
+    };
+  }
+
+  return {
+    'all': choice('All spending', null, true),
+    'categories': [
+      for (final c in allCategories)
+        if (heatmapOffers(c))
+          choice(c.label, HeatmapFilter.category(c.id), cats.contains(c.id)),
+    ],
+    'tags': [
+      for (final u in heatmapOfferedTags(finance))
+        choice(
+          '# ${u.tag}',
+          HeatmapFilter.tag(u.tag),
+          tags.contains(tagKey(u.tag)),
+        ),
+    ],
+    'bills': {for (final b in bills) b.due.day}.toList()..sort(),
   };
 }
 

@@ -11,6 +11,10 @@ import 'info_tip.dart';
 /// [requireChange] false an unchanged value saves too (Set balance: saving
 /// the same figure again makes it newer than the last alert).
 ///
+/// [below] adds a widget under the field, built again as the text changes
+/// (Set outstanding's EMI switch). [readyToSave] false at Save keeps the
+/// dialog open and builds it again (a figure it shows has moved).
+///
 /// Returns the text on Save, null on Cancel or dismissal. The caller
 /// parses, saves and offers the Undo.
 Future<String?> showOneFieldDialog(
@@ -20,6 +24,8 @@ Future<String?> showOneFieldDialog(
   required String label,
   required InfoTip tip,
   String? Function(String text)? helperOf,
+  Widget? Function(String text)? below,
+  bool Function(String text)? readyToSave,
   String? prefix,
   TextInputType keyboard = const TextInputType.numberWithOptions(decimal: true),
   TextCapitalization capitalization = TextCapitalization.none,
@@ -41,7 +47,14 @@ Future<String?> showOneFieldDialog(
           final changed = text.trim() != initial.trim() || !requireChange;
           final error = changed ? problem(text) : null;
           final canSave = changed && error == null;
-          void save() => Navigator.pop(ctx, ctrl.text);
+          void save() {
+            if (readyToSave?.call(ctrl.text) ?? true) {
+              Navigator.pop(ctx, ctrl.text);
+            } else {
+              setState(() {});
+            }
+          }
+
           return AlertDialog(
             // The keyboard and a two-line helper overflow a small
             // landscape screen without it.
@@ -80,10 +93,13 @@ Future<String?> showOneFieldDialog(
                     suffixIcon: tip,
                     prefixText: prefix,
                     helperText: helperOf?.call(text),
-                    helperMaxLines: 2,
+                    // A cap, not a size: large text wraps the helper in
+                    // full, short helpers look as before.
+                    helperMaxLines: 10,
                     errorText: error,
                   ),
                 ),
+                ?below?.call(text),
               ],
             ),
             actions: [

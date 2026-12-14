@@ -162,10 +162,12 @@ class AppNav {
 
   Object? _dashboardOwner;
   VoidCallback? _showRecap;
-  void Function(DashboardSection section)? _showSection;
+  void Function(DashboardSection section, {String? heatmapFilter})?
+  _showSection;
   void Function(String categoryId, DateTime month)? _showCategoryHistory;
   void Function(DateTime week)? _showWeeklyDigest;
   VoidCallback? _showBigBills;
+  VoidCallback? _endHeatmapVisit;
 
   void attachHome(
     Object owner, {
@@ -212,11 +214,13 @@ class AppNav {
   void attachDashboard(
     Object owner, {
     required VoidCallback showRecap,
-    required void Function(DashboardSection section) showSection,
+    required void Function(DashboardSection section, {String? heatmapFilter})
+    showSection,
     required void Function(String categoryId, DateTime month)
     showCategoryHistory,
     required void Function(DateTime week) showWeeklyDigest,
     required VoidCallback showBigBills,
+    required VoidCallback endHeatmapVisit,
   }) {
     _dashboardOwner = owner;
     _showRecap = showRecap;
@@ -224,6 +228,7 @@ class AppNav {
     _showCategoryHistory = showCategoryHistory;
     _showWeeklyDigest = showWeeklyDigest;
     _showBigBills = showBigBills;
+    _endHeatmapVisit = endHeatmapVisit;
   }
 
   void detachDashboard(Object owner) {
@@ -234,34 +239,55 @@ class AppNav {
     _showCategoryHistory = null;
     _showWeeklyDigest = null;
     _showBigBills = null;
+    _endHeatmapVisit = null;
   }
+
+  /// Ends the visit a Spending heatmap widget's tap opened, so the heatmap
+  /// shows the stored choice again: on any other launch action, on leaving
+  /// the Dashboard tab, and on every jump onto the Dashboard below.
+  void endHeatmapVisit() => _endHeatmapVisit?.call();
 
   /// The Dashboard's recap on the Overview, or after the recap week this
   /// month so far on Trends, scrolled into view. Leaves open routes alone:
   /// callers switch the home tab themselves.
-  void showRecap() => _showRecap?.call();
+  void showRecap() {
+    endHeatmapVisit();
+    _showRecap?.call();
+  }
 
   /// [section]'s Dashboard page on this month, its fold opened and scrolled
   /// into view (where each home-screen widget lands). Leaves open routes
-  /// alone: callers switch the home tab themselves.
-  void showDashboardSection(DashboardSection section) =>
-      _showSection?.call(section);
+  /// alone: callers switch the home tab themselves. [heatmapFilter] (the
+  /// Spending heatmap widget's choice, '' for All spending) is what the
+  /// heatmap shows for that visit, the stored choice left alone.
+  void showDashboardSection(
+    DashboardSection section, {
+    String? heatmapFilter,
+  }) => _showSection?.call(section, heatmapFilter: heatmapFilter);
 
   /// [categoryId]'s history sheet over the Dashboard on [month], in Month
   /// view (where an unusual spending alert lands). Leaves open routes
   /// alone: callers switch the home tab themselves.
-  void showCategoryHistory(String categoryId, DateTime month) =>
-      _showCategoryHistory?.call(categoryId, month);
+  void showCategoryHistory(String categoryId, DateTime month) {
+    endHeatmapVisit();
+    _showCategoryHistory?.call(categoryId, month);
+  }
 
   /// The weekly digest sheet over the Dashboard, on the week starting
   /// [week] (where the Monday note lands). Leaves open routes alone:
   /// callers switch the home tab themselves.
-  void showWeeklyDigest(DateTime week) => _showWeeklyDigest?.call(week);
+  void showWeeklyDigest(DateTime week) {
+    endHeatmapVisit();
+    _showWeeklyDigest?.call(week);
+  }
 
   /// The Big bills ahead sheet over the Dashboard (where the Big bills
   /// widgets land). Leaves open routes alone: callers switch the home tab
   /// themselves.
-  void showBigBills() => _showBigBills?.call();
+  void showBigBills() {
+    endHeatmapVisit();
+    _showBigBills?.call();
+  }
 
   /// [accountId]'s tile on its Accounts page, scrolled into view (where the
   /// Card cycle widget lands). Leaves open routes alone: callers switch the

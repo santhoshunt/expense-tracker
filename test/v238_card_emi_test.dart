@@ -1401,12 +1401,11 @@ void main() {
       expect(
         find.text(
           'Now ${fmtMoney(50000)} in all\n'
-          '${fmtMoney(50000)} of it EMI not billed yet\n'
-          'Set by you on 1 Dec\n'
-          'Include the ${fmtMoney(82500)} EMI not billed yet.',
+          'Set by you on 1 Dec',
         ),
         findsOneWidget,
       );
+      expect(find.text('Includes the EMI'), findsOneWidget);
     });
 
     testWidgets('the capped line opens Set outstanding', (tester) async {
@@ -1467,7 +1466,6 @@ void main() {
       expect(
         find.text(
           'Now ${fmtMoney(90000)} in all\n'
-          '${fmtMoney(82500)} of it EMI not billed yet\n'
           'Set by you on 1 Dec',
         ),
         findsOneWidget,

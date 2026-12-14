@@ -59,6 +59,25 @@ HeatmapChoice? heatmapChoice(FinanceProvider finance, String? stored) {
   );
 }
 
+/// The tags the heatmap offers: only those it can count
+/// ([FinanceProvider.heatmapTagKeys]), in the Tags list's order and
+/// spelling. The pill's sheet and the home screen widget's setup list them.
+List<TagUse> heatmapOfferedTags(FinanceProvider finance) => [
+  for (final u in finance.allTags)
+    if (finance.heatmapTagKeys.contains(tagKey(u.tag))) u,
+];
+
+/// The line over the grid for a month's spend by day ([byDay]):
+/// "₹4,820 on 9 days", or "Nothing spent". The count stays with its word
+/// when the line wraps.
+String heatmapTotalLine(Map<int, double> byDay) {
+  final total = byDay.values.fold(0.0, (s, v) => s + v);
+  final days = byDay.values.where((v) => v > 0).length;
+  return total > 0
+      ? '${fmtMoneyWhole(total)} on $days\u{00A0}${days == 1 ? 'day' : 'days'}'
+      : 'Nothing spent';
+}
+
 /// The heatmap's choice as a thin, fully rounded outline: the choice's
 /// colour dot (none for All spending), its name and a down chevron. Drawn
 /// small, tapped in a 44dp tall target.
@@ -318,8 +337,6 @@ class SpendingHeatmap extends StatelessWidget {
     final muted = Theme.of(
       context,
     ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
-    final total = byDay.values.fold(0.0, (s, v) => s + v);
-    final spendDays = byDay.values.where((v) => v > 0).length;
     // The legend's steps, as the cells shade: no spending, the least, half
     // way, the most.
     final legend = [
@@ -337,14 +354,7 @@ class SpendingHeatmap extends StatelessWidget {
           builder: (context, constraints) => Row(
             children: [
               Expanded(
-                child: Text(
-                  // The count stays with its word when the line wraps.
-                  total > 0
-                      ? '${fmtMoneyWhole(total)} on $spendDays\u{00A0}'
-                            '${spendDays == 1 ? 'day' : 'days'}'
-                      : 'Nothing spent',
-                  style: muted,
-                ),
+                child: Text(heatmapTotalLine(byDay), style: muted),
               ),
               const SizedBox(width: 8),
               ConstrainedBox(
@@ -480,11 +490,7 @@ class SpendingHeatmap extends StatelessWidget {
     FinanceProvider finance,
     HeatmapChoice? choice,
   ) async {
-    // Only tags it can count, in the Tags list's order and spelling.
-    final tags = [
-      for (final u in finance.allTags)
-        if (finance.heatmapTagKeys.contains(tagKey(u.tag))) u,
-    ];
+    final tags = heatmapOfferedTags(finance);
     final result = await showPickerSheet<String>(
       context: context,
       title: 'Show on the heatmap',

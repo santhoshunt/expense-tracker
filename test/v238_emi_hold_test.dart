@@ -468,12 +468,9 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining(
-        'Now ${fmtMoney(81500)} in all\n'
-        '${fmtMoney(81500)} of it EMI not billed yet',
-      ),
-      findsOneWidget,
-    );
+    // v2.5.0: while the "Includes the EMI" switch is offered, the Now block
+    // leaves out the held-amount line; the switch subtitle names the EMI.
+    expect(find.textContaining('Now ${fmtMoney(81500)} in all'), findsOneWidget);
+    expect(find.textContaining('of it EMI not billed yet'), findsNothing);
   });
 }

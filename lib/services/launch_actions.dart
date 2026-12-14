@@ -75,6 +75,10 @@ enum LaunchAction {
 
   /// The Who owes you widget: the people page, pushed once.
   openPeople,
+
+  /// The Spending heatmap widget: the heatmap on Breakdown, showing the
+  /// choice [LaunchActions.takeHeatmapFilter] hands over for that visit.
+  openHeatmap,
 }
 
 /// Receives [LaunchAction]s from Android and holds the newest one in
@@ -137,6 +141,17 @@ class LaunchActions {
     return id;
   }
 
+  /// The heatmap choice an [LaunchAction.openHeatmap] is about ('' for All
+  /// spending). Set before [pending], as [_history] is.
+  String? _heatmapFilter;
+
+  /// The stored choice for a pending [LaunchAction.openHeatmap], once.
+  String? takeHeatmapFilter() {
+    final f = _heatmapFilter;
+    _heatmapFilter = null;
+    return f;
+  }
+
   bool _initialised = false;
 
   /// Native action names, as MainActivity puts them in the intent extra.
@@ -169,8 +184,14 @@ class LaunchActions {
   /// [fromName], plus the Payments to check widget's row taps:
   /// [kOpenTxLaunchPrefix] and a row id hold the id for [takeTxId] and open
   /// that row; and the Card cycle widget's tap: [kOpenCardLaunchPrefix] and
-  /// an account id hold the id for [takeCardId].
+  /// an account id hold the id for [takeCardId]; and the Spending heatmap
+  /// widget's tap: [kOpenHeatmapLaunchPrefix] and its choice, empty for All
+  /// spending, hold the choice for [takeHeatmapFilter].
   LaunchAction? _fromLaunchName(String? name) {
+    if (name != null && name.startsWith(kOpenHeatmapLaunchPrefix)) {
+      _heatmapFilter = name.substring(kOpenHeatmapLaunchPrefix.length);
+      return LaunchAction.openHeatmap;
+    }
     if (name != null && name.startsWith(kOpenTxLaunchPrefix)) {
       final id = name.substring(kOpenTxLaunchPrefix.length);
       if (id.isNotEmpty) {
@@ -268,6 +289,7 @@ class LaunchActions {
     _week = null;
     _txId = null;
     _cardId = null;
+    _heatmapFilter = null;
     pending.value = null;
   }
 }
@@ -357,6 +379,11 @@ const String kOpenTxLaunchPrefix = 'open_tx:';
 /// Launch name prefix on a Card cycle widget tap, followed by the card's
 /// account id: `open_card:<id>` opens that card on Accounts.
 const String kOpenCardLaunchPrefix = 'open_card:';
+
+/// Launch name prefix on a Spending heatmap widget tap, followed by the
+/// widget's choice as the heatmap setting stores it (`cat:<id>` or
+/// `tag:<key>`), nothing for All spending: `open_heatmap:cat:food`.
+const String kOpenHeatmapLaunchPrefix = 'open_heatmap:';
 
 /// The Keep button on a guessed row's payment-to-check note. It runs in the
 /// plugin's own engine without opening the app.

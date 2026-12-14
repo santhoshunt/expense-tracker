@@ -88,4 +88,41 @@ void main() {
       expect(LaunchActions.instance.pending.value, isNull);
     });
   });
+
+  group('the Spending heatmap widget', () {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    setUp(LaunchActions.instance.resetForTest);
+    tearDown(() {
+      messenger.setMockMethodCallHandler(LaunchActions.channel, null);
+      LaunchActions.instance.resetForTest();
+    });
+
+    Future<void> launch(String name) async {
+      messenger.setMockMethodCallHandler(
+        LaunchActions.channel,
+        (call) async => call.method == 'takeLaunchAction' ? name : null,
+      );
+      await LaunchActions.instance.init();
+    }
+
+    test('hands over its choice after open_heatmap:', () async {
+      await launch('open_heatmap:cat:food');
+      expect(LaunchActions.instance.pending.value, LaunchAction.openHeatmap);
+      expect(LaunchActions.instance.takeHeatmapFilter(), 'cat:food');
+      expect(LaunchActions.instance.takeHeatmapFilter(), isNull, reason: 'once');
+    });
+
+    test('a tag choice keeps everything after the prefix', () async {
+      await launch('open_heatmap:tag:goa trip');
+      expect(LaunchActions.instance.pending.value, LaunchAction.openHeatmap);
+      expect(LaunchActions.instance.takeHeatmapFilter(), 'tag:goa trip');
+    });
+
+    test('with nothing after the prefix is All spending', () async {
+      await launch('open_heatmap:');
+      expect(LaunchActions.instance.pending.value, LaunchAction.openHeatmap);
+      expect(LaunchActions.instance.takeHeatmapFilter(), '');
+    });
+  });
 }

@@ -310,7 +310,8 @@ List<EmiBill> emiSchedule(EmiPlan plan) {
 }
 
 /// The category of the row recording a bill's charges: Fees & Charges.
-/// Rows recorded before v2.3.9 stay in Bills & Utilities.
+/// Rows recorded in Bills & Utilities before v2.3.9 move here on each
+/// launch and restore (v2.5.0), unless the user picked their category.
 const String kEmiChargesCategoryId = kFeesCategoryId;
 
 /// The Paid to of the row recording a bill's charges: "Test phone EMI
