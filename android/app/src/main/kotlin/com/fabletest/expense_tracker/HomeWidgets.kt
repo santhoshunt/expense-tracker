@@ -312,10 +312,12 @@ object HomeWidgets {
 
         val now = LocalDate.now()
         // A plain number, not a formatted string: a device language with
-        // its own digits would never match the snapshot's.
-        val sameMonth = data.optInt("monthKey", -1) == now.year * 12 + now.monthValue
+        // its own digits would never match the snapshot's. Forward only, as
+        // the other widgets: a snapshot from a later month (a clock moved
+        // back) draws as written; one with no key counts as past.
+        val pastMonth = data.optInt("monthKey", -1) < BudgetWidgetProvider.monthKeyNow()
         // A new month the app has not seen yet: nothing is spent in it.
-        val spent = if (sameMonth) pace.optDouble("spent", 0.0) else 0.0
+        val spent = if (!pastMonth) pace.optDouble("spent", 0.0) else 0.0
         val cap = pace.optDouble("cap", 0.0)
         val usualArr = pace.optJSONArray("usualByDay")
         val usual = usualArr?.let { a -> DoubleArray(a.length()) { a.optDouble(it, 0.0) } }
@@ -326,7 +328,7 @@ object HomeWidgets {
         val usualToday = usual?.getOrNull(usualIndex)
         val usualFull = usual?.lastOrNull()
 
-        val monthName = if (sameMonth) data.optString("monthLabel")
+        val monthName = if (!pastMonth) data.optString("monthLabel")
         else now.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
         views.setTextViewText(R.id.hw_title, "$monthName so far · day ${now.dayOfMonth}")
         // The amount (2dp under the title), the 14dp bar 6dp under it and
@@ -622,12 +624,15 @@ object HomeWidgets {
         views.setTextColor(R.id.hw_title, theme.textSecondary)
         views.setTextColor(R.id.hw_empty, theme.textSecondary)
         val now = LocalDate.now()
-        // Last month's snapshot is not this month's split.
-        val sameMonth = data?.optInt("monthKey", -1) == now.year * 12 + now.monthValue
-        val split = if (sameMonth) data?.optJSONObject("split") else null
+        // Last month's snapshot is not this month's split. Forward only, as
+        // the other widgets: a snapshot from a later month (a clock moved
+        // back) draws as written; one with no key counts as past.
+        val pastMonth =
+            (data?.optInt("monthKey", -1) ?: -1) < BudgetWidgetProvider.monthKeyNow()
+        val split = if (!pastMonth) data?.optJSONObject("split") else null
         val rows = split?.optJSONArray("rows")
         val total = split?.optDouble("total", 0.0) ?: 0.0
-        val monthName = if (sameMonth) data?.optString("monthLabel")
+        val monthName = if (!pastMonth) data?.optString("monthLabel")
         else now.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)
         views.setTextViewText(R.id.hw_title, "$monthName spending")
         if (rows == null || rows.length() == 0 || total <= 0) {
@@ -2054,11 +2059,30 @@ object HomeWidgets {
 
         val limitLabel = if (over) null else c.text("limitLabel")
         val limit = c.optDouble("limit", 0.0).takeIf { !over && !it.isNaN() && it > 0 }
-        val due = c.day("dueDay")?.takeIf { it >= today() }
-        val sub = listOfNotNull(
-            limitLabel?.let { "$spentLabel of $it limit" },
-            due?.let { "Due ${LocalDate.ofEpochDay(it).format(dayMonth)}" },
-        ).joinToString(" · ")
+        // As the Accounts card row, by this clock between syncs: the app
+        // sends a due day only while the card owes, and a bill day while
+        // that bill is not billed yet (not generated, or the cycle before
+        // marked paid). Nothing before the bill day, "Due" till the due
+        // day, "Overdue" for the week the app keeps showing it, then
+        // nothing.
+        val t = today()
+        val due = c.day("dueDay")?.takeIf { d ->
+            c.day("billDay")?.let { t >= it } != false && d - t >= -BILL_GRACE_DAYS
+        }
+        val limitPart = limitLabel?.let { "$spentLabel of $it limit" }
+        val dueParts = when {
+            due == null -> listOf(null)
+            due >= t -> listOf("Due ${LocalDate.ofEpochDay(due).format(dayMonth)}")
+            // The date only where the line has room for it.
+            else -> listOf(
+                "Overdue · was due ${LocalDate.ofEpochDay(due).format(dayMonth)}",
+                "Overdue",
+            )
+        }
+        val subs = dueParts.map { listOfNotNull(limitPart, it).joinToString(" · ") }
+        val sub = subs.firstOrNull {
+            WidgetKit.textWidthDp(context, it, 12f) <= widthDp - 2 * PAD_H
+        } ?: subs.last()
 
         // The header and figures always fit a 4x2 cell; under it the bar
         // (6dp above, 14dp tall) drops first, then the line under it, then

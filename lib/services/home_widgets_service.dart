@@ -379,6 +379,12 @@ Map<String, dynamic> _accountRow(
 /// turns into "Statement in 6 days" and "Due 22 Nov" on the day it draws.
 /// No statement day without one set: the cycle is then the calendar month,
 /// and `cycleEnd` (every card) is that cycle's last day.
+/// `dueDay` follows the Accounts card row, only while the card owes
+/// something: the bill's due day, with `billDay` the first day the app
+/// calls that bill billed when it is not yet (not generated, or the cycle
+/// before was marked paid). Kotlin shows nothing before `billDay`, "Due"
+/// from it and "Overdue" for the [kCardOverdueDays] after the due day, by
+/// its own clock between syncs.
 /// Labels are empty and figures null where the card has none.
 Map<String, dynamic> _cardRow(
   FinanceProvider finance,
@@ -387,7 +393,19 @@ Map<String, dynamic> _cardRow(
 ) {
   final spent = finance.cardCycleSpend(a);
   final limit = finance.accountCreditLimit(a);
-  final due = cardBillStatus(a, now)?.due;
+  final bill = cardBillStatus(a, now);
+  final due = (finance.cardDue(a) ?? 0) > 0.005 ? bill : null;
+  // A paid cycle's next bill counts from its statement, and never before
+  // the paid cycle's due day has passed (cardBillStatus moves on then).
+  DateTime? billDay;
+  if (due != null && due.phase != CardBillPhase.billed) {
+    final c = due.cycleDue;
+    final afterPaid = DateTime(c.year, c.month, c.day + 1);
+    final stmt = due.statementDate;
+    billDay = due.phase == CardBillPhase.notBilled
+        ? stmt
+        : (stmt == null || stmt.isBefore(afterPaid) ? afterPaid : stmt);
+  }
   final rewards = finance.cardRewardsFor(a);
   final cycle = cardCycleOf(a, now);
   return {
@@ -401,7 +419,8 @@ Map<String, dynamic> _cardRow(
     // Every card, calendar month included: a widget drawn after this day
     // shows ₹0 for the new cycle, as This week does for a new week.
     'cycleEnd': epochDay(cycle.end),
-    'dueDay': due == null ? null : epochDay(due),
+    'dueDay': due == null ? null : epochDay(due.due),
+    if (billDay != null) 'billDay': epochDay(billDay),
     'rewardsLabel': rewards == null
         ? null
         : a.rewards?.unit == RewardUnit.points

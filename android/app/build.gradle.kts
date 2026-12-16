@@ -15,6 +15,13 @@ val keystoreProperties = Properties().apply {
 }
 val hasReleaseKeystore = keystoreProperties.getProperty("storeFile") != null
 
+// The release workflow builds with EXPENSE_TRACKER_UNSIGNED_RELEASE=true so
+// the build job never holds the key: the release APK comes out unsigned and
+// a separate job, which runs no project code, signs it with apksigner.
+// Without the variable, signing is exactly as described above.
+val unsignedRelease =
+    providers.environmentVariable("EXPENSE_TRACKER_UNSIGNED_RELEASE").orNull == "true"
+
 android {
     namespace = "com.fabletest.expense_tracker"
     compileSdk = flutter.compileSdkVersion
@@ -54,10 +61,10 @@ android {
             // A debug-signed release APK can be re-signed and installed OVER
             // the user's install by anyone (the debug key is a public
             // constant), inheriting its data and permission grants.
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                unsignedRelease -> null
+                hasReleaseKeystore -> signingConfigs.getByName("release")
+                else -> signingConfigs.getByName("debug")
             }
         }
     }

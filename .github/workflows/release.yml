@@ -3,12 +3,16 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A dry run of build and sign from the Actions tab (on main, before
+  # tagging). Publish never runs on a dispatch.
+  workflow_dispatch:
 
 # The in-app updater installs whatever this workflow publishes, signed with
 # the release key, so the key and the write token are kept away from code
-# the build runs: actions are pinned to commits, the tests run before the
-# key exists, the key is deleted right after the build, and only the
-# publish job (which runs no project code) can write to the repo.
+# the build runs: actions are pinned to commits, the build job has no
+# secrets and makes an unsigned APK, the sign job checks out no code and
+# runs only apksigner and zipalign from the runner's Android SDK, and only
+# the publish job (which runs no project code) can write to the repo.
 permissions:
   contents: read
 
@@ -45,50 +49,124 @@ jobs:
 
       # Fails if pubspec.lock would change or a package's hash differs from it.
       - run: flutter pub get --enforce-lockfile
-      - run: flutter test # never ship a red build; runs before the key exists
+      - run: flutter test # never ship a red build
 
-      - name: Restore release keystore
-        run: printf '%s' "$KEYSTORE_B64" | base64 --decode > android/app/expense_tracker.jks
+      # One universal APK: the in-app updater downloads this single asset.
+      # android/app/build.gradle.kts leaves the release unsigned with this
+      # variable; Flutter still copies it to flutter-apk/app-release.apk.
+      - name: Build the unsigned release APK
+        run: flutter build apk --release
+        env:
+          EXPENSE_TRACKER_UNSIGNED_RELEASE: 'true'
+
+      # A signed APK here would mean the build signed it with some other
+      # key (the debug key, if the variable above stopped working).
+      - name: Check the APK carries no signature
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          # Inside "if", a missing apksigner would read as "not signed".
+          if [ ! -x "$BT/apksigner" ]; then
+            echo "::error::apksigner not found in '$BT'."
+            exit 1
+          fi
+          if "$BT/apksigner" verify build/app/outputs/flutter-apk/app-release.apk; then
+            echo "::error::The build job's APK is signed; it must be unsigned."
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: apk-unsigned
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the key only here: no checkout, no project code, no Gradle. The
+  # passwords reach apksigner through environment variables, never a file
+  # or a command line.
+  # Only main (a dry run from the Actions tab) and v* tags get signed, so a
+  # dispatch from another branch never makes a release-signed APK.
+  sign:
+    needs: build
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: apk-unsigned
+          path: unsigned
+
+      - name: Find the newest build tools
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "BT=$BT" >> "$GITHUB_ENV"
+          echo "Using $BT"
+          java -version
+
+      # AGP leaves the native libraries uncompressed and aligned to 16 KB
+      # pages (Android 15 devices with 16 KB pages need that).
+      - name: Check the unsigned APK's alignment
+        run: '"$BT/zipalign" -c -P 16 4 unsigned/app-release.apk'
+
+      - name: Restore the release keystore
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
 
-      # storeFile is resolved by android/app/build.gradle.kts relative to
-      # android/app/, where the keystore was just restored.
-      - name: Write key.properties
+      # The schemes match what AGP signed with before v2.5.1: v2 only (the
+      # app's minSdk needs no v1, and AGP leaves v3 and v4 off).
+      - name: Sign the APK
         run: |
-          cat > android/key.properties <<EOF
-          storeFile=expense_tracker.jks
-          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
-          keyAlias=expense_tracker
-          EOF
-
-      # One universal APK: the in-app updater downloads this single asset.
-      - run: flutter build apk --release
+          mkdir -p signed
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias expense_tracker \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --v1-signing-enabled false \
+            --v2-signing-enabled true \
+            --v3-signing-enabled false \
+            --v4-signing-enabled false \
+            --out signed/app-release.apk \
+            unsigned/app-release.apk
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Remove the release key
         if: always()
-        run: rm -f android/app/expense_tracker.jks android/key.properties
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
-      # The gradle script silently falls back to debug signing when
-      # key.properties is unusable (e.g. a typo'd secret). Fail loudly instead
-      # of publishing a debug-signed "release". APKs carry v2+ signatures that
-      # keytool cannot read, so this must be apksigner. The certificate's
-      # digest is pinned, not its name: the in-app updater installs only an
-      # APK signed with the installed app's key, and this is that key.
+      # APKs carry v2+ signatures that keytool cannot read, so this must be
+      # apksigner. The certificate's digest is pinned, not its name: the
+      # in-app updater installs only an APK signed with the installed app's
+      # key, and this is that key. Exactly one signer, and still aligned.
       - name: Verify release signature
         run: |
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-release.apk | grep -q 'SHA-256 digest: bc3f14568ae909f50593f40cf3d84960372b1c3bbf8cd5176a864512b486e8d8'
+          "$BT/apksigner" verify --print-certs signed/app-release.apk > certs.txt
+          cat certs.txt
+          grep -q 'SHA-256 digest: bc3f14568ae909f50593f40cf3d84960372b1c3bbf8cd5176a864512b486e8d8' certs.txt
+          SIGNERS=$(grep -c '^Signer #[0-9]* certificate DN:' certs.txt || true)
+          if [ "$SIGNERS" -ne 1 ]; then
+            echo "::error::Expected exactly one signer, found $SIGNERS."
+            exit 1
+          fi
+          "$BT/zipalign" -c -P 16 4 signed/app-release.apk
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: signed/app-release.apk
           if-no-files-found: error
+          # Publish takes it within the same run; a public repo should not
+          # keep a release-signed dry-run APK downloadable for 90 days.
+          retention-days: 1
 
   publish:
-    needs: build
+    needs: sign
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write # create the release and upload assets

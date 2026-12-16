@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, ScrollCacheExtent;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart';
@@ -573,6 +574,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final list = Scrollable.maybeOf(slot);
       final box = slot.findRenderObject();
       if (list == null || box == null) return;
+      if (section == DashboardSection.heatmap && _landHeatmap(list, box)) {
+        return;
+      }
       list.position.ensureVisible(
         box,
         duration: motionDuration(context, const Duration(milliseconds: 300)),
@@ -589,6 +593,76 @@ class _DashboardScreenState extends State<DashboardScreen> {
         () => reveal(retry: true),
       );
     });
+  }
+
+  /// The heatmap itself, pill to By weekday rows, inside its section's
+  /// slot: where [_landHeatmap] measures.
+  final GlobalKey _heatmapKey = GlobalKey();
+
+  /// Scrolls [list] so the heatmap ends above the floating Add button:
+  /// at a tenth of the list, as other sections land, when that already
+  /// clears it, else just far enough. The section's title may scroll off
+  /// for that, and on a short screen the heatmap's own top (its pill) too,
+  /// by less than the button's height. A heatmap taller than the whole
+  /// list (very large text) lands with its top at the list's top instead.
+  /// False when the heatmap is not laid out, for the usual landing.
+  bool _landHeatmap(ScrollableState list, RenderObject slot) {
+    final heatmap = _heatmapKey.currentContext?.findRenderObject();
+    final listBox = list.context.findRenderObject();
+    if (heatmap is! RenderBox || listBox is! RenderBox) return false;
+    final viewport = RenderAbstractViewport.of(slot);
+    final position = list.position;
+    // How far the button reaches up into the list from its bottom edge,
+    // 0 with no button. Home's Scaffold holds it; its size follows the
+    // text size, so it is measured, found by its widget in the Scaffold's
+    // tree (Scaffold.geometryOf is readable only while painting).
+    var cover = 0.0;
+    final scaffold = Scaffold.maybeOf(context);
+    final buttonWidget = scaffold?.widget.floatingActionButton;
+    RenderBox? button;
+    void findButton(Element e) {
+      if (button != null) return;
+      if (identical(e.widget, buttonWidget)) {
+        final box = e.findRenderObject();
+        if (box is RenderBox && box.hasSize) button = box;
+        return;
+      }
+      e.visitChildren(findButton);
+    }
+
+    if (buttonWidget != null) scaffold!.context.visitChildElements(findButton);
+    final found = button;
+    if (found != null) {
+      final buttonTop = found.localToGlobal(Offset.zero).dy;
+      final listBottom = listBox.localToGlobal(Offset(0, listBox.size.height));
+      cover = math.max(0.0, listBottom.dy - buttonTop);
+    }
+    final atTenth = viewport.getOffsetToReveal(slot, 0.1).offset;
+    final endClear = viewport.getOffsetToReveal(heatmap, 1).offset + cover;
+    final atTop = viewport.getOffsetToReveal(heatmap, 0).offset;
+    final landing = math.max(atTenth, endClear);
+    final fits = heatmap.size.height <= position.viewportDimension;
+    final target = (fits ? landing : math.min(landing, atTop)).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (target != position.pixels) {
+      final duration = motionDuration(
+        context,
+        const Duration(milliseconds: 300),
+      );
+      // Remove animations makes the duration zero, which animateTo refuses.
+      if (duration == Duration.zero) {
+        position.jumpTo(target);
+      } else {
+        position.animateTo(
+          target,
+          duration: duration,
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+    return true;
   }
 
   /// The page a [_setView] slide is heading to, so the pages it passes on
@@ -2388,6 +2462,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: Padding(
                 padding: const EdgeInsets.all(AppSpace.card),
                 child: SpendingHeatmap(
+                  key: _heatmapKey,
                   month: _month,
                   bills: bills,
                   filter: heatmapFilter,

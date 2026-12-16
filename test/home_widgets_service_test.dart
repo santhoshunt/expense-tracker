@@ -561,10 +561,11 @@ void main() {
     // The cycle's last day, which tells a widget drawn after it that the
     // figures belong to an ended cycle.
     expect(c['cycleEnd'], epochDay(DateTime(2026, 7, 25)));
-    expect(
-      c['dueDay'],
-      epochDay(cardBillStatus(p.accountById(card)!, now)!.due),
-    );
+    // Its outstanding is unknown (no alert, no balance set), so no due date:
+    // the widget follows the Accounts card row (v251_d_card_widget_due_test).
+    expect(cardBillStatus(p.accountById(card)!, now), isNotNull);
+    expect(p.cardDue(p.accountById(card)!), isNull);
+    expect(c['dueDay'], isNull);
     expect(c['rewardsLabel'], startsWith('≈ '));
     final second = cards.last as Map<String, dynamic>;
     expect(second.containsKey('statementDay'), isFalse);

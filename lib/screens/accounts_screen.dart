@@ -664,6 +664,82 @@ String _orphanedHint(Account a, {Account? drawsFrom}) {
   ].join(' ');
 }
 
+/// The closed card row's line under what it owes, in Next 7 days' words:
+/// "Due 22 Dec · in 6 days", or "Overdue · was due 22 Dec", urgent ones in
+/// the open card's weight with its red dot. This page lists every card, so a
+/// bill not generated yet ("Bill generates 3 Jan · due 22 Jan") and a paid
+/// one still owing ("Next bill 3 Jan · due 22 Jan") show too, muted. With no
+/// due day, a "Set due day" link to the card's cycle dialog. Null when the
+/// card owes nothing, is in credit or its outstanding is unknown: the same
+/// threshold as the amount, so "Nothing due" never has a date under it.
+Widget? _cardDueLine(BuildContext context, Account account, double? owed) {
+  if (owed == null || owed <= 0.005 || account.isClosed) return null;
+  final scheme = Theme.of(context).colorScheme;
+  if (account.dueDay == null) {
+    // Its own tap, so the row's tap still opens the card everywhere else:
+    // a button to TalkBack, 48dp tall, as wide as its words.
+    return Semantics(
+      container: true,
+      button: true,
+      child: InkWell(
+        onTap: () => showCardCycleDialog(context, account),
+        borderRadius: BorderRadius.circular(AppRadius.control),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Text(
+                'Set due day',
+                style: TextStyle(
+                  color: accentTextColor(context),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  final s = cardBillStatus(account, DateTime.now());
+  if (s == null) return null;
+  final style = TextStyle(
+    color: s.urgent ? scheme.onSurface : scheme.onSurfaceVariant,
+    fontWeight: s.urgent ? FontWeight.w600 : null,
+    fontSize: 12,
+  );
+  final line = Text(
+    s.phase == CardBillPhase.paid
+        ? cardBillNextLine(s)
+        : cardBillSubtitle(s, withStatement: false),
+    style: style,
+  );
+  if (!s.urgent) return line;
+  // The dot centred on one line of the text, so a wrapped line keeps it
+  // beside the first.
+  return Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      ExcludeSemantics(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Text(' ', style: style),
+            StatusDot(color: scheme.error),
+          ],
+        ),
+      ),
+      const SizedBox(width: 6),
+      Flexible(child: line),
+    ],
+  );
+}
+
 /// One account: collapsed to its name and one figure (the balance, or what
 /// a card owes) until tapped; open, today's full details and a way into its
 /// transactions. Which cards are open is remembered ([SettingsProvider]).
@@ -703,6 +779,7 @@ class _AccountCard extends StatelessWidget {
     // What the card owes now; EMI not billed yet gets its own line.
     final double? owed = isCard ? finance.cardDue(account) : null;
     final emiFacts = isCard ? cardEmiFacts(finance, account) : null;
+    final dueLine = isCard ? _cardDueLine(context, account, owed) : null;
     final String figure;
     if (drawsFrom != null) {
       figure = '${fmtMoney(finance.accountSpentThisMonth(account))} this month';
@@ -897,6 +974,7 @@ class _AccountCard extends StatelessWidget {
                                         ),
                                       ),
                               ),
+                            if (!expanded && dueLine != null) dueLine,
                             if (!expanded && emiFacts != null)
                               FactLines(emiFacts, style: muted),
                           ],
