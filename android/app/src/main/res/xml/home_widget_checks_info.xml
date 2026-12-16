@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Payments to check (4x2). updatePeriodMillis: a 30-minute redraw from the
-     stored snapshot (Android's floor). No configure step. -->
+<!-- Payments to check (4x2). updatePeriodMillis 0: nothing on it changes by
+     date; the app redraws it on every data change, and WidgetClock's
+     midnight redraw covers it with the rest. No configure step. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/home_widget_checks_description"
     android:initialLayout="@layout/home_widget_checks"
@@ -10,5 +11,5 @@
     android:targetCellHeight="2"
     android:previewLayout="@layout/home_widget_checks_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

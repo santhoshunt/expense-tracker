@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Subscriptions (4x2). updatePeriodMillis: a 30-minute redraw from the
-     stored snapshot (Android's floor), so "Today" and "Tomorrow" move on
+<!-- Subscriptions (4x2). updatePeriodMillis 0: no timer wakes the phone;
+     WidgetClock redraws it from the stored snapshot after midnight, when
+     the phone is next awake, so "Today" and "Tomorrow" move on
      after midnight and a renewal long past its date drops without the app
      running. No configure step. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -12,5 +13,5 @@
     android:targetCellHeight="2"
     android:previewLayout="@layout/home_widget_subs_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

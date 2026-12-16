@@ -131,8 +131,16 @@ typedef _RefEntry = ({DateTime date, bool legacy, double? bal});
 /// network can arrive a day or two late, and a rescan reads each message
 /// with its own date again. A payment that reuses its reference (a loan's
 /// monthly EMI) recurs a week or more apart at the shortest, so a later
-/// one imports, held for review as a possible duplicate.
+/// one imports, held for review as a possible duplicate unless it is a
+/// repeat ([kRefRepeatMinDays]).
 const Duration kRefDuplicateWindow = Duration(days: 3);
+
+/// How many calendar days apart from every other row with its direction and
+/// bank reference an import must have come in to count without review: a
+/// loan instalment or mandate that quotes one reference every month (28 to
+/// 31 days). Copies of one alert come minutes to a few days apart; a
+/// weekly repeat (7 days) and anything up to 24 days still waits for review.
+const int kRefRepeatMinDays = 25;
 
 /// Income / expense / savings totals for one month, plus the per-category
 /// expense breakdown and the transfer flows — all produced in a single pass.
@@ -3454,12 +3462,14 @@ class FinanceProvider extends ChangeNotifier {
       _transactions.add(asPart(part, parts[k]));
       afterIds.add(part.id);
     }
-    final dropped = {for (final t in group.skip(parts.length)) t.id};
+    final droppedRows = group.skip(parts.length).toList();
+    final dropped = {for (final t in droppedRows) t.id};
     _transactions.removeWhere((t) => dropped.contains(t.id));
     final refunds = _repointRefunds(dropped, anchor.id);
     final reminders = _unmarkRemindersPaidBy(dropped);
+    final accounts = _dropManualKeys(droppedRows);
     notifyListeners();
-    await _persist(tx: true, reminders: reminders);
+    await _persist(tx: true, reminders: reminders, accounts: accounts);
     return (before: [...group, ...refunds], afterIds: afterIds);
   }
 
@@ -3485,8 +3495,9 @@ class FinanceProvider extends ChangeNotifier {
     _transactions.removeWhere((t) => dropped.contains(t.id));
     final refunds = _repointRefunds(dropped, anchor.id);
     final reminders = _unmarkRemindersPaidBy(dropped);
+    final accounts = _dropManualKeys(group.skip(1));
     notifyListeners();
-    await _persist(tx: true, reminders: reminders);
+    await _persist(tx: true, reminders: reminders, accounts: accounts);
     return (before: [...group, ...refunds], afterIds: [anchor.id]);
   }
 
@@ -3513,8 +3524,16 @@ class FinanceProvider extends ChangeNotifier {
       for (final id in change.afterIds)
         if (!beforeIds.contains(id)) id,
     };
+    // Rows whose `manual:` key goes ([_dropManualKeys]): an added part moved
+    // to an account by hand since holds one of its own, and so does a row
+    // moved since whose earlier copy, put back here, sat elsewhere.
+    final keyless = [
+      for (final t in _transactions)
+        if (added.contains(t.id)) t,
+    ];
     _transactions.removeWhere((t) => added.contains(t.id));
     final readded = <Tx>[];
+    final replaced = <String>{};
     for (final snap in change.before) {
       final old = _sanitizeSplit(snap);
       final i = _transactions.indexWhere((t) => t.id == old.id);
@@ -3522,6 +3541,11 @@ class FinanceProvider extends ChangeNotifier {
         _transactions.add(old);
         readded.add(old);
       } else {
+        final now = _transactions[i];
+        if (now.acctKey == 'manual:${now.id}' && old.acctKey != now.acctKey) {
+          keyless.add(now);
+          replaced.add(now.id);
+        }
         _transactions[i] = old;
       }
     }
@@ -3529,8 +3553,21 @@ class FinanceProvider extends ChangeNotifier {
     var reminders = _unmarkRemindersPaidBy(added);
     reminders = _remarkRemindersPaidBy(readded) || reminders;
     final discards = _forgetDiscarded(_atSplitTotals(readded, _transactions));
+    var accounts = _dropManualKeys(keyless);
+    // A row still here keeps no claim on the key it no longer carries.
+    replaced.forEach(_manualKeyOwners.remove);
+    // Parts a merge or a re-split dropped get their keys back. A key a row
+    // points to again is written before the ledger ([_persistOrThrow]).
+    final restored = _restoreManualKeys(readded);
+    accounts = restored || accounts;
     notifyListeners();
-    await _persist(tx: true, reminders: reminders, discards: discards);
+    await _persist(
+      tx: true,
+      reminders: reminders,
+      discards: discards,
+      accounts: accounts,
+      accountsFirst: restored,
+    );
   }
 
   // --- Transfer pairing -----------------------------------------------------
@@ -3683,11 +3720,13 @@ class FinanceProvider extends ChangeNotifier {
     final discards = _forgetDiscarded(_atSplitTotals([tx], _transactions));
     final accounts = _restoreManualKeys([tx]);
     notifyListeners();
+    // The key the row points to again is written first ([_persistOrThrow]).
     await _persist(
       tx: true,
       reminders: reminders,
       discards: discards,
       accounts: accounts,
+      accountsFirst: accounts,
     );
   }
 
@@ -3713,6 +3752,7 @@ class FinanceProvider extends ChangeNotifier {
       reminders: reminders,
       discards: discards,
       accounts: accounts,
+      accountsFirst: accounts,
     );
   }
 
@@ -3761,8 +3801,17 @@ class FinanceProvider extends ChangeNotifier {
       _clearOrphanPairs();
       final reminders = _remarkRemindersPaidBy(reviewMoves);
       final discards = _forgetDiscarded(_atSplitTotals(readded, _transactions));
+      // A row the delete or the spam rule took its `manual:` key from gets
+      // it back ([_dropManualKeys]).
+      final accounts = _restoreManualKeys(readded);
       notifyListeners();
-      await _persist(tx: true, reminders: reminders, discards: discards);
+      await _persist(
+        tx: true,
+        reminders: reminders,
+        discards: discards,
+        accounts: accounts,
+        accountsFirst: accounts,
+      );
     }
   }
 
@@ -4078,7 +4127,7 @@ class FinanceProvider extends ChangeNotifier {
     if (rows.isNotEmpty) {
       final keysWithConfirmed = _keysWithConfirmedRows();
       Map<int, List<Tx>>? byPaise;
-      Map<String, int>? byRef;
+      Map<String, List<Tx>>? byRef;
       for (final t in rows) {
         final reason =
             _holdReasonOf(
@@ -4231,19 +4280,29 @@ class FinanceProvider extends ChangeNotifier {
     // Re-applying can recategorise or drop SMS history, so transactions are
     // dirty too.
     final applied = _reapplyRulesToHistory(saved: {rule.id});
-    final reminders = _afterRulesReapplied(applied.dropped);
+    final cleanup = _afterRulesReapplied(applied.dropped);
     notifyListeners();
-    await _persist(rules: true, tx: true, reminders: reminders);
+    await _persist(
+      rules: true,
+      tx: true,
+      reminders: cleanup.reminders,
+      accounts: cleanup.accounts,
+    );
     return applied;
   }
 
   /// Cleanup after [_reapplyRulesToHistory]: a pair leg a rule moved out of
   /// the transfer categories is unlinked, and rows a spam rule [dropped]
-  /// take back the reminder payments they made. Returns whether any
-  /// reminder changed; the caller persists.
-  bool _afterRulesReapplied(List<Tx> dropped) {
+  /// take back the reminder payments they made and their hand-assignment
+  /// keys ([_dropManualKeys]; the Undo, [restoreEditedTransactions], puts
+  /// them back). Returns whether any reminder and any account changed; the
+  /// caller persists.
+  ({bool reminders, bool accounts}) _afterRulesReapplied(List<Tx> dropped) {
     _clearOrphanPairs();
-    return _unmarkRemindersPaidBy(dropped.map((t) => t.id));
+    return (
+      reminders: _unmarkRemindersPaidBy(dropped.map((t) => t.id)),
+      accounts: _dropManualKeys(dropped),
+    );
   }
 
   Future<
@@ -4266,9 +4325,14 @@ class FinanceProvider extends ChangeNotifier {
     }
     _rules[i] = updated;
     final applied = _reapplyRulesToHistory(saved: {updated.id});
-    final reminders = _afterRulesReapplied(applied.dropped);
+    final cleanup = _afterRulesReapplied(applied.dropped);
     notifyListeners();
-    await _persist(rules: true, tx: true, reminders: reminders);
+    await _persist(
+      rules: true,
+      tx: true,
+      reminders: cleanup.reminders,
+      accounts: cleanup.accounts,
+    );
     return applied;
   }
 
@@ -4391,9 +4455,14 @@ class FinanceProvider extends ChangeNotifier {
     );
     _rules.removeWhere((r) => r.id != survivor.id && ids.contains(r.id));
     final applied = _reapplyRulesToHistory(saved: {survivor.id});
-    final reminders = _afterRulesReapplied(applied.dropped);
+    final cleanup = _afterRulesReapplied(applied.dropped);
     notifyListeners();
-    await _persist(rules: true, tx: true, reminders: reminders);
+    await _persist(
+      rules: true,
+      tx: true,
+      reminders: cleanup.reminders,
+      accounts: cleanup.accounts,
+    );
     return applied;
   }
 
@@ -4419,9 +4488,14 @@ class FinanceProvider extends ChangeNotifier {
       return;
     }
     final applied = _reapplyRulesToHistory();
-    final reminders = _afterRulesReapplied(applied.dropped);
+    final cleanup = _afterRulesReapplied(applied.dropped);
     notifyListeners();
-    await _persist(rules: true, tx: true, reminders: reminders);
+    await _persist(
+      rules: true,
+      tx: true,
+      reminders: cleanup.reminders,
+      accounts: cleanup.accounts,
+    );
   }
 
   /// Puts every built-in rule back as it first was: removes the built-ins,
@@ -7929,6 +8003,11 @@ class FinanceProvider extends ChangeNotifier {
           : null,
     );
     _accounts.removeAt(si);
+    // A hand-assigned row deleted earlier comes back, on Undo, where its key
+    // went with the source's other keys ([_restoreManualKeys]).
+    _manualKeyOwners.updateAll(
+      (_, owner) => owner == sourceId ? targetId : owner,
+    );
     // Debit cards drawing from the source draw from the target now when it
     // is a bank. Otherwise (a bank merged into a card, savings or its own
     // card) they drop the link: kept, it would wake again if that account
@@ -7968,6 +8047,9 @@ class FinanceProvider extends ChangeNotifier {
   Future<void> deleteAccount(String id) async {
     final gone = _accounts.where((a) => a.id == id).firstOrNull;
     _accounts.removeWhere((a) => a.id == id);
+    // A hand-assigned row deleted from it earlier comes back, on Undo,
+    // unassigned like the account's other rows: no account takes its key.
+    _manualKeyOwners.removeWhere((_, owner) => owner == id);
     // Its debit cards count on their own until linked again.
     _unlinkCardsOf(id);
     _rebuildKeyIndex();
@@ -8993,7 +9075,10 @@ class FinanceProvider extends ChangeNotifier {
   ///
   /// Duplicate rules: same bank reference id + same direction, on a row
   /// dated within [kRefDuplicateWindow], drops the alert; further apart it
-  /// imports and waits in review as a possible duplicate ([_holdReasonOf]).
+  /// imports and waits in review as a possible duplicate ([_holdReasonOf]),
+  /// unless every row with that reference is [kRefRepeatMinDays] or more
+  /// calendar days away (a monthly repeat, [_refHolds]). A row stored before
+  /// arrival times were kept still drops the alert at any distance.
   /// Without a ref, same type + amount with a date within 3 minutes is
   /// treated as the same bank alert sent twice, unless both are inbox alerts
   /// stating different balances after them. Fuzzy matching is only used to
@@ -9037,7 +9122,9 @@ class FinanceProvider extends ChangeNotifier {
     // it won't block a genuinely new message from the same bank. A match
     // counts only against a row dated within [kRefDuplicateWindow]: a loan
     // or standing instruction can quote one reference every month, and
-    // each later month is a new payment. Dates are the rows' own, so a
+    // each later month is a new payment (counted at once when every match
+    // is [kRefRepeatMinDays] or more days away, [_refHolds]; held for
+    // review when nearer). Dates are the rows' own, so a
     // rescan's message meets its own row, which has its own date.
     //
     // Dates and arrival times: a row stored since v2.3.4 carries when its
@@ -9152,6 +9239,10 @@ class FinanceProvider extends ChangeNotifier {
         cardLinkedBank[k] = bank.id;
       }
     }
+    // Numbers linked by hand, read once: [_alertArrivedOn] searches the
+    // accounts only for an alert on one of them, not for every alert. An
+    // account this batch creates links nothing by hand.
+    final handLinked = {for (final a in _accounts) ...a.linkedByHand};
     bool sameAccount(String a, String b) {
       if (a == b) return true;
       final cardSide = linkedCardBank[a] ?? linkedCardBank[b];
@@ -9306,6 +9397,51 @@ class FinanceProvider extends ChangeNotifier {
     // instead of importing in its place. Before the main pass, so a copy
     // earlier in the batch is caught as well.
     final discarded = <ParsedTxn>{};
+    // An older row deleted after the phone's time zone changed was recorded
+    // by its date as it read back then, off by the change of offset, as in
+    // [seenAcrossZones]: this alert's old-rule keys are tried again at each
+    // whole number of quarter hours within a day's span of offsets. Only
+    // for an alert the old rule dated by its arrival alone, whose date keeps
+    // the arrival's milliseconds, so no other alert's keys meet these. The
+    // keys on record stay as they are.
+    //
+    // 208 shifts of up to three keys an alert: each key ([_alertKeys], old
+    // rule) is hashed ([stableHash]) up to its time once, and only the time
+    // and what follows it per shift, against the remembered hashes read
+    // once as numbers. Hashing each key text whole made a 2,000-alert scan
+    // with any deleted alert on record take about 3.5 s longer.
+    Set<int>? discardedHashes;
+    bool discardedAcrossZones(ParsedTxn p) {
+      final legacy = p.legacyDate;
+      if (legacy == null || legacy.millisecond == 0) return false;
+      if (p.arrivedAt == null || !legacy.isAtSameMomentAs(p.arrivedAt!)) {
+        return false;
+      }
+      final known = discardedHashes ??= {
+        for (final k in _discardedImports) ?stableHashValue(k),
+      };
+      final type = p.type.name;
+      // Each key's text before the time and after it.
+      final forms = [
+        if (p.rawBody.isNotEmpty) ('m|${p.sender}|', '|${p.rawBody}'),
+        if (p.ref != null) ('r|${p.sender}|', '|$type|${p.ref}'),
+        ('a|${p.sender}|', '|$type|${(p.amount * 100).round()}'),
+      ];
+      final heads = [for (final (head, _) in forms) stableHashStart(head)];
+      final tails = [for (final (_, tail) in forms) utf8.encode(tail)];
+      final steps = zoneSpan.inMilliseconds ~/ quarterHour;
+      final at = legacy.millisecondsSinceEpoch;
+      for (var k = -steps; k <= steps; k++) {
+        if (k == 0) continue;
+        final time = '${at + k * quarterHour}'.codeUnits;
+        for (var f = 0; f < forms.length; f++) {
+          final h = stableHashMore(stableHashMore(heads[f], time), tails[f]);
+          if (known.contains(h)) return true;
+        }
+      }
+      return false;
+    }
+
     if (_discardedImports.isNotEmpty) {
       for (final p in parsed) {
         // By arrival time against rows discarded since v2.3.4, by the old
@@ -9333,7 +9469,9 @@ class FinanceProvider extends ChangeNotifier {
             all: true,
           ),
         ];
-        if (!keys.any(_discardedImports.contains) && !_nearDiscardedCopy(p)) {
+        if (!keys.any(_discardedImports.contains) &&
+            !_nearDiscardedCopy(p) &&
+            !discardedAcrossZones(p)) {
           continue;
         }
         discarded.add(p);
@@ -9478,7 +9616,7 @@ class FinanceProvider extends ChangeNotifier {
           isCard: p.isCard,
           isDebitCard: p.isDebitCard,
         );
-        _alertArrivedOn(p.acctKey!);
+        if (handLinked.remove(p.acctKey!)) _alertArrivedOn(p.acctKey!);
       }
       // The new row must block later duplicates in this same batch, exactly
       // as it would have when the old code rescanned _transactions each time.
@@ -9503,8 +9641,9 @@ class FinanceProvider extends ChangeNotifier {
       // later rows included, and neither leg of a transfer counts.
       Map<int, List<Tx>>? byPaise;
       Map<int, List<Tx>> pairPool() => byPaise ??= _rowsByPaise(_transactions);
-      Map<String, int>? byRef;
-      Map<String, int> refPool() => byRef ??= _rowsByRef(_transactions);
+      Map<String, List<Tx>>? byRef;
+      Map<String, List<Tx>> refPool() =>
+          byRef ??= _rowsByRef(_transactions);
       // Earlier rows that counted at once but are the other leg of a new
       // row's possible transfer: they go back to review with it.
       final backToReview = <String>{};
@@ -9515,6 +9654,33 @@ class FinanceProvider extends ChangeNotifier {
       // the ledger as it was until the notify after this pass.
       _refundLinks;
       final taken = <String, double>{};
+      // The money-out rows by calendar day ([refundDayGap]'s day), as
+      // ledger positions, built on the first refund alert: a refund looks
+      // back only [kRefundWindowDays], so it reads those days, not the
+      // whole ledger. No row is added or removed during this pass and no
+      // row's direction or date changes, so the positions hold; the rows
+      // are read as they stand, in ledger order, as the full scan read
+      // them.
+      Map<int, List<int>>? outByDay;
+      int dayNo(DateTime d) =>
+          DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch ~/
+          Duration.millisecondsPerDay;
+      List<Tx> refundPool(Tx refund) {
+        final days = outByDay ??= () {
+          final map = <int, List<int>>{};
+          for (var i = 0; i < _transactions.length; i++) {
+            final t = _transactions[i];
+            if (t.type == TxType.expense) (map[dayNo(t.date)] ??= []).add(i);
+          }
+          return map;
+        }();
+        final last = dayNo(refund.date);
+        final at = [
+          for (var d = last - kRefundWindowDays; d <= last; d++) ...?days[d],
+        ]..sort();
+        return [for (final i in at) _transactions[i]];
+      }
+
       for (var i = firstNew; i < _transactions.length; i++) {
         final t = _transactions[i];
         // A refund alert for one clear purchase is linked and counts at
@@ -9527,7 +9693,7 @@ class FinanceProvider extends ChangeNotifier {
             t,
             refundCandidatesFor(
               t,
-              _transactions,
+              refundPool(t),
               remainingOf: (p) => refundableLeftOf(p) - (taken[p.id] ?? 0),
               counts: countsInTotals,
             ),
@@ -9544,6 +9710,7 @@ class FinanceProvider extends ChangeNotifier {
           keysWithConfirmed: keysWithConfirmed,
           pairPool: pairPool,
           refPool: refPool,
+          refundPool: refundPool,
         );
         // An ATM withdrawal waits for the review sheet's question until the
         // person has answered Move once.
@@ -9625,13 +9792,15 @@ class FinanceProvider extends ChangeNotifier {
     Tx row, {
     required Set<String> keysWithConfirmed,
     required Map<int, List<Tx>> Function() pairPool,
-    required Map<String, int> Function() refPool,
+    required Map<String, List<Tx>> Function() refPool,
+    List<Tx> Function(Tx refund)? refundPool,
   }) =>
       _holdReasonOf(
         row,
         keysWithConfirmed: keysWithConfirmed,
         pairPool: pairPool,
         refPool: refPool,
+        refundPool: refundPool,
       ) ==
       null;
 
@@ -9640,8 +9809,10 @@ class FinanceProvider extends ChangeNotifier {
   /// these that is true:
   ///  * [HoldReason.spam]: suspected spam;
   ///  * [HoldReason.duplicate]: another row of the same direction carries
-  ///    the same bank reference, at any amount and date (the import drops
-  ///    such an alert only within [kRefDuplicateWindow]); or another row of
+  ///    the same bank reference, at any amount, less than
+  ///    [kRefRepeatMinDays] calendar days apart or stored before arrival
+  ///    times were kept ([_refHolds]; the import drops such an alert only
+  ///    within [kRefDuplicateWindow]); or another row of
   ///    the same direction and
   ///    amount, to the paisa, within a day, on the same account key, or
   ///    with no account key on either row. Both copies in one batch stay
@@ -9664,18 +9835,22 @@ class FinanceProvider extends ChangeNotifier {
   /// the review sheet confirms a whole group for, so "Confirm N" never
   /// takes one. The category itself does not matter otherwise: a guessed
   /// or To sort row counts like a rule's. [pairPool] and [refPool]
-  /// ([_rowsByRef]) are built on first use, once per pass.
+  /// ([_rowsByRef]) are built on first use, once per pass. [refundPool]
+  /// gives the rows a refund's purchase is looked for among, at least
+  /// every money-out row within [kRefundWindowDays] before it, in ledger
+  /// order; the whole ledger without it.
   HoldReason? _holdReasonOf(
     Tx row, {
     required Set<String> keysWithConfirmed,
     required Map<int, List<Tx>> Function() pairPool,
-    required Map<String, int> Function() refPool,
+    required Map<String, List<Tx>> Function() refPool,
+    List<Tx> Function(Tx refund)? refundPool,
   }) {
     if (row.suspectedSpam) return HoldReason.spam;
     final key = row.acctKey;
     final ref = row.externalRef ?? '';
-    // The row itself is one of them.
-    if (ref.isNotEmpty && (refPool()['${row.type.name}|$ref'] ?? 0) > 1) {
+    if (ref.isNotEmpty &&
+        _refHolds(row, refPool()['${row.type.name}|$ref'] ?? const [])) {
       return HoldReason.duplicate;
     }
     var leg = false;
@@ -9714,7 +9889,7 @@ class FinanceProvider extends ChangeNotifier {
         isRefundWorded(row.smsText) &&
         refundCandidatesFor(
           row,
-          _transactions,
+          refundPool?.call(row) ?? _transactions,
           remainingOf: refundableLeftOf,
           counts: countsInTotals,
         ).isNotEmpty) {
@@ -9750,17 +9925,39 @@ class FinanceProvider extends ChangeNotifier {
 
   static int _inPaise(double amount) => (amount * 100).round();
 
-  /// How many of [rows] carry each direction and bank reference, as
-  /// `'<type>|<ref>'`, for the reference check in [_holdReasonOf].
-  static Map<String, int> _rowsByRef(Iterable<Tx> rows) {
-    final map = <String, int>{};
+  /// [rows] by direction and bank reference, as `'<type>|<ref>'`, for the
+  /// reference check in [_holdReasonOf].
+  static Map<String, List<Tx>> _rowsByRef(Iterable<Tx> rows) {
+    final map = <String, List<Tx>>{};
     for (final t in rows) {
       final ref = t.externalRef;
       if (ref == null || ref.isEmpty) continue;
-      final k = '${t.type.name}|$ref';
-      map[k] = (map[k] ?? 0) + 1;
+      (map['${t.type.name}|$ref'] ??= []).add(t);
     }
     return map;
+  }
+
+  /// Whether a row of [sameRef] (the rows with [row]'s direction and bank
+  /// reference, [row] among them) makes [row] a possible duplicate. Any
+  /// other row does, unless the two came in [kRefRepeatMinDays] or more
+  /// calendar days apart, either way round: a loan instalment or mandate
+  /// quoting one reference each month, where a copy of one alert comes
+  /// minutes to days later. An SMS row is measured by when its alert reached
+  /// the phone ([Tx.receivedAt]); a row with no arrival time (stored before
+  /// v2.3.4) always does, since its date may be one the user picked weeks
+  /// from the alert's. Any other row by its date.
+  static bool _refHolds(Tx row, List<Tx> sameRef) {
+    DateTime? cameIn(Tx t) => t.source == TxSource.sms ? t.receivedAt : t.date;
+    final at = cameIn(row);
+    for (final other in sameRef) {
+      if (other.id == row.id) continue;
+      final otherAt = cameIn(other);
+      if (at == null || otherAt == null) return true;
+      if (calendarDaysBetween(otherAt, at).abs() < kRefRepeatMinDays) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// [rows] bucketed by amount in paise, for the pair and duplicate checks
@@ -9843,7 +10040,7 @@ class FinanceProvider extends ChangeNotifier {
       placed++;
     }
     Map<int, List<Tx>>? byPaise;
-    Map<String, int>? byRef;
+    Map<String, List<Tx>>? byRef;
     final sure = [
       for (final i in waiting)
         if (_isSureImport(
@@ -9931,7 +10128,7 @@ class FinanceProvider extends ChangeNotifier {
     _d = _Derived();
     final keysWithConfirmed = _keysWithConfirmedRows();
     Map<int, List<Tx>>? byPaise;
-    Map<String, int>? byRef;
+    Map<String, List<Tx>>? byRef;
     final sure = [
       for (final i in waiting)
         if (!isAtmCandidate(_transactions[i]) &&
@@ -10229,6 +10426,8 @@ class FinanceProvider extends ChangeNotifier {
     _accounts.clear();
     _setAsideAccounts.clear();
     _keyIndex.clear();
+    // No account is left for an Undo to put a hand-assignment key back on.
+    _manualKeyOwners.clear();
     // Past refunds waiting for review name rows that are gone.
     _refundReviewIds.clear();
     _reminderMarks.clear();

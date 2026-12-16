@@ -1572,9 +1572,11 @@ class _CoreChecksCard extends StatelessWidget {
                 ),
               ),
             ),
-            AnimatedFold(
+            // Built only while it shows: folded, as on each visit, the
+            // checks cost nothing.
+            AnimatedFold.lazy(
               collapsed: !open,
-              child: Padding(
+              builder: (_) => Padding(
                 padding: const EdgeInsets.fromLTRB(
                   AppSpace.card,
                   0,

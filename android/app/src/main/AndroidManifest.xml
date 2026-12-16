@@ -519,6 +519,21 @@
         <receiver
             android:exported="false"
             android:name=".CheckKeepReceiver" />
+        <!-- Widget redraw at midnight (its alarm names this receiver), after a
+             time or time-zone change, a restart and an app update
+             (WidgetClock.kt), so date-based lines move on with no timer
+             waking the phone. Not exported: the system sends these
+             broadcasts, and no other app can make the widgets redraw. -->
+        <receiver
+            android:exported="false"
+            android:name=".WidgetClockReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- Background SMS import (BackgroundImport.kt). Off in the manifest;
              switched on only while Auto-import is Every SMS. Only the system
              SMS broadcaster (BROADCAST_SMS) can reach it. -->

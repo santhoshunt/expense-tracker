@@ -20,6 +20,7 @@ import '../utils/money_colors.dart';
 import '../widgets/picker_sheet.dart';
 import '../widgets/animated_fold.dart';
 import '../widgets/balance_breakdown.dart';
+import '../widgets/dashboard_fold.dart' show DashboardFoldScope;
 import '../widgets/dispose_scope.dart';
 import '../widgets/editor_sheet.dart';
 import '../widgets/emi_plan_editor.dart';
@@ -1015,9 +1016,10 @@ class _AccountCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  AnimatedFold(
+                  _AccountFold(
+                    accountId: account.id,
                     collapsed: !expanded,
-                    child: Column(
+                    builder: (_) => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const SizedBox(height: 14),
@@ -1102,6 +1104,44 @@ class _AccountCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// An account card's open part: built only while it shows
+/// ([AnimatedFold.lazy]), so a data change costs a closed card's figures,
+/// chart and plans nothing. What they must keep through a fold, such as the
+/// card chart's Month or Cycle choice, paging and chosen bar, waits in
+/// [DashboardFoldScope.memory] for as long as the card does.
+class _AccountFold extends StatefulWidget {
+  final String accountId;
+  final bool collapsed;
+  final WidgetBuilder builder;
+
+  const _AccountFold({
+    required this.accountId,
+    required this.collapsed,
+    required this.builder,
+  });
+
+  @override
+  State<_AccountFold> createState() => _AccountFoldState();
+}
+
+class _AccountFoldState extends State<_AccountFold> {
+  final Map<Object, Object?> _memory = {};
+
+  @override
+  void didUpdateWidget(_AccountFold old) {
+    super.didUpdateWidget(old);
+    // Another account in this place: the kept choices were the other's.
+    if (widget.accountId != old.accountId) _memory.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedFold.lazy(
+    collapsed: widget.collapsed,
+    builder: (context) =>
+        DashboardFoldScope(memory: _memory, child: widget.builder(context)),
+  );
 }
 
 /// A service's row above its wallets: "Amazon Pay" and, for two or more

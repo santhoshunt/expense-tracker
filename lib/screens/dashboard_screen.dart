@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, ScrollCacheExtent;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
-import 'package:intl/intl.dart' show DateFormat;
 import 'package:provider/provider.dart';
 
 import '../models/account.dart';
@@ -1294,7 +1293,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ])
             PageMenuAction(
               icon: Icons.history,
-              label: '${DateFormat('MMMM').format(newest)} recap',
+              label: '${monthFormat.format(newest)} recap',
               onTap: () => showRecapSheet(
                 context,
                 month: newest,
@@ -1621,7 +1620,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             SectionLabel(
-                              '${DateFormat('MMMM').format(recap.month)} recap',
+                              '${monthFormat.format(recap.month)} recap',
                               tip: kMonthlyRecapTip,
                             ),
                             MonthlyRecapCard(
@@ -1946,8 +1945,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       // names both sides. Its tip carries the same title.
       final paceTitle = comparison == null || _month == thisMonth
           ? null
-          : '${DateFormat('MMMM').format(_month)} vs '
-                '${DateFormat('MMMM').format(comparison.previousMonth)}';
+          : '${monthFormat.format(_month)} vs '
+                '${monthFormat.format(comparison.previousMonth)}';
       final sections = <DashboardSection, _DashSection>{
         // The shown month against the one before it, in Month view (any
         // month, the recap week included). Month concepts, so the Year

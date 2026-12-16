@@ -103,9 +103,11 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
                     provider != BudgetWidgetDetailedProvider::class.java.name
                 ) return
                 val detailed = provider == BudgetWidgetDetailedProvider::class.java.name
-                WidgetKit.update(
-                    context, manager, appWidgetId, 250, if (detailed) 110 else 48
-                ) { _, h, bitmaps -> build(context, appWidgetId, detailed, h, bitmaps) }
+                synchronized(WidgetKit.drawLock) {
+                    WidgetKit.update(
+                        context, manager, appWidgetId, 250, if (detailed) 110 else 48
+                    ) { _, h, bitmaps -> build(context, appWidgetId, detailed, h, bitmaps) }
+                }
             } catch (_: Exception) {
                 // Drawn again on the next snapshot.
             }
@@ -251,12 +253,17 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
         }
     }
 
+    /** Off the main thread ([WidgetKit.inBackground]); the broadcast stays
+     * open until the widgets are drawn. */
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        for (id in appWidgetIds) render(context, appWidgetManager, id)
+        val app = context.applicationContext
+        WidgetKit.inBackground(goAsync()) {
+            for (id in appWidgetIds) render(app, appWidgetManager, id)
+        }
     }
 
     /** A resize changes which lines fit. */
@@ -266,7 +273,8 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
-        render(context, appWidgetManager, appWidgetId)
+        val app = context.applicationContext
+        WidgetKit.inBackground(goAsync()) { render(app, appWidgetManager, appWidgetId) }
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {

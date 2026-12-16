@@ -159,9 +159,7 @@ class BackupPassphrase {
         decoded,
         stored.key,
       ), debugLabel: 'openBackup');
-      if (data == null) {
-        throw const FormatException('This protected backup is damaged.');
-      }
+      if (data == null) throw const FormatException(kDamagedBackupMessage);
       return data;
     }
     throw PassphraseNeededException(
@@ -214,8 +212,9 @@ class PassphraseNeededException implements Exception {
   const PassphraseNeededException(this.envelope, {this.madeAt, this.name});
 
   /// The backup opened with [passphrase], with the key derived for it.
-  /// Derives off the main thread. Throws [WrongPassphraseException] when it
-  /// does not open, which is also what a changed file gives.
+  /// Derives off the main thread. Throws [WrongPassphraseException] when the
+  /// check fails, which is also what a changed file gives, and
+  /// [FormatException] when the envelope or what it holds cannot be read.
   Future<UnlockedBackup> open(String passphrase) async {
     final header = parseEnvelope(envelope);
     final key = await compute(
@@ -259,12 +258,22 @@ class UnlockedBackup {
   }
 }
 
-/// The passphrase does not open the backup (or the file was changed).
+/// What [WrongPassphraseException] says. The check AES-GCM makes fails the
+/// same way for a wrong key and for changed bytes, so it names both.
+const kWrongPassphraseMessage =
+    'That passphrase does not open this backup, or the file is damaged.';
+
+/// What a protected backup whose envelope or contents cannot be read says:
+/// no passphrase would open it.
+const kDamagedBackupMessage = 'This protected backup is damaged.';
+
+/// The passphrase does not open the backup, or the file was changed: the
+/// check cannot tell the two apart.
 class WrongPassphraseException implements Exception {
   const WrongPassphraseException();
 
   @override
-  String toString() => 'That passphrase does not open this backup.';
+  String toString() => kWrongPassphraseMessage;
 }
 
 /// A sealed backup in a form a later release made: another version,
@@ -299,7 +308,7 @@ bool isSealedBackup(Object? data) =>
   List<int> aad,
 })
 parseEnvelope(Map<String, dynamic> e) {
-  const bad = FormatException('This protected backup cannot be read.');
+  const bad = FormatException(kDamagedBackupMessage);
   if (e['format'] != kSealedBackupFormat) throw bad;
   final iterations = e['iterations'];
   if (e['version'] != kSealedBackupVersion ||
@@ -421,7 +430,7 @@ Map<String, dynamic>? openSealed((Map<String, dynamic>, Uint8List) args) {
   try {
     decoded = jsonDecode(utf8.decode(gzip.decode(clear)));
   } catch (_) {
-    throw const FormatException('This protected backup cannot be read.');
+    throw const FormatException(kDamagedBackupMessage);
   }
   if (decoded is! Map<String, dynamic>) {
     throw const FormatException('Not an Expense Tracker backup file');

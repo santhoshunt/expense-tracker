@@ -5,7 +5,6 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
-import 'package:intl/intl.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
@@ -760,7 +759,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (booking != null) {
         await NotificationService.instance.scheduleRecap(
           booking.when,
-          DateFormat('MMMM').format(booking.month),
+          monthFormat.format(booking.month),
         );
       } else {
         await NotificationService.instance.cancelRecap();

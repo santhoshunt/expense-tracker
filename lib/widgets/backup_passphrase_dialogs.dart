@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../services/backup_crypto.dart'
-    show NewerBackupFormatException, WrongPassphraseException;
+    show
+        NewerBackupFormatException,
+        WrongPassphraseException,
+        kDamagedBackupMessage,
+        kWrongPassphraseMessage;
 import '../utils/format.dart' show dayMonthFormat, fmtDate;
 
 /// Why [text] cannot be a new backup passphrase, or null when it can (or is
@@ -184,9 +188,14 @@ class _RestorePassphraseDialogState<T>
       final opened = await widget.open(_ctrl.text);
       if (mounted) Navigator.pop(context, opened);
     } on WrongPassphraseException {
-      error = 'That passphrase does not open this backup.';
+      error = kWrongPassphraseMessage;
     } on NewerBackupFormatException catch (e) {
       error = e.message;
+    } on FormatException catch (e) {
+      // The envelope, or what the passphrase opened, cannot be read: no
+      // passphrase helps.
+      debugPrint('Opening a protected backup failed: $e');
+      error = kDamagedBackupMessage;
     } catch (e) {
       debugPrint('Opening a protected backup failed: $e');
       error = 'This backup cannot be read.';

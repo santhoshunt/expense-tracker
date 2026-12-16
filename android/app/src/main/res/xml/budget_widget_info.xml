@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Figures change while the app runs (the Dart side pushes updates
-     through the method channel). updatePeriodMillis: a 30-minute redraw
-     from the stored snapshot (Android's floor), so a monthly budget shows
+     through the method channel). updatePeriodMillis 0: no timer wakes the
+     phone; WidgetClock redraws it from the stored snapshot after midnight,
+     when the phone is next awake, so a monthly budget shows
      nothing spent once its month has ended without the app running.
      reconfigurable: Android 12+
      launchers offer the budget picker again from the widget's long-press
@@ -16,6 +17,6 @@
     android:targetCellHeight="1"
     android:previewLayout="@layout/budget_widget_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen"
     android:widgetFeatures="reconfigurable" />

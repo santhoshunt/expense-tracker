@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Budgets list (4x2). Drawn from the budget snapshot, so like the budget
-     widgets it redraws when the app pushes figures, and every 30 minutes
-     from the stored one (updatePeriodMillis, Android's floor) so a monthly
+     widgets it redraws when the app pushes figures, and after midnight
+     from the stored one (WidgetClock, when the phone is next awake;
+     updatePeriodMillis 0, so no timer wakes the phone) so a monthly
      budget shows nothing spent once its month has ended. No configure
      step: it lists every budget. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -13,5 +14,5 @@
     android:targetCellHeight="2"
     android:previewLayout="@layout/home_widget_budgets_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

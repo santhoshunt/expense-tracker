@@ -381,7 +381,9 @@ void main() {
         findsOneWidget,
       );
 
-      final wrong = find.text('That passphrase does not open this backup.');
+      final wrong = find.text(
+        'That passphrase does not open this backup, or the file is damaged.',
+      );
       await tryPassphrase(tester, 'copper finch 80', wrong);
       expect(wrong, findsOneWidget);
       expect(asking, findsOneWidget);
@@ -500,7 +502,10 @@ void main() {
       await submit(tester, 'saffron gate 16');
       expect(find.text('Enter the backup passphrase'), findsOneWidget);
       expect(
-        find.text('That passphrase does not open this backup.'),
+        find.text(
+          'That passphrase does not open this backup, or the file is '
+          'damaged.',
+        ),
         findsOneWidget,
       );
       expect(result, isEmpty);
@@ -508,7 +513,10 @@ void main() {
       await tester.enterText(find.byType(TextField), 'saffron gate 61');
       await tester.pump();
       expect(
-        find.text('That passphrase does not open this backup.'),
+        find.text(
+          'That passphrase does not open this backup, or the file is '
+          'damaged.',
+        ),
         findsNothing,
       );
       await tester.tap(find.text('Restore'));
@@ -538,16 +546,21 @@ void main() {
       expect(result, [null]);
     });
 
-    testWidgets('any other failure shows that the backup cannot be read, a '
-        'newer form says so, and the dialog stays open', (tester) async {
+    testWidgets('an unreadable file says it is damaged, any other failure '
+        'that the backup cannot be read, a newer form says so, and the '
+        'dialog stays open', (tester) async {
       var calls = 0;
       await pumpOpener(
         tester,
-        open: (_) async => calls++ == 0
-            ? throw const FormatException('broken')
-            : throw const NewerBackupFormatException(),
+        open: (_) async => switch (calls++) {
+          0 => throw const FormatException('broken'),
+          1 => throw StateError('isolate gone'),
+          _ => throw const NewerBackupFormatException(),
+        },
       );
       await submit(tester, 'saffron gate 16');
+      expect(find.text('This protected backup is damaged.'), findsOneWidget);
+      await submit(tester, 'saffron gate 18');
       expect(find.text('This backup cannot be read.'), findsOneWidget);
       await submit(tester, 'saffron gate 17');
       expect(
@@ -617,7 +630,10 @@ void main() {
       await tester.tap(find.text('Restore'));
       await tester.pumpAndSettle();
       expect(
-        find.text('That passphrase does not open this backup.'),
+        find.text(
+          'That passphrase does not open this backup, or the file is '
+          'damaged.',
+        ),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);

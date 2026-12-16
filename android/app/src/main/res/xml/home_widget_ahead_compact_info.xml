@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Expected balance (compact, 2x1). updatePeriodMillis: a 30-minute redraw
-     from the stored snapshot (Android's floor), so the lowest is worked out
+<!-- Expected balance (compact, 2x1). updatePeriodMillis 0: no timer wakes
+     the phone; WidgetClock redraws it from the stored snapshot after
+     midnight, when the phone is next awake, so the lowest is worked out
      from the days still ahead without the app running. No configure
      step. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
@@ -12,5 +13,5 @@
     android:targetCellHeight="1"
     android:previewLayout="@layout/home_widget_ahead_compact_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

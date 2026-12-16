@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../utils/app_theme.dart';
 import 'dispose_scope.dart';
@@ -129,9 +132,15 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
     _revealSelected(opening: true);
   }
 
-  /// Brings the selected row into view after the next frame: centred a
-  /// little above the middle on opening, and after a search only as far as
-  /// needed, so the list does not jump on every key.
+  /// The system bar's height under the sheet: drawn edge to edge, the
+  /// sheet's list runs beneath it. 0 where the system keeps it clear.
+  double get _bottomInset => MediaQuery.viewPaddingOf(context).bottom;
+
+  /// Brings the selected row into view after the next frame, only as far as
+  /// needed: on opening the list stays at the top when the row shows there,
+  /// above the system bar, and otherwise scrolls until the row's bottom
+  /// meets the bar's top; after a search the row is kept just inside the
+  /// view, so the list does not jump on every key.
   void _revealSelected({required bool opening}) {
     final run = ++_reveals;
     void step(int attempt) {
@@ -139,7 +148,18 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
       final row = _selectedKey.currentContext;
       if (row != null) {
         if (opening) {
-          Scrollable.ensureVisible(row, alignment: 0.4);
+          final box = row.findRenderObject();
+          if (box == null) return;
+          final p = _scroll.position;
+          // Where the row's bottom meets the view's, plus the bar.
+          final shown =
+              RenderAbstractViewport.of(box).getOffsetToReveal(box, 1).offset +
+              _bottomInset;
+          // Built only after the steps below moved the list, the least
+          // scroll from the top that shows it is [shown] itself; on the
+          // first step the list moves only when the row is not shown yet.
+          final target = attempt > 0 ? shown : math.max(p.pixels, shown);
+          p.jumpTo(target.clamp(p.minScrollExtent, p.maxScrollExtent));
         } else {
           Scrollable.ensureVisible(
             row,
@@ -296,7 +316,10 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
                 : ListView(
                     controller: _scroll,
                     shrinkWrap: true,
-                    padding: _listPadding,
+                    // The last row can scroll clear of the system bar.
+                    padding: _listPadding.copyWith(
+                      bottom: _listPadding.bottom + _bottomInset,
+                    ),
                     children: [
                       for (final item in visible)
                         item.isHeader

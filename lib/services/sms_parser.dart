@@ -1098,8 +1098,14 @@ class SmsTxnParser {
     final bodyTime = dateMatch == null
         ? null
         : _bodyTimeOfDay(message, dateMatch);
+    // An alert that names the day before it arrived, with no clock time,
+    // just after midnight: the end of that day ([isEndOfDayStamp]), not
+    // the arrival's clock.
     final timeSource = bodyTime != null
         ? 'from the message'
+        : dateMatch != null && isEndOfDayStamp(result.date)
+        ? 'date from the message; the bank gave no time, so the end of '
+              'that day'
         : (dateMatch != null
               ? 'date from the message, time of arrival'
               : 'time of arrival');

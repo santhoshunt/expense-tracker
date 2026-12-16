@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Month pace (4x2). updatePeriodMillis: a 30-minute redraw from the stored
-     snapshot (Android's floor), so "today" and the pace marker move on
+<!-- Month pace (4x2). updatePeriodMillis 0: no timer wakes the phone;
+     WidgetClock redraws it from the stored snapshot after midnight, when
+     the phone is next awake, so "today" and the pace marker move on
      after midnight without the app running. No configure step. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/home_widget_pace_description"
@@ -11,5 +12,5 @@
     android:targetCellHeight="2"
     android:previewLayout="@layout/home_widget_pace_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

@@ -1,6 +1,7 @@
 package com.fabletest.expense_tracker
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -9,6 +10,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -17,6 +20,7 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -89,6 +93,39 @@ class WidgetTheme(private val json: JSONObject?) {
 object WidgetKit {
     const val FLUTTER_PREFS = "FlutterSharedPreferences"
     const val THEME_KEY = "flutter.budget_widget_theme_v1"
+
+    /** The one thread widget redraws run on: reading the preferences file
+     * and building the views stay off the main thread, and redraws run in
+     * the order they were asked for. */
+    private val redraws = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Held from a widget's snapshot read to its update, so a redraw that
+     * read older data can never send after one that read newer data. The
+     * setup screens still draw on the main thread, beside [redraws]. */
+    val drawLock = Any()
+
+    /** Runs [job] on the redraw thread. [pending] is a broadcast's
+     * goAsync() result, finished once [job] ends so the broadcast stays
+     * open while it draws; [done] then runs on the main thread. */
+    fun inBackground(
+        pending: BroadcastReceiver.PendingResult?,
+        done: (() -> Unit)? = null,
+        job: () -> Unit,
+    ) {
+        redraws.execute {
+            try {
+                job()
+            } catch (_: Throwable) {
+                // A widget that cannot draw keeps its last picture. Throwable,
+                // as SmsBridge.queryOffMain: running out of memory drawing a
+                // bitmap must not end the thread before the broadcast finishes.
+            } finally {
+                pending?.finish()
+                if (done != null) main.post(done)
+            }
+        }
+    }
 
     private fun raw(context: Context, key: String): String? =
         context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
@@ -218,6 +255,9 @@ object WidgetKit {
             }
             if (!sent) manager.updateAppWidget(id, views(Bitmaps(sizes, enabled = false)))
         }
+        // A widget is on the home screen: book the redraw at the next
+        // midnight (once per midnight; see WidgetClock).
+        WidgetClock.arm(context)
     }
 
     /** How tall one line of [sp] text draws in a TextView, in dp: the

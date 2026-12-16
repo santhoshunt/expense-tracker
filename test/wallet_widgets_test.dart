@@ -215,6 +215,12 @@ void main() {
     expect(find.text('₹1,340.00'), findsOneWidget);
     expect(find.text('Zomato'), findsOneWidget);
     expect(find.text('Swiggy'), findsOneWidget);
+    // The points line is in the open card, built only while it shows.
+    tester
+        .element(find.byType(AccountsScreen))
+        .read<SettingsProvider>()
+        .setAccountExpanded(points, true);
+    await tester.pumpAndSettle();
     expect(find.text('500 points · ₹0.25 each'), findsOneWidget);
     // Alphabetical by service, each wallet under its own service.
     double top(String text) => tester.getTopLeft(find.text(text)).dy;

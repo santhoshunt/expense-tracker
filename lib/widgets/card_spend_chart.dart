@@ -16,6 +16,7 @@ import '../utils/app_theme.dart';
 import '../utils/format.dart';
 import '../utils/haptics.dart';
 import '../utils/money_colors.dart';
+import 'dashboard_fold.dart' show DashboardFoldScope;
 import 'info_tip.dart';
 
 /// A credit card tile's spending: "Spent this cycle" (or this month) with
@@ -40,9 +41,26 @@ class CardSpendSection extends StatefulWidget {
 }
 
 class _CardSpendSectionState extends State<CardSpendSection> {
-  bool _byMonth = false;
-  int _skip = 0;
-  int? _selectedBack;
+  /// Month or Cycle, the paging and the chosen bar, as an account card's
+  /// fold keeps them while it is folded ([DashboardFoldScope]): the section
+  /// is not built then, and would come back on Cycle and the newest bars.
+  (bool, int, int?)? get _kept =>
+      DashboardFoldScope.memoryOf(context)?[CardSpendSection]
+          as (bool, int, int?)?;
+
+  late bool _byMonth = _kept?.$1 ?? false;
+  late int _skip = _kept?.$2 ?? 0;
+  late int? _selectedBack = _kept?.$3;
+
+  /// [setState] for a change of the kept choices.
+  void _change(VoidCallback fn) {
+    setState(fn);
+    DashboardFoldScope.memoryOf(context)?[CardSpendSection] = (
+      _byMonth,
+      _skip,
+      _selectedBack,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -104,7 +122,7 @@ class _CardSpendSectionState extends State<CardSpendSection> {
               const SizedBox(width: 8),
               _PeriodToggle(
                 byMonth: _byMonth,
-                onChanged: (v) => setState(() {
+                onChanged: (v) => _change(() {
                   _byMonth = v;
                   _skip = 0;
                   _selectedBack = null;
@@ -154,10 +172,10 @@ class _CardSpendSectionState extends State<CardSpendSection> {
 
     void select(int i) {
       Haptics.tick();
-      setState(() => _selectedBack = w.bars[i].back);
+      _change(() => _selectedBack = w.bars[i].back);
     }
 
-    void page(int by) => setState(() {
+    void page(int by) => _change(() {
       _skip += by;
       _selectedBack = null;
     });

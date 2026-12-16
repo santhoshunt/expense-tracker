@@ -103,18 +103,23 @@ class SmsBridge(private val context: Context, engine: FlutterEngine) {
                 TxnNotificationListener.diagnostics(context)
             )
             // Home-screen widgets: the Dart side has written a fresh
-            // snapshot to prefs — re-render every instance.
-            "updateBudgetWidgets" -> {
+            // snapshot to prefs, so every instance is drawn again on the
+            // redraw thread, and the call answers once they are drawn (a
+            // headless run is not torn down mid-draw).
+            "updateBudgetWidgets" -> WidgetKit.inBackground(null, { answerDrawn(result) }) {
                 BudgetWidgetProvider.refreshAll(context)
-                result.success(null)
             }
-            "updateHomeWidgets" -> {
+            "updateHomeWidgets" -> WidgetKit.inBackground(null, { answerDrawn(result) }) {
                 HomeWidgets.refreshAll(context)
-                result.success(null)
             }
             else -> return false
         }
         return true
+    }
+
+    /** Answers a widget refresh, unless the engine that asked is gone. */
+    private fun answerDrawn(result: MethodChannel.Result) {
+        if (!disposed) result.success(null)
     }
 
     /** Runs [queryInbox] on [reader] and answers [result] exactly once, back

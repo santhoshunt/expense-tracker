@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 4x2 detailed variant: see budget_widget_info.xml for the shared
-     rationale (updatePeriodMillis: a 30-minute redraw for a new month;
-     reconfigurable from the long-press menu). -->
+     rationale (updatePeriodMillis 0: no timer, WidgetClock's midnight
+     redraw for a new month; reconfigurable from the long-press menu). -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:configure="com.fabletest.expense_tracker.BudgetWidgetConfigActivity"
     android:description="@string/budget_widget_detailed_description"
@@ -12,6 +12,6 @@
     android:targetCellHeight="2"
     android:previewLayout="@layout/budget_widget_detailed_preview"
     android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:updatePeriodMillis="0"
     android:widgetCategory="home_screen"
     android:widgetFeatures="reconfigurable" />

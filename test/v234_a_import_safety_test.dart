@@ -597,7 +597,10 @@ void main() {
         'Loan Ref 4455667788: EMI of Rs.5,000.00 debited from a/c XX4402 on '
         '05-08-26';
 
-    test('a reference seen a month earlier imports and is held as a '
+    // Since v2.5.2 a month apart is a repeat, not a possible duplicate
+    // (kRefRepeatMinDays; v252_e_fixes_test.dart has the boundaries). Here
+    // it still waits: its account has no confirmed row yet.
+    test('a reference seen a month earlier imports and is not held as a '
         'possible duplicate', () async {
       final p = FinanceProvider();
       await p.load();
@@ -610,8 +613,13 @@ void main() {
       expect(added, 1);
       expect(counted, 0);
       final next = p.pendingTransactions.firstWhere((t) => t.date.month == 8);
+      final held = p.reviewQueue(const {}).held;
       expect(
-        p.reviewQueue(const {}).held[HoldReason.duplicate]?.map((t) => t.id),
+        held[HoldReason.duplicate]?.map((t) => t.id) ?? const <String>[],
+        isNot(contains(next.id)),
+      );
+      expect(
+        held[HoldReason.newAccount]?.map((t) => t.id),
         contains(next.id),
       );
       // Each month's own alert read again drops.

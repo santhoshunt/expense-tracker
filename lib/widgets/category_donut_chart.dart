@@ -65,6 +65,13 @@ typedef _Slice = ({String id, Color color, double start, double sweep});
 
 const _stroke = 26.0;
 
+int _centerLayouts = 0;
+
+/// How many times a donut has laid out its centre text: once per label,
+/// style and text scale, never per animation frame.
+@visibleForTesting
+int get debugDonutCenterLayouts => _centerLayouts;
+
 class _CategoryDonutChartState extends State<CategoryDonutChart>
     with TickerProviderStateMixin {
   late final AnimationController _select = AnimationController(
@@ -77,9 +84,49 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
     value: 1,
   );
 
+  late final Listenable _ticks = Listenable.merge([_select, _morph]);
+
   /// Slices at the start of the running morph (empty: nothing to ease from).
   List<_Slice> _from = const [];
+
+  /// [_from] by id, and the part of it the new figures no longer hold: made
+  /// once per morph, not on each of its frames.
+  Map<String, _Slice> _fromById = const {};
+  List<_Slice> _fromGone = const [];
   String? _selected;
+
+  /// The centre's two lines, laid out for [_centerKey]; disposed with it.
+  TextPainter? _title;
+  TextPainter? _sub;
+  (String, TextStyle, TextStyle, TextScaler)? _centerKey;
+
+  /// The centre text for [label], laid out again only when it or its
+  /// styles or scale change, so an animating ring reuses it every frame.
+  (TextPainter, TextPainter) _centerText(
+    String label,
+    TextStyle style,
+    TextStyle subStyle,
+    TextScaler textScaler,
+  ) {
+    final key = (label, style, subStyle, textScaler);
+    if (key != _centerKey) {
+      _title?.dispose();
+      _sub?.dispose();
+      _title = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textScaler: textScaler,
+        textDirection: TextDirection.ltr,
+      )..layout();
+      _sub = TextPainter(
+        text: TextSpan(text: 'spent', style: subStyle),
+        textScaler: textScaler,
+        textDirection: TextDirection.ltr,
+      )..layout();
+      _centerKey = key;
+      _centerLayouts++;
+    }
+    return (_title!, _sub!);
+  }
 
   @override
   void didChangeDependencies() {
@@ -99,7 +146,14 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
     super.didUpdateWidget(old);
     if (_sameValues(old.data, widget.data)) return;
     // Ease from whatever is on screen now, even mid-morph.
-    _from = _slicesAt(_colorsFor(old.data), old.data);
+    _from = _slicesAt(_layout(_colorsFor(old.data), old.data));
+    _fromById = {for (final s in _from) s.id: s};
+    final total = widget.data.fold(0.0, (s, e) => s + e.value);
+    final ids = {if (total > 0) for (final e in widget.data) e.key.id};
+    _fromGone = [
+      for (final f in _from)
+        if (!ids.contains(f.id)) f,
+    ];
     _morph.forward(from: 0);
     if (_selected != null && !widget.data.any((e) => e.key.id == _selected)) {
       _selected = null;
@@ -122,6 +176,8 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
   void dispose() {
     _select.dispose();
     _morph.dispose();
+    _title?.dispose();
+    _sub?.dispose();
     super.dispose();
   }
 
@@ -168,22 +224,17 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
     return slices;
   }
 
-  /// What is on screen: [data]'s layout eased from [_from]. Each category
-  /// moves and resizes from where it was, so a change of order slides
-  /// slices round instead of jumping; a new one grows in place and a gone
-  /// one shrinks where it stood.
-  List<_Slice> _slicesAt(
-    List<Color> colors,
-    List<MapEntry<TxCategory, double>> data,
-  ) {
-    final target = _layout(colors, data);
+  /// What is on screen: [target], the figures' layout ([_layout]), eased
+  /// from [_from]. Each category moves and resizes from where it was, so a
+  /// change of order slides slices round instead of jumping; a new one grows
+  /// in place and a gone one shrinks where it stood. At rest, [target]
+  /// itself.
+  List<_Slice> _slicesAt(List<_Slice> target) {
     final t = Curves.easeOutCubic.transform(_morph.value);
     if (_from.isEmpty || t >= 1) return target;
-    final from = {for (final s in _from) s.id: s};
-    final ids = {for (final s in target) s.id};
     return [
       for (final s in target)
-        switch (from[s.id]) {
+        switch (_fromById[s.id]) {
           final f? => (
             id: s.id,
             color: s.color,
@@ -197,9 +248,8 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
             sweep: s.sweep * t,
           ),
         },
-      for (final f in _from)
-        if (!ids.contains(f.id))
-          (id: f.id, color: f.color, start: f.start, sweep: f.sweep * (1 - t)),
+      for (final f in _fromGone)
+        (id: f.id, color: f.color, start: f.start, sweep: f.sweep * (1 - t)),
     ];
   }
 
@@ -279,7 +329,16 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
     final data = widget.data;
     final total = data.fold(0.0, (s, e) => s + e.value);
     final theme = Theme.of(context);
+    // Painted text bypasses widget-level scaling; honour it.
+    (TextPainter, TextPainter) centerText(String label) => _centerText(
+      label,
+      theme.textTheme.titleMedium!.copyWith(fontWeight: FontWeight.bold),
+      theme.textTheme.bodySmall!,
+      MediaQuery.textScalerOf(context),
+    );
     if (total <= 0 && widget.emptyRing) {
+      final label = fmtMoneyCompact(0);
+      final (title, sub) = centerText(label);
       return Column(
         children: [
           SizedBox(
@@ -299,11 +358,9 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
                 ],
                 selected: null,
                 lift: 0,
-                centerLabel: fmtMoneyCompact(0),
-                centerStyle: theme.textTheme.titleMedium!.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-                subStyle: theme.textTheme.bodySmall!,
+                centerLabel: label,
+                title: title,
+                sub: sub,
                 textScaler: MediaQuery.textScalerOf(context),
               ),
             ),
@@ -324,6 +381,13 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
       );
     }
     final colors = _colorsFor(data);
+    // Everything a frame does not change is made here, once per build: the
+    // layout the slices ease to, the centre text and its scale. A frame of
+    // the lift or the morph only builds the painter.
+    final target = _layout(colors, data);
+    final label = fmtMoneyCompact(total);
+    final (title, sub) = centerText(label);
+    final textScaler = MediaQuery.textScalerOf(context);
     return Column(
       children: [
         SizedBox(
@@ -331,31 +395,26 @@ class _CategoryDonutChartState extends State<CategoryDonutChart>
           child: LayoutBuilder(
             builder: (paintContext, constraints) {
               final size = constraints.biggest;
-              return AnimatedBuilder(
-                animation: Listenable.merge([_select, _morph]),
-                builder: (context, _) {
-                  final slices = _slicesAt(colors, data);
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTapUp: (d) => _onTap(d, size, slices, paintContext),
-                    child: CustomPaint(
-                      size: Size.infinite,
-                      painter: _DonutPainter(
-                        slices: slices,
-                        selected: _selected,
-                        lift: Curves.easeOutCubic.transform(_select.value),
-                        centerLabel: fmtMoneyCompact(total),
-                        centerStyle: theme.textTheme.titleMedium!.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                        subStyle: theme.textTheme.bodySmall!,
-                        // Painted text bypasses widget-level scaling; honour
-                        // it.
-                        textScaler: MediaQuery.textScalerOf(context),
-                      ),
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                // The slices as they stand when tapped.
+                onTapUp: (d) =>
+                    _onTap(d, size, _slicesAt(target), paintContext),
+                child: AnimatedBuilder(
+                  animation: _ticks,
+                  builder: (context, _) => CustomPaint(
+                    size: Size.infinite,
+                    painter: _DonutPainter(
+                      slices: _slicesAt(target),
+                      selected: _selected,
+                      lift: Curves.easeOutCubic.transform(_select.value),
+                      centerLabel: label,
+                      title: title,
+                      sub: sub,
+                      textScaler: textScaler,
                     ),
-                  );
-                },
+                  ),
+                ),
               );
             },
           ),
@@ -447,8 +506,10 @@ class _DonutPainter extends CustomPainter {
   /// 0 to 1: how far the [selected] slice has lifted and the rest dimmed.
   final double lift;
   final String centerLabel;
-  final TextStyle centerStyle;
-  final TextStyle subStyle;
+
+  /// [centerLabel] and "spent", laid out by the chart ([_centerText]).
+  final TextPainter title;
+  final TextPainter sub;
   final TextScaler textScaler;
 
   _DonutPainter({
@@ -456,10 +517,17 @@ class _DonutPainter extends CustomPainter {
     required this.selected,
     required this.lift,
     required this.centerLabel,
-    required this.centerStyle,
-    required this.subStyle,
+    required this.title,
+    required this.sub,
     this.textScaler = TextScaler.noScaling,
   });
+
+  /// One stroke for every slice, its colour set per slice: a draw call
+  /// copies the paint as it stands.
+  static final Paint _arc = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = _stroke
+    ..strokeCap = StrokeCap.butt;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -480,29 +548,18 @@ class _DonutPainter extends CustomPainter {
           ? 1.0
           : lerpDouble(1, 0.3, lift)!;
       canvas.drawArc(
-        rect.shift(out),
+        isSelected ? rect.shift(out) : rect,
         start,
         // Small gap between segments for readability.
         math.max(sweep - 0.03, 0.01),
         false,
-        Paint()
-          ..color = s.color.withValues(alpha: s.color.a * alpha)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = _stroke
-          ..strokeCap = StrokeCap.butt,
+        _arc
+          ..color = alpha == 1.0
+              ? s.color
+              : s.color.withValues(alpha: s.color.a * alpha),
       );
     }
 
-    final title = TextPainter(
-      text: TextSpan(text: centerLabel, style: centerStyle),
-      textScaler: textScaler,
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final sub = TextPainter(
-      text: TextSpan(text: 'spent', style: subStyle),
-      textScaler: textScaler,
-      textDirection: TextDirection.ltr,
-    )..layout();
     title.paint(canvas, center - Offset(title.width / 2, title.height / 2 + 7));
     sub.paint(canvas, center - Offset(sub.width / 2, -title.height / 2 + 7));
   }

@@ -40,7 +40,7 @@ import kotlin.math.abs
  * snapshots (`flutter.home_widget_data_v1`, home_widgets_service.dart, and
  * the budget one for Budgets list) and this draws them. The snapshot
  * carries dates rather than "today" labels, so a redraw after midnight
- * (every 30 minutes, see the *_info.xml files) shows the new day without
+ * ([WidgetClock], without waking the phone) shows the new day without
  * the app running. The one write is Payments to check's Keep, which queues
  * the tap under [KEPT_KEY] for the app to apply ([CheckKeepReceiver]).
  */
@@ -117,7 +117,8 @@ object HomeWidgets {
             .apply()
     }
 
-    private val providers = listOf(
+    /** Every provider drawn here; WidgetClock.drawAll walks them too. */
+    val providers = listOf(
         MonthPaceWidgetProvider::class.java,
         UpcomingWidgetProvider::class.java,
         TodayAddWidgetProvider::class.java,
@@ -163,6 +164,16 @@ object HomeWidgets {
         // keeps its last picture instead.
         try {
             val provider = manager.getAppWidgetInfo(id)?.provider?.className ?: return
+            draw(context, manager, id, provider)
+        } catch (_: Exception) {
+            // Drawn again on the next data change or midnight redraw.
+        }
+    }
+
+    /** Reads the snapshot and sends widget [id] drawn as [provider], under
+     * [WidgetKit.drawLock] so read and send stay together. */
+    private fun draw(context: Context, manager: AppWidgetManager, id: Int, provider: String) {
+        synchronized(WidgetKit.drawLock) {
             val data = WidgetKit.readObject(context, DATA_KEY)
             val theme = WidgetTheme.read(context)
             // Each builder gets the width and height it is drawn at, in dp,
@@ -246,8 +257,6 @@ object HomeWidgets {
                 @Suppress("DEPRECATION")
                 manager.notifyAppWidgetViewDataChanged(id, R.id.hw_list)
             }
-        } catch (_: Exception) {
-            // Drawn again on the next data change or 30-minute redraw.
         }
     }
 
@@ -3265,14 +3274,22 @@ class CheckKeepReceiver : BroadcastReceiver() {
             (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
                 ?.cancel(noteId)
         }
-        HomeWidgets.refresh(context, PaymentsToCheckWidgetProvider::class.java)
+        val app = context.applicationContext
+        WidgetKit.inBackground(goAsync()) {
+            HomeWidgets.refresh(app, PaymentsToCheckWidgetProvider::class.java)
+        }
     }
 }
 
-/** One picker entry per subclass; [HomeWidgets.render] picks the layout. */
+/** One picker entry per subclass; [HomeWidgets.render] picks the layout.
+ * Draws off the main thread ([WidgetKit.inBackground]); the broadcast stays
+ * open until the widgets are drawn. */
 abstract class HomeWidgetProviderBase : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        for (id in ids) HomeWidgets.render(context, manager, id)
+        val app = context.applicationContext
+        WidgetKit.inBackground(goAsync()) {
+            for (id in ids) HomeWidgets.render(app, manager, id)
+        }
     }
 
     /** A resize changes the rows that fit, the pace bar's width and the
@@ -3283,6 +3300,7 @@ abstract class HomeWidgetProviderBase : AppWidgetProvider() {
         id: Int,
         newOptions: Bundle,
     ) {
-        HomeWidgets.render(context, manager, id)
+        val app = context.applicationContext
+        WidgetKit.inBackground(goAsync()) { HomeWidgets.render(app, manager, id) }
     }
 }

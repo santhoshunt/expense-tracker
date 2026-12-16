@@ -114,7 +114,7 @@ class HomeWidgetsService {
     try {
       await _channel.invokeMethod<void>('updateHomeWidgets');
     } on PlatformException {
-      // The data is written; the next ping or the 30-minute redraw shows it.
+      // The data is written; the next ping or the midnight redraw shows it.
     } on MissingPluginException {
       // Headless/test environments have no platform handler.
     }
