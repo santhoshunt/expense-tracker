@@ -85,11 +85,14 @@ jobs:
   # passwords reach apksigner through environment variables, never a file
   # or a command line.
   # Only main (a dry run from the Actions tab) and v* tags get signed, so a
-  # dispatch from another branch never makes a release-signed APK.
+  # dispatch from another branch never makes a release-signed APK. The key
+  # and passwords live in the "release" environment, which GitHub releases
+  # only to jobs on main or v* tags, whatever a workflow file says.
   sign:
     needs: build
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    environment: release
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
