@@ -147,10 +147,17 @@ jobs:
         run: |
           "$BT/apksigner" verify --print-certs signed/app-release.apk > certs.txt
           cat certs.txt
-          grep -q 'SHA-256 digest: bc3f14568ae909f50593f40cf3d84960372b1c3bbf8cd5176a864512b486e8d8' certs.txt
-          SIGNERS=$(grep -c '^Signer #[0-9]* certificate DN:' certs.txt || true)
-          if [ "$SIGNERS" -ne 1 ]; then
-            echo "::error::Expected exactly one signer, found $SIGNERS."
+          # The line prefix differs by build-tools version ("Signer #1
+          # certificate ..." in 36, "V2 Signer: certificate ..." in 37), so
+          # count distinct certificate digests instead: exactly one, ours.
+          DIGESTS=$(grep -o 'certificate SHA-256 digest: [0-9a-f]*' certs.txt | sort -u || true)
+          COUNT=$(printf '%s\n' "$DIGESTS" | grep -c . || true)
+          if [ "$COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly one signing certificate, found $COUNT."
+            exit 1
+          fi
+          if [ "$DIGESTS" != 'certificate SHA-256 digest: bc3f14568ae909f50593f40cf3d84960372b1c3bbf8cd5176a864512b486e8d8' ]; then
+            echo "::error::The APK is not signed with the release key."
             exit 1
           fi
           "$BT/zipalign" -c -P 16 4 signed/app-release.apk
