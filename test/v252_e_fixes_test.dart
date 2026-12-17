@@ -8,6 +8,7 @@ import 'package:expense_tracker/models/account.dart';
 import 'package:expense_tracker/models/transaction.dart';
 import 'package:expense_tracker/providers/finance_provider.dart';
 import 'package:expense_tracker/services/backup_crypto.dart';
+import 'package:expense_tracker/services/review_queue.dart';
 import 'package:expense_tracker/services/sms_parser.dart';
 import 'package:expense_tracker/services/stable_hash.dart';
 import 'package:expense_tracker/widgets/picker_sheet.dart';
@@ -335,8 +336,11 @@ void main() {
       expect(counted, 2);
     });
 
-    test('a row stored before arrival times were kept still drops an alert '
-        'with its reference, however far apart', () async {
+    // v2.5.3: the older row drops only an alert with its very text (a
+    // rescan, test/v253_legacy_ref_test.dart); another month's text imports
+    // and waits for review.
+    test('a row stored before arrival times were kept holds a later alert '
+        'with its reference for review', () async {
       final p = FinanceProvider();
       await p.load();
       await p.addImported([
@@ -345,10 +349,12 @@ void main() {
       final old = p.pendingTransactions.single;
       expect(old.receivedAt, isNull);
       await p.confirmTransaction(old.id);
-      final (added, _, _) = await p.addImported([
+      final (added, _, counted) = await p.addImported([
         _instalment(DateTime(2026, 8, 14, 9, 14, 2, 120)),
       ]);
-      expect(added, 0);
+      expect(added, 1);
+      expect(counted, 0);
+      expect(p.reviewQueue(const {}).held.keys, [HoldReason.duplicate]);
     });
 
     test('rows with no arrival time are held for review even a month '

@@ -122,8 +122,9 @@ typedef _FuzzyEntry = ({
 });
 
 /// One stored or incoming alert carrying a bank reference, for the
-/// reference check in [FinanceProvider.addImported].
-typedef _RefEntry = ({DateTime date, bool legacy, double? bal});
+/// reference check in [FinanceProvider.addImported]. [text] is a legacy
+/// row's alert text ([Tx.smsBody]); empty on every other entry.
+typedef _RefEntry = ({DateTime date, bool legacy, double? bal, String text});
 
 /// How far apart two alerts with the same bank reference and direction may
 /// be dated and still be one alert. Copies of one alert reach the phone
@@ -9067,6 +9068,8 @@ class FinanceProvider extends ChangeNotifier {
   /// then moves to Cash ([moveToCash]), counts at once as a transfer, and is
   /// kept for the import toast's Undo ([takeAtmMoves]). It never counts as
   /// spending in between, so the budget monitors never see it as spend.
+  /// A row held as a possible duplicate by its bank reference ([_refHolds])
+  /// is neither moved nor linked as a refund: it waits in review.
   ///
   /// Rule handling: a matching spam rule drops the message entirely; a
   /// matching category rule overrides the parser's category guess and clears
@@ -9078,7 +9081,9 @@ class FinanceProvider extends ChangeNotifier {
   /// imports and waits in review as a possible duplicate ([_holdReasonOf]),
   /// unless every row with that reference is [kRefRepeatMinDays] or more
   /// calendar days away (a monthly repeat, [_refHolds]). A row stored before
-  /// arrival times were kept still drops the alert at any distance.
+  /// arrival times were kept drops the alert at any distance only when its
+  /// stored text is the alert's text or it has none; otherwise the alert
+  /// imports and waits in review.
   /// Without a ref, same type + amount with a date within 3 minutes is
   /// treated as the same bank alert sent twice, unless both are inbox alerts
   /// stating different balances after them. Fuzzy matching is only used to
@@ -9125,7 +9130,9 @@ class FinanceProvider extends ChangeNotifier {
     // each later month is a new payment (counted at once when every match
     // is [kRefRepeatMinDays] or more days away, [_refHolds]; held for
     // review when nearer). Dates are the rows' own, so a
-    // rescan's message meets its own row, which has its own date.
+    // rescan's message meets its own row, which has its own date. A row
+    // stored before arrival times were kept is matched by its text instead
+    // (see [refSeen]).
     //
     // Dates and arrival times: a row stored since v2.3.4 carries when its
     // alert reached the phone ([Tx.receivedAt]) and its date by today's
@@ -9156,39 +9163,49 @@ class FinanceProvider extends ChangeNotifier {
     // amount minutes later. Only inbox alerts: a notification's cut-off
     // text can leave a partial balance figure.
     final refKeys = <String, List<_RefEntry>>{};
-    // [bal] is the balance an inbox alert states ([inboxBalance] below).
+    // [bal] is the balance an inbox alert states ([inboxBalance] below);
+    // [text] a legacy row's alert text.
     void rememberRef(
       TxType type,
       String? ref,
       DateTime date,
       bool legacy,
-      double? bal,
-    ) {
+      double? bal, {
+      String text = '',
+    }) {
       if (ref == null) return;
       (refKeys['${type.name}|$ref'] ??= []).add((
         date: date,
         legacy: legacy,
         bal: bal,
+        text: text,
       ));
     }
 
     // The incoming alert's date to compare with a stored entry's.
     DateTime dateFor(ParsedTxn p, bool legacy) =>
         legacy ? (p.legacyDate ?? p.date) : p.date;
-    // A row stored before arrival times were kept matches on the reference
-    // alone, as v2.3.3 matched it: its date may be one the user picked
-    // before the original was kept ([Tx.smsAt]), weeks from the alert's.
+    // A row stored before arrival times were kept matches at any distance,
+    // since its date may be one the user picked before the original was
+    // kept ([Tx.smsAt]), weeks from the alert's; but only when its stored
+    // text is the very text the new row would store (a rescan of that
+    // alert), or it has no text to tell (a row restored from a backup,
+    // which leaves the text out). Any other text is another alert, such as
+    // next month's instalment quoting the loan's one reference: it imports
+    // and [_refHolds] holds it for review, as the row has no arrival time.
     // Against a newer row, within [kRefDuplicateWindow], and two inbox
     // alerts stating different balances after them are two payments (a
     // mandate's reference on two daily debits), as in the fuzzy check.
-    bool refSeen(ParsedTxn p, double? bal) =>
-        refKeys['${p.type.name}|${p.ref}']?.any(
-          (e) =>
-              e.legacy ||
-              (p.date.difference(e.date).abs() <= kRefDuplicateWindow &&
-                  (bal == null || e.bal == null || e.bal == bal)),
-        ) ??
-        false;
+    bool refSeen(ParsedTxn p, double? bal) {
+      final text = p.rawBody.isNotEmpty ? p.rawBody : p.merchant;
+      return refKeys['${p.type.name}|${p.ref}']?.any(
+            (e) => e.legacy
+                ? e.text.isEmpty || e.text == text
+                : p.date.difference(e.date).abs() <= kRefDuplicateWindow &&
+                      (bal == null || e.bal == null || e.bal == bal),
+          ) ??
+          false;
+    }
     // Whether stored entry [r] and [p] are within 3 minutes. When either
     // date is the end-of-day stamp of an alert that arrived just after its
     // day ended ([SmsTxnParser.isEndOfDayStamp]), both dates fall on the
@@ -9372,6 +9389,7 @@ class FinanceProvider extends ChangeNotifier {
         date,
         legacy,
         inboxBalance(t.sender, t.balanceAfter),
+        text: legacy ? t.smsBody : '',
       );
       var amount = t.amount;
       final split = splits[t.splitId];
@@ -9681,11 +9699,18 @@ class FinanceProvider extends ChangeNotifier {
         return [for (final i in at) _transactions[i]];
       }
 
+      // New rows another row with their bank reference holds as a possible
+      // duplicate ([_refHolds]). The refund link and the ATM move below
+      // act before or apart from [_isSureImport], so each skips them.
+      final refHeld = <String>{};
       for (var i = firstNew; i < _transactions.length; i++) {
         final t = _transactions[i];
+        final held = _refDuplicate(t, refPool);
+        if (held) refHeld.add(t.id);
         // A refund alert for one clear purchase is linked and counts at
         // once, marked new, like a sure import.
-        if (t.type == TxType.income &&
+        if (!held &&
+            t.type == TxType.income &&
             !t.suspectedSpam &&
             !isTransferCategory(t.categoryId) &&
             isRefundWorded(t.smsText)) {
@@ -9773,7 +9798,9 @@ class FinanceProvider extends ChangeNotifier {
           final t = at < _transactions.length && _transactions[at].id == id
               ? _transactions[at]
               : _transactions.where((r) => r.id == id).firstOrNull;
-          if (t == null || !isAtmCandidate(t)) continue;
+          if (t == null || !isAtmCandidate(t) || refHeld.contains(id)) {
+            continue;
+          }
           final wasPending = t.pending;
           final move = await moveToCash(id);
           if (move == null) continue;
@@ -9812,7 +9839,8 @@ class FinanceProvider extends ChangeNotifier {
   ///    the same bank reference, at any amount, less than
   ///    [kRefRepeatMinDays] calendar days apart or stored before arrival
   ///    times were kept ([_refHolds]; the import drops such an alert only
-  ///    within [kRefDuplicateWindow]); or another row of
+  ///    within [kRefDuplicateWindow], or against an older row holding the
+  ///    same text or none); or another row of
   ///    the same direction and
   ///    amount, to the paisa, within a day, on the same account key, or
   ///    with no account key on either row. Both copies in one batch stay
@@ -9849,10 +9877,7 @@ class FinanceProvider extends ChangeNotifier {
     if (row.suspectedSpam) return HoldReason.spam;
     final key = row.acctKey;
     final ref = row.externalRef ?? '';
-    if (ref.isNotEmpty &&
-        _refHolds(row, refPool()['${row.type.name}|$ref'] ?? const [])) {
-      return HoldReason.duplicate;
-    }
+    if (_refDuplicate(row, refPool)) return HoldReason.duplicate;
     var leg = false;
     for (final other in pairPool()[_inPaise(row.amount)] ?? const <Tx>[]) {
       if (other.id == row.id) continue;
@@ -9935,6 +9960,18 @@ class FinanceProvider extends ChangeNotifier {
       (map['${t.type.name}|$ref'] ??= []).add(t);
     }
     return map;
+  }
+
+  /// Whether another row with [row]'s direction and bank reference, from
+  /// [refPool] ([_rowsByRef]), makes [row] a possible duplicate
+  /// ([_refHolds]).
+  static bool _refDuplicate(
+    Tx row,
+    Map<String, List<Tx>> Function() refPool,
+  ) {
+    final ref = row.externalRef ?? '';
+    return ref.isNotEmpty &&
+        _refHolds(row, refPool()['${row.type.name}|$ref'] ?? const []);
   }
 
   /// Whether a row of [sameRef] (the rows with [row]'s direction and bank
