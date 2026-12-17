@@ -1824,6 +1824,11 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     if (tx.categoryId == kRepaidToMeCategoryId || tx.splitId != null) {
       return const [];
     }
+    // A copy held in review by its bank reference: a link would count it.
+    // Once confirmed it can be linked.
+    if (tx.pending && finance.refHeldPending.containsKey(tx.id)) {
+      return const [];
+    }
     return [
       Align(
         alignment: AlignmentDirectional.centerStart,
@@ -1831,6 +1836,65 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           onPressed: _busy ? null : () => _linkToPurchase(finance, tx),
           icon: const Icon(Icons.add_link, size: 18),
           label: const Text('Link to a purchase'),
+        ),
+      ),
+      const SizedBox(height: 8),
+    ];
+  }
+
+  /// Move to Cash on a saved ATM withdrawal ([FinanceProvider.isAtmCandidate])
+  /// that was confirmed or kept as spending, the review card's Move for a
+  /// row past review. Not on a row still in review: a free one has its
+  /// card there, and a copy held by its bank reference would count.
+  /// It moves this row only; automatic moves stay as they are.
+  List<Widget> _cashMoveBanners(BuildContext context) {
+    final finance = context.watch<FinanceProvider>();
+    final tx = _live(finance);
+    if (tx == null || tx.pending || !finance.isAtmCandidate(tx)) {
+      return const [];
+    }
+    return [
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: _busy
+              ? null
+              : () async {
+                  // The latch Unpair uses: the move pairs the row and
+                  // makes it a transfer, so the sheet closes after it
+                  // rather than let Save write the old fields back.
+                  if (_busy) return;
+                  setState(() => _busy = true);
+                  final navigator = Navigator.of(context);
+                  final route = ModalRoute.of(context);
+                  final outer = _outerMessenger();
+                  final m = await finance.moveToCash(tx.id);
+                  if (m == null) {
+                    if (mounted) {
+                      setState(() => _busy = false);
+                      showAppToast(
+                        this.context,
+                        "Couldn't move it: the row has changed",
+                        tone: AppToastTone.error,
+                      );
+                    }
+                    return;
+                  }
+                  final name =
+                      finance.accountById(m.cashAccountId)?.displayName ??
+                      'Cash';
+                  _offerUndo(
+                    'Moved ${fmtMoneyTidy(m.bankLegBefore.amount)} to $name',
+                    () => finance.undoCashMoves([m]),
+                    icon: Icons.local_atm,
+                    tone: AppToastTone.change,
+                    closes: true,
+                    outer: outer,
+                  );
+                  _close(navigator, route);
+                },
+          icon: const Icon(Icons.local_atm, size: 18),
+          label: const Text('Move to Cash'),
         ),
       ),
       const SizedBox(height: 8),
@@ -2903,6 +2967,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 ..._guessBanners(context),
                 ..._pairedBanners(context),
                 ..._refundBanners(context),
+                ..._cashMoveBanners(context),
               ],
               _amountField(context),
               const SizedBox(height: 12),

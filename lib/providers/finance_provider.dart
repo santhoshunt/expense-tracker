@@ -372,6 +372,9 @@ class _Derived {
   ReviewQueue? reviewQueue;
   Set<String>? reviewQueueDismissed;
 
+  /// [FinanceProvider.refHeldPending].
+  Map<String, Tx>? refHeld;
+
   /// [FinanceProvider.cardSpendWindow] and [FinanceProvider.cardRewardsFor],
   /// keyed by the card's basis ([FinanceProvider._cardBasis]) and the
   /// periods asked for. Rewards hold null for a card without them.
@@ -4074,17 +4077,25 @@ class FinanceProvider extends ChangeNotifier {
       for (final t in all)
         if (t.suspectedSpam) t,
     ];
+    // A copy another row with its bank reference holds waits under
+    // "Possible duplicates" only ([refHeldPending]): Pair, Move or Link on
+    // a card would count it.
+    final sameRefAs = refHeldPending;
+    final free = [
+      for (final t in pending)
+        if (!sameRefAs.containsKey(t.id)) t,
+    ];
     // Every pair has a pending leg and both legs share an amount, so only
     // rows on a pending row's amount can pair. Whole amounts are kept or
     // dropped, in order, which leaves the pairing's candidates as they
     // were while skipping the per-row checks over the rest of the ledger.
     int paise(Tx t) => (t.amount * 100).round();
-    final pendingAmounts = {for (final t in all) paise(t)};
-    final pairs = pending.isEmpty
+    final pendingAmounts = {for (final t in free) paise(t)};
+    final pairs = free.isEmpty
         ? const <PairSuggestion>[]
         : suggestTransferPairs(
             [
-              for (final t in [...all, ...transactions])
+              for (final t in [...free, ...transactions])
                 if (pendingAmounts.contains(paise(t))) t,
             ],
             dismissed: dismissed,
@@ -4100,12 +4111,12 @@ class FinanceProvider extends ChangeNotifier {
     };
     // A withdrawal a transfer suggestion shows gets that card instead.
     final atm = [
-      for (final t in pending)
+      for (final t in free)
         if (!paired.contains(t.id) && isAtmCandidate(t)) t,
     ];
     final refunds = [
       for (final s in refundSuggestions([
-        for (final t in pending)
+        for (final t in free)
           if (open(t)) t,
         if (reviewIds.isNotEmpty)
           for (final t in transactions)
@@ -4149,8 +4160,46 @@ class FinanceProvider extends ChangeNotifier {
       rows: rows,
       atm: atm,
       held: held,
+      sameRefAs: sameRefAs,
     );
   }
+
+  /// The pending rows, spam aside, another row with their bank reference
+  /// holds as a possible duplicate, by id, each with the holding row
+  /// nearest in time. The review sheet keeps them off its cards and names
+  /// that row on theirs ([ReviewQueue.sameRefAs]); their edit sheet offers
+  /// no refund link. The import's test ([_refDuplicate], then [_refHolds]
+  /// on the two alone), with one rule more: as the import holds only the
+  /// newer alert, a pending holder counts only when it came in first, by
+  /// arrival time for an SMS row and by date otherwise, a tie to the row
+  /// stored first. Of two pending copies, the earlier keeps its card.
+  Map<String, Tx> get refHeldPending => _d.refHeld ??= () {
+    Map<String, List<Tx>>? byRef;
+    Map<String, List<Tx>> refPool() => byRef ??= _rowsByRef(_transactions);
+    DateTime at(Tx r) =>
+        (r.source == TxSource.sms ? r.receivedAt : null) ?? r.date;
+    bool cameFirst(Tx o, Tx t) {
+      final c = at(o).compareTo(at(t));
+      if (c != 0) return c < 0;
+      return _transactions.indexOf(o) < _transactions.indexOf(t);
+    }
+
+    final out = <String, Tx>{};
+    for (final t in pendingTransactions) {
+      if (t.suspectedSpam || !_refDuplicate(t, refPool)) continue;
+      final holders = [
+        for (final o in refPool()['${t.type.name}|${t.externalRef}']!)
+          if (o.id != t.id &&
+              _refHolds(t, [o]) &&
+              (!o.pending || cameFirst(o, t)))
+            o,
+      ];
+      if (holders.isEmpty) continue;
+      Duration gap(Tx r) => at(r).difference(at(t)).abs();
+      out[t.id] = holders.reduce((a, b) => gap(b) < gap(a) ? b : a);
+    }
+    return UnmodifiableMapView(out);
+  }();
 
   /// What the message icon badge and the Transactions nav badge show:
   /// [ReviewQueue.badgeCount], without building the queue unless a past
@@ -6268,10 +6317,12 @@ class FinanceProvider extends ChangeNotifier {
   /// Whether [t] is a bank or debit card ATM withdrawal [moveToCash] can
   /// turn into a move to Cash: an unpaired, unsplit, non-spam expense
   /// outside the transfer categories whose alert reads as one
-  /// ([SmsTxnParser.looksLikeAtmWithdrawal]).
+  /// ([SmsTxnParser.looksLikeAtmWithdrawal]), with no refund linked to it:
+  /// pairing would drop the link and count the money twice.
   bool isAtmCandidate(Tx t) =>
       t.type == TxType.expense &&
       t.pairId == null &&
+      refundedFor(t) == 0 &&
       t.splitId == null &&
       !t.isSplit &&
       !t.suspectedSpam &&

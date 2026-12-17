@@ -326,7 +326,11 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       // The rows waiting for one reason, newest first.
       List<Widget> rows(HoldReason reason) => [
         for (final tx in q.held[reason] ?? const <Tx>[])
-          _ReviewRow(tx: tx, offerUndo: _offerUndo),
+          _ReviewRow(
+            tx: tx,
+            sameRef: q.sameRefAs[tx.id],
+            offerUndo: _offerUndo,
+          ),
       ];
       // A group under its name and count; nothing when it is empty.
       // [confirm] names the rows its "Confirm N" confirms.
@@ -972,16 +976,29 @@ class _ReviewRow extends StatelessWidget {
   /// red, since it may be no money at all, and line two gives its day
   /// with no time.
   final bool spam;
+
+  /// The row whose bank reference holds this one as a possible duplicate
+  /// ([ReviewQueue.sameRefAs]), named on a line of its own under the rest.
+  final Tx? sameRef;
   final _OfferUndo offerUndo;
 
   const _ReviewRow({
     required this.tx,
     required this.offerUndo,
     this.spam = false,
+    this.sameRef,
   });
 
   /// "the sender" part of a toast: the SMS sender, or "SMS".
   String get _from => tx.sender.isEmpty ? 'SMS' : tx.sender;
+
+  /// [d]'s day for the "Same bank reference as" line, with its year when
+  /// that differs from this row's, never split across lines ("5 Dec").
+  String _sameRefDay(DateTime d) {
+    final day = DateUtils.dateOnly(d);
+    return (day.year == tx.date.year ? fmtDateCompact(day) : fmtDate(day))
+        .replaceAll(' ', '\u{00A0}');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -993,6 +1010,34 @@ class _ReviewRow extends StatelessWidget {
     // Midnight is "no time known": the day alone.
     final timed = tx.date.hour != 0 || tx.date.minute != 0;
     final time = fmtTime(tx.date);
+    // The amount, the day, then the category. A line breaks only after a
+    // dot ([FactsText]), so none starts with a dot or holds "PM" alone.
+    // Up to three lines: beside the two buttons the amount and the day
+    // seldom share one, and at two the category was cut to a few
+    // letters. Past three the cut takes the category, which the icon
+    // already shows. The amount is in its money colour, as on the ledger
+    // rows; plain on a spam suspect.
+    final facts = FactsText(
+      [
+        '${isIncome ? '+' : '−'}${fmtMoney(tx.amount)}',
+        spam
+            ? fmtDateCompact(DateUtils.dateOnly(tx.date))
+            : '${fmtDayHeading(tx.date)}${timed ? ' $time' : ''}',
+        if (title != cat.label) cat.label,
+      ],
+      firstStyle: TextStyle(
+        color: spam
+            ? Theme.of(context).colorScheme.onSurface
+            : moneyColor(
+                context,
+                type: tx.type,
+                transfer: isTransferCategory(tx.categoryId),
+              ),
+      ),
+      maxLines: 3,
+    );
+    final sameRef = this.sameRef;
+    final warn = AppColors.of(context).orange;
     final tile = ListTile(
       dense: true,
       contentPadding: EdgeInsetsDirectional.only(
@@ -1011,32 +1056,35 @@ class _ReviewRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      // The amount, the day, then the category. A line breaks only after a
-      // dot ([FactsText]), so none starts with a dot or holds "PM" alone.
-      // Up to three lines: beside the two buttons the amount and the day
-      // seldom share one, and at two the category was cut to a few
-      // letters. Past three the cut takes the category, which the icon
-      // already shows. The amount is in its money colour, as on the ledger
-      // rows; plain on a spam suspect.
-      subtitle: FactsText(
-        [
-          '${isIncome ? '+' : '−'}${fmtMoney(tx.amount)}',
-          spam
-              ? fmtDateCompact(DateUtils.dateOnly(tx.date))
-              : '${fmtDayHeading(tx.date)}${timed ? ' $time' : ''}',
-          if (title != cat.label) cat.label,
-        ],
-        firstStyle: TextStyle(
-          color: spam
-              ? Theme.of(context).colorScheme.onSurface
-              : moneyColor(
-                  context,
-                  type: tx.type,
-                  transfer: isTransferCategory(tx.categoryId),
+      // A copy held by its bank reference names the row it may repeat, on
+      // a line of its own in the warning colour, wrapping rather than cut.
+      subtitle: sameRef == null
+          ? facts
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                facts,
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      WidgetSpan(
+                        alignment: PlaceholderAlignment.middle,
+                        child: Icon(Icons.content_copy, size: 14, color: warn),
+                      ),
+                      TextSpan(
+                        text:
+                            ' Same bank reference as '
+                            // A split payment at its total, as its alert
+                            // gave it.
+                            '${fmtMoneyTidy(finance.splitTotalOf(sameRef))} on '
+                            '${_sameRefDay(sameRef.date)}',
+                      ),
+                    ],
+                  ),
+                  style: TextStyle(color: warn),
                 ),
-        ),
-        maxLines: 3,
-      ),
+              ],
+            ),
       trailing: large ? null : _actions(context),
     );
     if (!large) return tile;

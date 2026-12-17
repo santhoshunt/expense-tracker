@@ -43,22 +43,29 @@ class ReviewQueue {
   /// Suspected spam pending rows, newest first.
   final List<Tx> spam;
 
-  /// Every transfer suggestion.
+  /// Every transfer suggestion, none with a row of [sameRefAs].
   final List<PairSuggestion> pairs;
 
-  /// Refund suggestions whose refund row is in no transfer suggestion.
+  /// Refund suggestions whose refund row is in no transfer suggestion and
+  /// not in [sameRefAs].
   final List<RefundSuggestion> refunds;
 
   /// [pending] less the rows a suggestion already shows.
   final List<Tx> rows;
 
   /// Pending ATM withdrawals the sheet asks to move to Cash, in no transfer
-  /// suggestion.
+  /// suggestion and not in [sameRefAs].
   final List<Tx> atm;
 
   /// [rows] by why each waits, newest first in every list. Every row of
   /// [rows] is in exactly one list; a reason nothing waits for has no entry.
   final Map<HoldReason, List<Tx>> held;
+
+  /// The pending rows another row with their bank reference holds as a
+  /// possible duplicate, by id, each with the holding row nearest in time
+  /// (FinanceProvider.refHeldPending): the "Same bank reference as" line
+  /// of its row under "Possible duplicates".
+  final Map<String, Tx> sameRefAs;
 
   const ReviewQueue({
     required this.pending,
@@ -68,6 +75,7 @@ class ReviewQueue {
     required this.rows,
     this.atm = const [],
     this.held = const {},
+    this.sameRefAs = const {},
   });
 
   static const empty = ReviewQueue(
