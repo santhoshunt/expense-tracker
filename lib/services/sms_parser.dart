@@ -118,6 +118,7 @@ class SmsTxnParser {
     'AMEX', // American Express, "AMEXIN"
     'AIRBNK', // Airtel Payments Bank
     'SIBSMS', // South Indian Bank, not Indian Bank
+    'TMBANK', // Tamilnad Mercantile Bank
     'ONECRD',
   };
 
@@ -476,6 +477,7 @@ class SmsTxnParser {
       'PUNJAB NATIONAL': 'PNB',
       'AU SMALL': 'AUBANK',
       'BARODA': 'BOB',
+      'MERCANTILE': 'TMBANK',
       'RBL': 'RBL',
       'CITI': 'CITI',
       'HSBC': 'HSBC',
@@ -1044,6 +1046,14 @@ class SmsTxnParser {
     final body = _forMatching(message);
     final strictOk = senderLooksFinancial(sender);
     final brandOk = senderLooksBankBrand(sender);
+    // A DLT sender is an inbox SMS, which the import checks strictly: the
+    // brand check passed "AD-TMBANK-S" here on its "BANK" while the inbox
+    // scan dropped it.
+    final dlt = _senderShape.firstMatch(sender.trim());
+    if (!strictOk && dlt != null) {
+      return 'Not imported. Sender code "${dlt.group(1)!.toUpperCase()}" is '
+          'not in the app\'s list of banks, so SMS from it are skipped.';
+    }
     if (!strictOk && !brandOk) {
       return 'Not imported. Sender "$sender" is not recognised as a bank or '
           'payment app.';
