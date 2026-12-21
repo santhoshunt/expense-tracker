@@ -300,7 +300,9 @@ class _PassphraseField extends StatelessWidget {
       decoration: InputDecoration(
         labelText: label,
         errorText: errorText,
-        errorMaxLines: 2,
+        // "…or the file is damaged" must survive large text: it is the
+        // half that says an older backup may still open.
+        errorMaxLines: 4,
         suffixIcon: onToggle == null
             ? null
             : IconButton(

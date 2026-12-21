@@ -147,6 +147,7 @@ class BackupPassphrase {
     Map<String, dynamic> decoded, {
     DateTime? madeAt,
     String? name,
+    String? id,
   }) async {
     if (!isSealedBackup(decoded)) return decoded;
     final header = parseEnvelope(decoded);
@@ -166,6 +167,7 @@ class BackupPassphrase {
       decoded,
       madeAt: header.made?.toLocal() ?? madeAt,
       name: name,
+      id: id,
     );
   }
 }
@@ -209,19 +211,39 @@ class PassphraseNeededException implements Exception {
   /// The Drive file name, for a Drive backup.
   final String? name;
 
-  const PassphraseNeededException(this.envelope, {this.madeAt, this.name});
+  /// The Drive file id, for a Drive backup.
+  final String? id;
+
+  const PassphraseNeededException(
+    this.envelope, {
+    this.madeAt,
+    this.name,
+    this.id,
+  });
 
   /// The backup opened with [passphrase], with the key derived for it.
   /// Derives off the main thread. Throws [WrongPassphraseException] when the
   /// check fails, which is also what a changed file gives, and
   /// [FormatException] when the envelope or what it holds cannot be read.
-  Future<UnlockedBackup> open(String passphrase) async {
+  ///
+  /// [keys] carries keys already derived from this [passphrase] by salt and
+  /// iteration count, so trying it on several backups of one group derives
+  /// once per salt. The caller keeps it for one passphrase only and then
+  /// drops it; it is never stored.
+  Future<UnlockedBackup> open(
+    String passphrase, {
+    Map<String, Uint8List>? keys,
+  }) async {
     final header = parseEnvelope(envelope);
-    final key = await compute(
-      deriveBackupKey,
-      (passphrase, header.salt, header.iterations),
-      debugLabel: 'deriveBackupKey',
-    );
+    final slot = _keySlot(header.iterations, header.salt);
+    final Uint8List key =
+        keys?[slot] ??
+        await compute<(String, Uint8List, int), Uint8List>(deriveBackupKey, (
+          passphrase,
+          header.salt,
+          header.iterations,
+        ), debugLabel: 'deriveBackupKey');
+    keys?[slot] = key;
     final data = await compute(openSealed, (
       envelope,
       key,
@@ -294,6 +316,17 @@ class NewerBackupFormatException implements Exception {
 /// Whether [data] is a sealed backup envelope.
 bool isSealedBackup(Object? data) =>
     data is Map && data['format'] == kSealedBackupFormat;
+
+/// Which derived key [envelope] needs: its iteration count and salt. Two
+/// envelopes with the same slot open with the same key, so one passphrase
+/// opens both or neither. Throws as [parseEnvelope] does.
+String backupKeySlot(Map<String, dynamic> envelope) {
+  final header = parseEnvelope(envelope);
+  return _keySlot(header.iterations, header.salt);
+}
+
+String _keySlot(int iterations, Uint8List salt) =>
+    '$iterations:${base64Encode(salt)}';
 
 /// The envelope's header, checked. Throws [NewerBackupFormatException] for
 /// a form this version does not know, and [FormatException] for fields that

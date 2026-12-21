@@ -94,6 +94,35 @@ class DriveBackupGroup {
   /// Transactions in the newest backup; null for earlier backups.
   int? get newestCount =>
       int.tryParse(files.first.appProperties?['count'] ?? '');
+
+  /// This group without the files whose ids are in [ids], or null when
+  /// none is left.
+  DriveBackupGroup? without(Set<String> ids) {
+    final left = [
+      for (final f in files)
+        if (!ids.contains(f.id)) f,
+    ];
+    return left.isEmpty
+        ? null
+        : DriveBackupGroup(installId: installId, mine: mine, files: left);
+  }
+}
+
+/// An older backup of a group that a typed passphrase opened after the
+/// newest protected one did not. Nothing is restored until the user says.
+class OlderDriveBackup {
+  final UnlockedBackup unlocked;
+
+  /// When the backup was made: its envelope's date, else Drive's upload
+  /// time.
+  final DateTime? madeAt;
+  final String name;
+
+  const OlderDriveBackup({
+    required this.unlocked,
+    required this.madeAt,
+    required this.name,
+  });
 }
 
 /// Why Drive access could not be had. [message] is shown as is.
@@ -788,6 +817,7 @@ class DriveBackupService {
           decoded,
           madeAt: f.createdTime?.toLocal(),
           name: f.name,
+          id: id,
         );
         return CloudBackup(
           data: data,
@@ -802,6 +832,179 @@ class DriveBackupService {
     }
     if (lastError is FormatException) throw lastError;
     throw const FormatException('Every cloud backup failed to decode.');
+  }
+
+  /// After a typed passphrase did not open [newest] (the backup of [group]
+  /// that asked for it), tries the same passphrase on the group's older
+  /// backups, newest first, and returns the first it opens, or null when
+  /// none does. Nothing is restored here.
+  ///
+  /// Only an older backup sealed with [newest]'s salt and iteration count
+  /// is tried: it needs the same key, so one that opens proves [newest] is
+  /// damaged. One with another salt was made under another passphrase,
+  /// and opening it would only show the other phone changed its
+  /// passphrase since. When [newest]'s own salt cannot be read, nothing is
+  /// tried. The search stops at a plain backup, so no protected backup
+  /// older than a readable one is offered, and looks at most
+  /// [keepBackups] - 1 files back. A file that fails to download counts
+  /// as unusable and the search goes on.
+  ///
+  /// Throws [NewerBackupFormatException] at once for a backup a later
+  /// release made, without trying any older one. [envelopes] keeps each
+  /// downloaded file by id across tries (an empty map for a plain backup,
+  /// null for one that cannot be used) and [keys] the keys derived from
+  /// [passphrase], so a retyped passphrase fetches nothing again and each
+  /// salt derives once.
+  Future<OlderDriveBackup?> openOlder(
+    DriveBackupGroup group,
+    String passphrase, {
+    required PassphraseNeededException newest,
+    Map<String, Map<String, dynamic>?>? envelopes,
+    Map<String, Uint8List>? keys,
+    bool interactive = false,
+  }) async {
+    final start = group.files.indexWhere(
+      (f) => f.id != null && f.id == newest.id,
+    );
+    if (start < 0) return null;
+    final String slot;
+    try {
+      slot = backupKeySlot(newest.envelope);
+    } on FormatException {
+      return null;
+    }
+    final seen = envelopes ?? <String, Map<String, dynamic>?>{};
+    for (final f in group.files.skip(start + 1).take(keepBackups - 1)) {
+      final id = f.id;
+      if (id == null) continue;
+      if (!seen.containsKey(id)) {
+        try {
+          seen[id] = await _withDrive(
+            (api) => _envelopeOf(api, f),
+            interactive: interactive,
+          );
+        } on drive.DetailedApiRequestError catch (e) {
+          // Gone from Drive or refused: this file only. A rejected token
+          // was already retried, so a 401 here is not this file's.
+          if (e.status == 401) rethrow;
+          debugPrint('Skipping cloud backup ${f.name}: $e');
+          seen[id] = null;
+        }
+      }
+      final envelope = seen[id];
+      if (envelope == null) continue;
+      if (!isSealedBackup(envelope)) return null;
+      final made = envelope['made'];
+      final madeAt =
+          (made is String ? DateTime.tryParse(made)?.toLocal() : null) ??
+          f.createdTime?.toLocal();
+      try {
+        // A later release's form throws here, before the slot is compared.
+        if (backupKeySlot(envelope) != slot) continue;
+        final unlocked = await PassphraseNeededException(
+          envelope,
+          madeAt: madeAt,
+          name: f.name,
+          id: id,
+        ).open(passphrase, keys: keys);
+        return OlderDriveBackup(
+          unlocked: unlocked,
+          madeAt: madeAt,
+          name: f.name ?? '',
+        );
+      } on WrongPassphraseException {
+        continue;
+      } on FormatException catch (e) {
+        debugPrint('Skipping unreadable cloud backup ${f.name}: $e');
+      }
+    }
+    return null;
+  }
+
+  /// [f]'s protected envelope, an empty map when [f] is a plain backup
+  /// (readable as it is), or null when it cannot be decoded.
+  Future<Map<String, dynamic>?> _envelopeOf(
+    drive.DriveApi api,
+    drive.File f,
+  ) async {
+    final media =
+        await api.files.get(
+              f.id!,
+              downloadOptions: drive.DownloadOptions.fullMedia,
+            )
+            as drive.Media;
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in media.stream) {
+      builder.add(chunk);
+    }
+    try {
+      final decoded = await compute(
+        decodeBackupGz,
+        builder.takeBytes(),
+        debugLabel: 'decodeBackupGz',
+      );
+      return isSealedBackup(decoded) ? decoded : <String, dynamic>{};
+    } on FormatException catch (e) {
+      debugPrint('Skipping corrupt cloud backup ${f.name}: $e');
+      return null;
+    }
+  }
+
+  /// Deletes [group]'s backups from Drive: an old phone's, or the earlier
+  /// ones with no install id. Drive is listed again first and only files
+  /// still in [group] and still carrying its install go, so a file that
+  /// changed group in between stays. This install's own backups are never
+  /// deleted here: asking for them throws [ArgumentError]. Returns how
+  /// many went and how many Drive refused. A Drive delete cannot be
+  /// undone.
+  ///
+  /// [gone] gets the id of each of [group]'s files as it goes, or as it is
+  /// found gone already, even when this throws part way, so the caller can
+  /// drop exactly those files from what it shows.
+  Future<({int deleted, int failed})> deleteGroup(
+    DriveBackupGroup group, {
+    bool interactive = false,
+    Set<String>? gone,
+  }) async {
+    final installId = await _installId();
+    if (group.mine || group.installId == installId) {
+      throw ArgumentError("This phone's own backups are not deleted here.");
+    }
+    final wanted = {for (final f in group.files) ?f.id};
+    final went = <String>{};
+    var failed = 0;
+    await _withDrive(interactive: interactive, (api) async {
+      // A retry after a rejected token lists again; what went stays gone.
+      failed = 0;
+      final all = await _listAll(api, await _folderId(api));
+      // Not in the folder any more: gone by another phone or by hand.
+      gone?.addAll(wanted.difference({for (final f in all) ?f.id}));
+      for (final f in all) {
+        final id = f.id;
+        if (id == null || !wanted.contains(id) || went.contains(id)) continue;
+        if (_installOf(f) != group.installId) continue;
+        try {
+          await api.files.delete(id);
+          went.add(id);
+          gone?.add(id);
+        } on Exception catch (e) {
+          // A rejected token goes back to _withDrive for its one retry.
+          if (e is AccessDeniedException ||
+              (e is drive.DetailedApiRequestError && e.status == 401)) {
+            rethrow;
+          }
+          // Gone already, by another phone or by hand.
+          if (e is drive.DetailedApiRequestError && e.status == 404) {
+            went.add(id);
+            gone?.add(id);
+            continue;
+          }
+          debugPrint('Deleting cloud backup ${f.name} failed: $e');
+          failed++;
+        }
+      }
+    });
+    return (deleted: went.length, failed: failed);
   }
 
   // --- Scheduled check — call on app start ------------------------------------

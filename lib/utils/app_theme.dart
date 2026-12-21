@@ -252,7 +252,9 @@ ThemeData _buildAppTheme({
     onTertiaryContainer: textPrimary,
 
     error: pink,
-    onError: Colors.white,
+    // Dark ink on the dark theme's bright pink, as the other bright fills
+    // take: white on it read at about 2.4:1 on every red Delete button.
+    onError: dark ? ink : Colors.white,
     errorContainer: blend(pink, 0.22),
     // NOT the raw pink: text that is literally the colour its background is
     // a 22% wash of measured ~4.0:1 in both themes — under the 4.5:1 the

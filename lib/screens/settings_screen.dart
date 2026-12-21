@@ -1224,26 +1224,106 @@ class _DataSectionState extends State<_DataSection> {
   /// [UnlockedBackup] then comes along for [_adopt]. Null when the picker or
   /// the passphrase dialog was cancelled. Nothing is imported until this
   /// returns, so Replace never deletes first.
-  Future<({T value, UnlockedBackup? unlocked})?> _readBackup<T>(
+  ///
+  /// [older] (a Drive restore) runs when the typed passphrase does not open
+  /// the backup: it tries that passphrase on the group's older backups and
+  /// returns the first it opens, or null. One that opens is restored only
+  /// after the user agrees to it by date; [olderAt] then carries that date.
+  Future<({T value, UnlockedBackup? unlocked, DateTime? olderAt})?>
+  _readBackup<T>(
     String label,
     Future<T?> Function() read,
     T Function(Map<String, dynamic> data, PassphraseNeededException locked)
-    opened,
-  ) async {
+    opened, {
+    Future<({T value, UnlockedBackup unlocked, DateTime? madeAt})?> Function(
+      PassphraseNeededException locked,
+      String passphrase,
+      Map<String, Uint8List> keys,
+    )?
+    older,
+  }) async {
     try {
       final value = await _withBusy(label, read);
-      return value == null ? null : (value: value, unlocked: null);
+      return value == null
+          ? null
+          : (value: value, unlocked: null, olderAt: null);
     } on PassphraseNeededException catch (locked) {
       if (!mounted) return null;
-      final unlocked = await showRestorePassphraseDialog<UnlockedBackup>(
-        context,
-        madeAt: locked.madeAt,
-        open: (passphrase) =>
-            _withBusy('Opening backup…', () => locked.open(passphrase)),
-      );
-      if (unlocked == null) return null;
-      return (value: opened(unlocked.data, locked), unlocked: unlocked);
+      final got =
+          await showRestorePassphraseDialog<
+            ({T value, UnlockedBackup unlocked, DateTime? olderAt, bool older})
+          >(
+            context,
+            madeAt: locked.madeAt,
+            open: (passphrase) => _withBusy('Opening backup…', () async {
+              // Keys derived from this entry only; dropped with it.
+              final keys = <String, Uint8List>{};
+              try {
+                final unlocked = await locked.open(passphrase, keys: keys);
+                return (
+                  value: opened(unlocked.data, locked),
+                  unlocked: unlocked,
+                  olderAt: null,
+                  older: false,
+                );
+              } on Exception catch (e) {
+                // A wrong passphrase and a damaged file fail alike; a
+                // backup a later release made is neither.
+                if (older == null ||
+                    e is! WrongPassphraseException && e is! FormatException) {
+                  rethrow;
+                }
+                final found = await older(locked, passphrase, keys);
+                if (found == null) rethrow;
+                return (
+                  value: found.value,
+                  unlocked: found.unlocked,
+                  olderAt: found.madeAt,
+                  older: true,
+                );
+              }
+            }),
+          );
+      if (got == null || !mounted) return null;
+      if (got.older && !await _confirmOlderBackup(got.olderAt)) return null;
+      return (value: got.value, unlocked: got.unlocked, olderAt: got.olderAt);
     }
+  }
+
+  /// "23 Nov" this year, "23 Nov 2025" before, as the Drive picker writes
+  /// it.
+  static String _backupDay(DateTime d) =>
+      d.year == DateTime.now().year ? dayMonthFormat.format(d) : fmtDate(d);
+
+  /// Whether to restore the older backup made on [madeAt] that the typed
+  /// passphrase opened after the newest did not.
+  Future<bool> _confirmOlderBackup(DateTime? madeAt) async {
+    final restore = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Restore an older backup?'),
+        content: Text(
+          madeAt == null
+              ? "The newest backup didn't open. Restore an older one "
+                    'instead?'
+              : "The newest backup didn't open. Restore the one from "
+                    '${_backupDay(madeAt)} instead?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('older-backup-restore'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Restore'),
+          ),
+        ],
+      ),
+    );
+    return restore == true;
   }
 
   /// After a restore that a typed passphrase opened: this phone keeps its
@@ -1433,10 +1513,13 @@ class _DataSectionState extends State<_DataSection> {
           // One phone's backups need no choice; the restore takes its newest.
           final group = groups.length == 1
               ? groups.single
-              : await _pickDriveBackup(groups);
+              : await _pickDriveBackup(groups, driveService, messenger);
           if (group == null || !mounted) return;
           final settingsProvider = context.read<SettingsProvider>();
           final driveBefore = settingsProvider.autoImport;
+          // Older files fetched while trying a passphrase, kept across
+          // entries so a retyped one downloads nothing again.
+          final envelopes = <String, Map<String, dynamic>?>{};
           final read = await _readBackup(
             'Restoring cloud backup…',
             () => driveService.download(group, interactive: true),
@@ -1445,6 +1528,35 @@ class _DataSectionState extends State<_DataSection> {
               createdAt: locked.madeAt ?? DateTime.now(),
               name: locked.name ?? '',
             ),
+            older: (locked, passphrase, keys) async {
+              final OlderDriveBackup? found;
+              try {
+                found = await driveService.openOlder(
+                  group,
+                  passphrase,
+                  newest: locked,
+                  envelopes: envelopes,
+                  keys: keys,
+                  interactive: true,
+                );
+              } on NewerBackupFormatException {
+                rethrow;
+              } on Exception catch (e) {
+                // Offline or refused: the newest's own message stands.
+                debugPrint('Trying older cloud backups failed: $e');
+                return null;
+              }
+              if (found == null) return null;
+              return (
+                value: CloudBackup(
+                  data: found.unlocked.data,
+                  createdAt: found.madeAt ?? DateTime.now(),
+                  name: found.name,
+                ),
+                unlocked: found.unlocked,
+                madeAt: found.madeAt,
+              );
+            },
           );
           if (read == null || !mounted) return; // passphrase cancelled
           final backup = read.value;
@@ -1463,14 +1575,21 @@ class _DataSectionState extends State<_DataSection> {
             return (backup: backup, added: added);
           });
           final adoptedLine = await _adopt(read.unlocked);
+          // An older backup taken in place of the newest names its date,
+          // as the question that offered it did.
+          final olderAt = read.olderAt;
+          final olderDay = olderAt == null ? '' : ' of ${_backupDay(olderAt)}';
           showAppToastOn(
             messenger,
             (replace
-                    ? 'Restored ${restored.added} transactions from the '
-                          'cloud backup '
-                          '(${DriveBackupService.formatLastBackup(restored.backup.createdAt)}).'
+                    ? olderAt != null
+                          ? 'Restored ${restored.added} transactions from the '
+                                'cloud backup$olderDay.'
+                          : 'Restored ${restored.added} transactions from the '
+                                'cloud backup '
+                                '(${DriveBackupService.formatLastBackup(restored.backup.createdAt)}).'
                     : 'Imported ${restored.added} new transactions from the '
-                          'cloud backup.') +
+                          'cloud backup$olderDay.') +
                 adoptedLine,
             tone: AppToastTone.success,
             icon: Icons.cloud_download_outlined,
@@ -1617,72 +1736,257 @@ class _DataSectionState extends State<_DataSection> {
   /// word.
   static final _countGrouping = NumberFormat.decimalPattern('en_IN');
 
+  /// The picker's name for [g].
+  static String _groupTitle(DriveBackupGroup g) => g.mine
+      ? 'This phone'
+      : g.installId == null
+      ? 'Earlier backups'
+      : g.name ?? 'Another phone';
+
+  /// Asks before [g]'s backups are deleted from Drive, which cannot be
+  /// undone. True on Delete.
+  Future<bool> _confirmDeleteGroup(
+    BuildContext context,
+    DriveBackupGroup g,
+  ) async {
+    final n = g.files.length;
+    final backups = n == 1 ? '1 backup' : '$n backups';
+    final delete = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Theme.of(ctx).colorScheme.error,
+        ),
+        // "from Earlier backups" would read oddly, so that group is named
+        // in the count.
+        title: Text(
+          g.installId == null
+              ? 'Delete ${n == 1 ? '1 earlier backup' : '$n earlier backups'}?'
+              : 'Delete $backups from ${_groupTitle(g)}?',
+        ),
+        // The newest date tells apart two phones with one default name.
+        content: Text(
+          [
+            if (g.newestAt case final at?) 'Newest from ${_backupDay(at)}.',
+            g.files.length == 1
+                ? "It is removed from your Google Drive. This can't be undone."
+                : "They are removed from your Google Drive. This can't be "
+                      'undone.',
+          ].join(' '),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('drive-group-delete'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return delete == true;
+  }
+
   /// Which phone's backups to restore: one row per phone with its newest
   /// backup's date and count, as the new account sheet lists its types.
   /// Null when the sheet is closed.
-  Future<DriveBackupGroup?> _pickDriveBackup(List<DriveBackupGroup> groups) {
+  ///
+  /// Every row but This phone carries a delete button for that group's
+  /// backups (a reinstall leaves the old install's behind for good). After
+  /// a delete the list is read again; the sheet stays open while any row
+  /// is left, so a restore never starts without a tap, and closes, ending
+  /// the restore, when none is.
+  Future<DriveBackupGroup?> _pickDriveBackup(
+    List<DriveBackupGroup> groups,
+    DriveBackupService driveService,
+    ScaffoldMessengerState pageMessenger,
+  ) {
     // Another year's backup names its year, so it does not read as this
     // year's.
     final year = DateTime.now().year;
+    var shown = groups;
+
+    /// Deletes [g]'s backups after the confirm, then lists Drive again.
+    /// [sheet] is below the sheet's own toast host.
+    Future<void> deleteGroup(
+      BuildContext sheet,
+      DriveBackupGroup g,
+      StateSetter setSheet,
+    ) async {
+      if (!await _confirmDeleteGroup(sheet, g) || !sheet.mounted) return;
+      // Ids of the files that went, filled as each goes, so a failure part
+      // way still knows which rows point at deleted files.
+      final gone = <String>{};
+      // The rows without the files that went; no row may point at one.
+      List<DriveBackupGroup> withoutGone() => [
+        for (final x in shown) ?x.without(gone),
+      ];
+      List<DriveBackupGroup> left;
+      String message;
+      var tone = AppToastTone.error;
+      try {
+        final ((:deleted, :failed), rows) = await withBusySpinner(
+          sheet,
+          'Deleting backups…',
+          () async {
+            final result = await driveService.deleteGroup(
+              g,
+              interactive: true,
+              gone: gone,
+            );
+            List<DriveBackupGroup> left;
+            try {
+              left = await driveService.listBackups(interactive: true);
+            } on FormatException {
+              left = const []; // nothing left in the folder
+            } on Exception catch (e) {
+              // The deletes stand, and the rows lose what went.
+              debugPrint('Listing Drive backups again failed: $e');
+              left = withoutGone();
+            }
+            return (result, left);
+          },
+        );
+        left = rows;
+        if (failed > 0 && deleted == 0) {
+          message = "Couldn't delete the backups. They stayed in Drive.";
+        } else if (failed > 0) {
+          message =
+              'Deleted $deleted of ${deleted + failed} backups. The rest '
+              'stayed in Drive.';
+        } else if (deleted == 0) {
+          message = 'Those backups changed in Drive, so none were deleted.';
+        } else {
+          message = deleted == 1
+              ? 'Deleted 1 backup'
+              : 'Deleted $deleted backups';
+          tone = AppToastTone.removal;
+        }
+      } catch (e) {
+        debugPrint('Deleting Drive backups failed: $e');
+        // Deletes that landed before the failure still take their files
+        // off the rows.
+        left = withoutGone();
+        // A retry after a rejected token may follow deletes that landed,
+        // so this does not claim every backup stayed.
+        message = e is DriveAuthException
+            ? e.message
+            : "Couldn't delete the backups.";
+      }
+      if (!sheet.mounted) return;
+      if (left.isEmpty) {
+        Navigator.pop(sheet);
+        showAppToastOn(
+          pageMessenger,
+          message,
+          tone: tone,
+          icon: tone == AppToastTone.removal ? Icons.delete_outline : null,
+        );
+        return;
+      }
+      setSheet(() => shown = left);
+      showAppToast(
+        sheet,
+        message,
+        tone: tone,
+        icon: tone == AppToastTone.removal ? Icons.delete_outline : null,
+      );
+    }
+
     return showEditorSheet<DriveBackupGroup>(
       context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
-              child: Text(
-                'Choose a backup',
-                style: Theme.of(ctx).textTheme.titleLarge,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (i, g) in groups.indexed)
-                      GroupedSurface(
-                        first: i == 0,
-                        last: i == groups.length - 1,
-                        child: ListTile(
-                          title: Text(
-                            g.mine
-                                ? 'This phone'
-                                : g.installId == null
-                                ? 'Earlier backups'
-                                : g.name ?? 'Another phone',
-                          ),
-                          subtitle: Text(
-                            joinFacts([
-                              if (g.newestAt case final at?)
-                                at.year == year
-                                    ? dayMonthFormat.format(at)
-                                    : fmtDate(at),
-                              if (g.newestCount case final n?)
-                                '${_countGrouping.format(n)} '
-                                    '${n == 1 ? 'transaction' : 'transactions'}',
-                            ]),
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.pop(ctx, g),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ],
+      // Below the sheet's toast host, so its toasts show above the sheet.
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheet) => _driveGroupList(
+          ctx,
+          shown,
+          year,
+          onDelete: (g) => deleteGroup(ctx, g, setSheet),
         ),
       ),
     );
   }
+
+  Widget _driveGroupList(
+    BuildContext ctx,
+    List<DriveBackupGroup> groups,
+    int year, {
+    required ValueChanged<DriveBackupGroup> onDelete,
+  }) => SafeArea(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+          child: Text(
+            'Choose a backup',
+            style: Theme.of(ctx).textTheme.titleLarge,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, g) in groups.indexed)
+                  GroupedSurface(
+                    first: i == 0,
+                    last: i == groups.length - 1,
+                    child: ListTile(
+                      title: Text(_groupTitle(g)),
+                      subtitle: Text(
+                        joinFacts([
+                          if (g.newestAt case final at?)
+                            at.year == year
+                                ? dayMonthFormat.format(at)
+                                : fmtDate(at),
+                          if (g.newestCount case final n?)
+                            '${_countGrouping.format(n)} '
+                                '${n == 1 ? 'transaction' : 'transactions'}',
+                        ]),
+                      ),
+                      // The trailing action list rows use elsewhere
+                      // (Cockpit's bank senders), before the chevron.
+                      trailing: g.mine
+                          ? const Icon(Icons.chevron_right)
+                          : Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'Delete these backups',
+                                  icon: const Icon(Icons.delete_outline),
+                                  style: IconButton.styleFrom(
+                                    minimumSize: const Size.square(48),
+                                  ),
+                                  onPressed: () => onDelete(g),
+                                ),
+                                const Icon(Icons.chevron_right),
+                              ],
+                            ),
+                      onTap: () => Navigator.pop(ctx, g),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
