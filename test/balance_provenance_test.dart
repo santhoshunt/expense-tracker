@@ -275,7 +275,7 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Set balance…'));
+      await tester.tap(find.byKey(const ValueKey('account-row-balance')));
       await tester.pumpAndSettle();
       expect(
         find.text(
@@ -297,7 +297,7 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Set balance…'));
+      await tester.tap(find.byKey(const ValueKey('account-row-balance')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '9000');
       await tester.pump();
@@ -373,11 +373,11 @@ void main() {
       expect(rich.style!.color, Theme.of(context).colorScheme.onSurfaceVariant);
     });
 
-    testWidgets('the More menu sets Merge, Close and Delete apart', (
+    testWidgets('the More sheet sets Merge, Close and Delete apart', (
       tester,
     ) async {
       // Made by hand with no number: never the orphaned kind, so Merge
-      // appears only in the menu.
+      // appears only in the sheet.
       final p = await load(
         txs: const [],
         accounts: [
@@ -394,13 +394,44 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      final divider = find.byType(PopupMenuDivider);
-      expect(divider, findsOneWidget);
+      final sheet = find.byType(AccountActionsSheet);
+      Finder inSheet(String text) =>
+          find.descendant(of: sheet, matching: find.text(text));
+      Finder button(String text) => find.ancestor(
+        of: inSheet(text),
+        matching: find.byType(OutlinedButton),
+      );
+      // The three ending actions are buttons on one row of their own,
+      // below the last row that edits the account.
+      for (final label in ['Merge', 'Close', 'Delete']) {
+        expect(button(label), findsOneWidget);
+      }
+      final balanceRow = find.byKey(const ValueKey('account-row-balance'));
+      expect(
+        find.descendant(of: balanceRow, matching: find.text('Balance')),
+        findsOneWidget,
+      );
+      final rowBottom = tester.getBottomLeft(balanceRow).dy;
       double top(Finder f) => tester.getTopLeft(f).dy;
-      expect(top(find.text('Set balance…')), lessThan(top(divider)));
-      expect(top(divider), lessThan(top(find.text('Merge into…'))));
-      expect(top(divider), lessThan(top(find.text('Close account'))));
-      expect(top(divider), lessThan(top(find.text('Delete account'))));
+      expect(rowBottom, lessThan(top(button('Merge'))));
+      expect(top(button('Close')), top(button('Merge')));
+      expect(top(button('Delete')), top(button('Merge')));
+      // Nothing that edits the account sits among or below them.
+      for (final row in tester.widgetList(
+        find.descendant(
+          of: sheet,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<String> &&
+                (w.key! as ValueKey<String>).value.startsWith('account-row-'),
+          ),
+        ),
+      )) {
+        expect(
+          tester.getBottomLeft(find.byKey(row.key!)).dy,
+          lessThan(top(button('Merge'))),
+        );
+      }
     });
 
     testWidgets('the All view groups accounts by type under headers', (

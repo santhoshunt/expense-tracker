@@ -765,8 +765,17 @@ void main() {
       Future<void> openTypePicker() async {
         await tester.tap(find.text('More').at(1));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Change type…'));
+        // The second card's sheet: it names the card it was opened for.
+        final sheet = find.byType(AccountActionsSheet);
+        expect(
+          find.descendant(of: sheet, matching: find.text('Zeta Card')),
+          findsWidgets,
+        );
+        await tester.tap(
+          find.descendant(of: sheet, matching: find.text('Type')),
+        );
         await tester.pumpAndSettle();
+        expect(sheet, findsNothing);
         await tester.tap(find.text('Debit card'));
         await tester.pumpAndSettle();
         expect(find.text('Which account does it draw from?'), findsOneWidget);

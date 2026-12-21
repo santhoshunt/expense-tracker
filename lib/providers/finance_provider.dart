@@ -338,6 +338,9 @@ class _Derived {
   List<TagUse>? tagUses;
   List<TagSummary>? tagSummaries;
 
+  /// [FinanceProvider.pendingTagCounts].
+  Map<String, int>? pendingTags;
+
   /// [FinanceProvider.heatmapTagKeys].
   Set<String>? heatmapTagKeys;
 
@@ -2483,13 +2486,15 @@ class FinanceProvider extends ChangeNotifier {
           ledgerWhole &&
           _loadedWhole('accounts')) {
         final reviewBefore = _refundReviewIds.length;
-        if (_linkPastRefunds() > 0) await _persist(tx: true);
-        if (_refundReviewIds.length != reviewBefore) {
-          await _saveRefundReviewIds();
+        final txLanded = _linkPastRefunds() == 0 || await _persist(tx: true);
+        // A review list that did not save is lost with this session: no
+        // later write carries it, so the pass runs again on the next
+        // launch. Links that did not save are stored by the next ledger
+        // write that lands ([_flagOnceSaved]).
+        if (_refundReviewIds.length == reviewBefore ||
+            await _saveRefundReviewIds()) {
+          await _flagOnceSaved(prefs, _refundsLinkedKey, txLanded, {'tx'});
         }
-        // A save that failed leaves the links in memory only: try again on
-        // the next launch.
-        if (!_persistFailed) await prefs.setBool(_refundsLinkedKey, true);
       }
     });
     // Colours of tags no row carries any more: the Undo that could bring
@@ -4091,12 +4096,13 @@ class FinanceProvider extends ChangeNotifier {
         if (t.suspectedSpam) t,
     ];
     // A copy another row with its bank reference holds waits under
-    // "Possible duplicates" only ([refHeldPending]): Pair, Move or Link on
-    // a card would count it.
+    // "Possible duplicates" only ([refHeldPending]), and a row for a closed
+    // account in the group its hold reason names: Pair, Move or Link on a
+    // card would count it.
     final sameRefAs = refHeldPending;
     final free = [
       for (final t in pending)
-        if (!sameRefAs.containsKey(t.id)) t,
+        if (!sameRefAs.containsKey(t.id) && !_onClosedAccount(t)) t,
     ];
     // Every pair has a pending leg and both legs share an amount, so only
     // rows on a pending row's amount can pair. Whole amounts are kept or
@@ -4255,15 +4261,19 @@ class FinanceProvider extends ChangeNotifier {
     await _saveRefundReviewIds();
   }
 
-  Future<void> _saveRefundReviewIds() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_refundReviewIds.isEmpty) {
-      await prefs.remove(_refundSuggestIdsKey);
-    } else {
-      await prefs.setStringList(
+  /// Stores [_refundReviewIds]; answers whether the write landed.
+  Future<bool> _saveRefundReviewIds() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_refundReviewIds.isEmpty) {
+        return await prefs.remove(_refundSuggestIdsKey);
+      }
+      return await prefs.setStringList(
         _refundSuggestIdsKey,
         _refundReviewIds.toList(),
       );
+    } catch (_) {
+      return false;
     }
   }
 
@@ -5625,7 +5635,9 @@ class FinanceProvider extends ChangeNotifier {
   /// Adds the expense for every due occurrence of each Add it for me
   /// reminder up to today that is not recorded yet, and marks each one paid.
   /// Runs on launch, on resume and in background imports; a second call the
-  /// same day adds nothing. Returns the ids of the rows it added.
+  /// same day adds nothing. A reminder set to a closed account adds nothing
+  /// and stays due while it is closed; the first run after a reopen adds
+  /// what fell due meanwhile. Returns the ids of the rows it added.
   Future<List<String>> postDueReminders(DateTime now) async {
     final today = DateTime(now.year, now.month, now.day);
     final added = <String>[];
@@ -5634,6 +5646,10 @@ class FinanceProvider extends ChangeNotifier {
       var r = _reminders[i];
       final amount = r.expectedAmount;
       if (!r.autoAdd || amount == null || reminderIsIncome(r)) continue;
+      final accountId = r.accountId;
+      if (accountId != null && accountById(accountId)?.isClosed == true) {
+        continue;
+      }
       final since = DateTime.tryParse(r.autoSince ?? '');
       if (since == null) continue;
       var from = DateTime(since.year, since.month, since.day);
@@ -8079,12 +8095,29 @@ class FinanceProvider extends ChangeNotifier {
     await _persist(accounts: true);
   }
 
-  Future<void> reopenAccount(String id) async {
+  /// The imports that waited because the account was closed
+  /// ([HoldReason.closedAccount]) are tested again, as after a confirm
+  /// ([_countNowSure]): those nothing else holds count, marked new, and
+  /// [takeReleased] hands them out for an Undo; the rest wait in the group
+  /// their reason now names. Only this account's rows are tested.
+  /// [retest] false is the Undo of a close: the account goes back as it
+  /// was and no row changes, since a row the user parked in review reads as
+  /// held for the closed account too and must not count.
+  Future<void> reopenAccount(String id, {bool retest = true}) async {
+    _released.clear();
     final i = _accounts.indexWhere((a) => a.id == id);
     if (i == -1 || !_accounts[i].isClosed) return;
     _accounts[i] = _accounts[i].copyWith(clearClosedAt: true);
+    if (!retest) {
+      notifyListeners();
+      await _persist(accounts: true);
+      return;
+    }
+    final reminders = _countNowSure(onKeys: _accounts[i].keys);
+    final counted = _released.isNotEmpty;
+    if (counted) _markCardCyclesPaid();
     notifyListeners();
-    await _persist(accounts: true);
+    await _persist(accounts: true, tx: counted, reminders: reminders);
   }
 
   /// Folds [sourceId] into [targetId]: the target absorbs all of the source's
@@ -8352,7 +8385,8 @@ class FinanceProvider extends ChangeNotifier {
   /// Every tag on a confirmed row, most recently used first. The spelling
   /// shown is the oldest row's. Confirmed only, like [tagSummaries] and the
   /// Transactions list, so the hub count, the filter chips and the Tags tab
-  /// always agree; a pending import's tags join once it is confirmed.
+  /// always agree; a pending import's tags join once it is confirmed, and
+  /// until then a tag only pending imports carry is in [emptyTags].
   List<TagUse> get allTags => _d.tagUses ??= () {
     final byKey = <String, TagUse>{};
     for (final (t, _) in _ordered) {
@@ -8698,15 +8732,40 @@ class FinanceProvider extends ChangeNotifier {
   /// with [restoreSavedTags].
   List<String> get savedTags => List.unmodifiable(_savedTags);
 
-  /// Saved tags no confirmed row carries, newest first: the Tags tab's
-  /// "No payments yet" rows.
+  /// Tags no confirmed row carries: saved tags, newest first, then tags
+  /// only imports waiting in review carry ([pendingTagCounts]), most
+  /// recent first. The Tags tab's rows with no spend; the hub counts them
+  /// with [allTags].
   List<String> get emptyTags {
     final used = {for (final u in allTags) tagKey(u.tag)};
-    return [
-      for (final t in _savedTags.reversed)
-        if (!used.contains(tagKey(t))) t,
-    ];
+    final out = <String>[];
+    for (final t in [..._savedTags.reversed, ...pendingTagCounts.keys]) {
+      if (used.add(tagKey(t))) out.add(t);
+    }
+    return out;
   }
+
+  /// Tags only imports waiting in review carry, suspected spam aside, with
+  /// how many of them carry each, most recent first. None of them counts
+  /// in a figure until confirmed.
+  Map<String, int> get pendingTagCounts => _d.pendingTags ??= () {
+    final used = {for (final u in allTags) tagKey(u.tag)};
+    final spelling = <String, String>{};
+    final counts = <String, int>{};
+    // Newest first, so the first spelling met is the newest row's.
+    for (final t in pendingTransactions) {
+      if (t.suspectedSpam) continue;
+      for (final tag in t.tags) {
+        final k = tagKey(tag);
+        if (used.contains(k)) continue;
+        spelling.putIfAbsent(k, () => tag);
+        counts[k] = (counts[k] ?? 0) + 1;
+      }
+    }
+    return Map<String, int>.unmodifiable({
+      for (final e in spelling.entries) e.value: counts[e.key]!,
+    });
+  }();
 
   /// Every tag for a tag field to suggest: used tags, most recent first,
   /// then saved tags with no payments. Saved tags take at most 4 of the
@@ -9181,8 +9240,9 @@ class FinanceProvider extends ChangeNotifier {
   /// then moves to Cash ([moveToCash]), counts at once as a transfer, and is
   /// kept for the import toast's Undo ([takeAtmMoves]). It never counts as
   /// spending in between, so the budget monitors never see it as spend.
-  /// A row held as a possible duplicate by its bank reference ([_refHolds])
-  /// is neither moved nor linked as a refund: it waits in review.
+  /// A row held as a possible duplicate by its bank reference ([_refHolds]),
+  /// or for a closed account ([_onClosedAccount]), is neither moved nor
+  /// linked as a refund: it waits in review.
   ///
   /// Rule handling: a matching spam rule drops the message entirely; a
   /// matching category rule overrides the parser's category guess and clears
@@ -9813,12 +9873,13 @@ class FinanceProvider extends ChangeNotifier {
       }
 
       // New rows another row with their bank reference holds as a possible
-      // duplicate ([_refHolds]). The refund link and the ATM move below
-      // act before or apart from [_isSureImport], so each skips them.
+      // duplicate ([_refHolds]), and rows for a closed account
+      // ([_onClosedAccount]). The refund link and the ATM move below act
+      // before or apart from [_isSureImport], so each skips them.
       final refHeld = <String>{};
       for (var i = firstNew; i < _transactions.length; i++) {
         final t = _transactions[i];
-        final held = _refDuplicate(t, refPool);
+        final held = _refDuplicate(t, refPool) || _onClosedAccount(t);
         if (held) refHeld.add(t.id);
         // A refund alert for one clear purchase is linked and counts at
         // once, marked new, like a sure import.
@@ -9860,14 +9921,18 @@ class FinanceProvider extends ChangeNotifier {
         // With the flag on, a sure withdrawal stays pending until moveToCash
         // below pairs it, so no listener sees it count as spending first.
         if (sure && _atmAutoMove) continue;
-        // The review queue never suggests a pair with a spam suspect.
-        if (t.suspectedSpam) continue;
+        // The review queue never suggests a pair with a spam suspect, nor
+        // with a row held for a closed account, so neither may pull a
+        // counted row back into review.
+        if (t.suspectedSpam || _onClosedAccount(t)) continue;
         for (final other in pairPool()[_inPaise(t.amount)] ?? const <Tx>[]) {
           // The pool holds this batch's rows as added, pending, so only
           // earlier rows can match here.
+          // A row on a closed account gets no Pair card, so it stays put.
           if (other.pending ||
               !other.unseen ||
               other.userCategorized ||
+              _onClosedAccount(other) ||
               !_couldPair(t, other) ||
               other.date.difference(t.date).abs() > kPairDateWindow) {
             continue;
@@ -9965,6 +10030,9 @@ class FinanceProvider extends ChangeNotifier {
   ///    within [kPairDateWindow] that could be its other leg ([_couldPair]).
   ///    Such a row stays pending, so the pair suggestion in the review
   ///    queue still shows;
+  ///  * [HoldReason.closedAccount]: its account key belongs to a closed
+  ///    account ([_onClosedAccount]), a debit card closed with its bank
+  ///    included;
   ///  * [HoldReason.noAccount]: the alert named no account;
   ///  * [HoldReason.newAccount]: its account key is not in
   ///    [keysWithConfirmed], so its account has no confirmed row yet;
@@ -9972,9 +10040,10 @@ class FinanceProvider extends ChangeNotifier {
   ///  * [HoldReason.refund]: a refund that may pay back a purchase
   ///    ([refundCandidatesFor]): it waits, so the review sheet can offer
   ///    the link.
-  /// A possible duplicate or transfer leg comes before the three reasons
-  /// the review sheet confirms a whole group for, so "Confirm N" never
-  /// takes one. The category itself does not matter otherwise: a guessed
+  /// A possible duplicate, transfer leg or closed account comes before the
+  /// three reasons the review sheet confirms a whole group for, so their
+  /// "Confirm N" never takes one. The category itself does not matter
+  /// otherwise: a guessed
   /// or To sort row counts like a rule's. [pairPool] and [refPool]
   /// ([_rowsByRef]) are built on first use, once per pass. [refundPool]
   /// gives the rows a refund's purchase is looked for among, at least
@@ -10020,6 +10089,7 @@ class FinanceProvider extends ChangeNotifier {
       leg = true;
     }
     if (leg) return HoldReason.transferLeg;
+    if (_onClosedAccount(row)) return HoldReason.closedAccount;
     if (key == null) return HoldReason.noAccount;
     if (!keysWithConfirmed.contains(key)) return HoldReason.newAccount;
     if (isTransferCategory(row.categoryId)) return HoldReason.transfer;
@@ -10035,6 +10105,13 @@ class FinanceProvider extends ChangeNotifier {
     }
     return null;
   }
+
+  /// Whether [row]'s account key belongs to a closed account. A debit card
+  /// closed with its bank carries its own closed mark, so its own account
+  /// answers. Such a row waits in review ([HoldReason.closedAccount]) and
+  /// no automatic path counts it: the sure import, the refund link and the
+  /// ATM move at import, and the re-tests after a confirm or on load.
+  bool _onClosedAccount(Tx row) => accountForKey(row.acctKey)?.isClosed == true;
 
   /// Whether [a] and [b] could be the two legs of one own-account move, by
   /// the rules [suggestTransferPairs] applies (dates aside): opposite
@@ -10263,14 +10340,16 @@ class FinanceProvider extends ChangeNotifier {
   /// replace the last confirm's in [_released], for the Undo
   /// ([takeReleased]). A row that counts pays a reminder as a confirmed
   /// import does; returns whether one did. The caller marks card bills
-  /// paid, notifies and persists.
-  bool _countNowSure() {
+  /// paid, notifies and persists. With [onKeys] only the rows on those
+  /// account keys are tested: a reopened account's ([reopenAccount]).
+  bool _countNowSure({Set<String>? onKeys}) {
     _released.clear();
     final waiting = [
       for (var i = 0; i < _transactions.length; i++)
         if (_transactions[i].pending &&
             !_transactions[i].suspectedSpam &&
-            _transactions[i].source == TxSource.sms)
+            _transactions[i].source == TxSource.sms &&
+            (onKeys == null || onKeys.contains(_transactions[i].acctKey)))
           i,
     ];
     if (waiting.isEmpty) return false;
@@ -10565,7 +10644,11 @@ class FinanceProvider extends ChangeNotifier {
   /// With [includeConfig] the wipe also covers rules, import rules, groups,
   /// budgets, custom categories and built-in overrides, then reseeds the
   /// built-in defaults — a true factory reset.
-  Future<void> clearAll({bool includeConfig = false}) async {
+  ///
+  /// Answers whether the emptied data reached storage: false when the
+  /// ledger or the save after it could not be written, which the storage
+  /// banner also shows.
+  Future<bool> clearAll({bool includeConfig = false}) async {
     // Everything in memory is cleared and the listeners told before the
     // first await: a frame built while the storage work runs would mix the
     // emptied lists with figures cached from the old data.
@@ -10663,7 +10746,7 @@ class FinanceProvider extends ChangeNotifier {
     } catch (_) {
       ledgerCleared = false;
     }
-    await _persist(
+    final saved = await _persist(
       tx: ledgerCleared,
       accounts: true,
       rules: includeConfig,
@@ -10680,6 +10763,7 @@ class FinanceProvider extends ChangeNotifier {
       _persistFailed = true;
       notifyListeners();
     }
+    return ledgerCleared && saved;
   }
 
   /// Full snapshot of stored data, suitable for JSON backup.

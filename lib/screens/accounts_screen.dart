@@ -35,6 +35,7 @@ import '../widgets/motion.dart';
 import '../widgets/one_field_dialog.dart';
 import '../widgets/pdf_export_flow.dart';
 import '../widgets/section_header.dart';
+import '../widgets/section_label.dart';
 import '../widgets/status_dot.dart';
 import '../widgets/undo_snackbar.dart';
 import 'app_nav.dart';
@@ -2522,150 +2523,101 @@ class _AccountMenu extends StatelessWidget {
     // A "More" label in TextButton dress beside View transactions; one
     // semantics node, so TalkBack reads "More" as a button.
     return MergeSemantics(
-      child: Semantics(button: true, child: _menu(context, scheme)),
-    );
-  }
-
-  Widget _menu(BuildContext context, ColorScheme scheme) {
-    return PopupMenuButton<String>(
-      tooltip: 'Account options',
-      borderRadius: BorderRadius.circular(AppRadius.card * 2),
-      // Instant, not animated: the stock grow animation re-clamps the menu's
-      // position every frame, so a menu opened near the bottom edge visibly
-      // slid upward as it outgrew the space below the button. Rendering it
-      // fully-formed lands it at its final position on the first frame.
-      popUpAnimationStyle: const AnimationStyle(duration: Duration.zero),
-      onSelected: (v) {
-        switch (v) {
-          case 'rename':
-            _rename(context);
-          case 'numbers':
-            showLinkedNumbersSheet(context, account);
-          case 'wallet':
-            showWalletDetailsDialog(context, account);
-          case 'type':
-            _toggleType(context);
-          case 'atm':
-            context.read<FinanceProvider>().setDefaultCash(account.id);
-          case 'draws':
-            pickDrawsFromFlow(context, account);
-          case 'kind':
-            _setKind(context);
-          case 'goal':
-            showSavingsGoalDialog(context, account);
-          case 'limit':
-            _setLimit(context);
-          case 'cycle':
-            showCardCycleDialog(context, account);
-          case 'rewards':
-            openCardRewards(context, account.id);
-          case 'emi':
-            showEmiPlanEditor(context, card: account);
-          case 'balance':
-            showSetBalanceDialog(context, account);
-          case 'merge':
-            mergeAccountFlow(context, account);
-          case 'close':
-            closeAccountFlow(context, account);
-          case 'reopen':
-            context.read<FinanceProvider>().reopenAccount(account.id);
-          case 'delete':
-            deleteAccountFlow(context, account);
-        }
-      },
-      // A closed account is an archive entry: everything except Reopen and
-      // Delete is managing a live account, so the menu shrinks.
-      itemBuilder: (_) => account.isClosed
-          ? <PopupMenuEntry<String>>[
-              const PopupMenuItem(value: 'reopen', child: Text('Reopen')),
-              const PopupMenuItem(
-                value: 'delete',
-                child: Text('Delete account'),
-              ),
-            ]
-          : <PopupMenuEntry<String>>[
-              const PopupMenuItem(value: 'rename', child: Text('Rename')),
-              // Wallets and Cash are entered by hand; no bank number
-              // resolves to one.
-              if (!account.isWallet && !account.isCash)
-                const PopupMenuItem(
-                  value: 'numbers',
-                  child: Text('Linked numbers…'),
-                ),
-              if (account.isWallet)
-                const PopupMenuItem(
-                  value: 'wallet',
-                  child: Text('Wallet details…'),
-                ),
-              const PopupMenuItem(value: 'type', child: Text('Change type…')),
-              if (account.isCash &&
-                  context.read<FinanceProvider>().defaultCashAccount?.id !=
-                      account.id)
-                const PopupMenuItem(
-                  value: 'atm',
-                  child: Text('Use for ATM withdrawals'),
-                ),
-              if (account.type == AccountType.savings)
-                const PopupMenuItem(value: 'kind', child: Text('Kind & icon…')),
-              if (account.type == AccountType.savings)
-                const PopupMenuItem(
-                  value: 'goal',
-                  child: Text('Savings goal…'),
-                ),
-              if (account.isCard)
-                const PopupMenuItem(
-                  value: 'limit',
-                  child: Text('Set credit limit…'),
-                ),
-              if (account.isCard)
-                const PopupMenuItem(
-                  value: 'cycle',
-                  child: Text('Statement and due dates…'),
-                ),
-              if (account.isCard)
-                const PopupMenuItem(value: 'rewards', child: Text('Rewards…')),
-              if (account.isCard)
-                const PopupMenuItem(value: 'emi', child: Text('Add EMI plan…')),
-              if (account.isDebitCard)
-                const PopupMenuItem(value: 'draws', child: Text('Draws from…')),
-              // A linked debit card has no balance of its own to set.
-              if (context.read<FinanceProvider>().linkedAccountOf(account) ==
-                  null)
-                PopupMenuItem(
-                  value: 'balance',
-                  child: Text(
-                    account.isCard ? 'Set outstanding…' : 'Set balance…',
+      child: Semantics(
+        button: true,
+        child: Tooltip(
+          message: 'Account options',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(AppRadius.card * 2),
+            onTap: () => _open(context),
+            child: Container(
+              // TextButton's own height and insets, so the two sit level.
+              constraints: const BoxConstraints(minHeight: 40),
+              padding: const EdgeInsets.fromLTRB(12, 8, 16, 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.more_horiz, size: 18, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Text(
+                    'More',
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelLarge?.copyWith(color: scheme.primary),
                   ),
-                ),
-              // A rule between editing the account and ending it: Merge,
-              // Close and Delete each make it go away.
-              const PopupMenuDivider(),
-              const PopupMenuItem(value: 'merge', child: Text('Merge into…')),
-              const PopupMenuItem(value: 'close', child: Text('Close account')),
-              const PopupMenuItem(
-                value: 'delete',
-                child: Text('Delete account'),
+                ],
               ),
-            ],
-      child: Container(
-        // TextButton's own height and insets, so the two sit level.
-        constraints: const BoxConstraints(minHeight: 40),
-        padding: const EdgeInsets.fromLTRB(12, 8, 16, 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.more_horiz, size: 18, color: scheme.primary),
-            const SizedBox(width: 8),
-            Text(
-              'More',
-              style: Theme.of(
-                context,
-              ).textTheme.labelLarge?.copyWith(color: scheme.primary),
             ),
-          ],
+          ),
         ),
       ),
     );
+  }
+
+  /// The account's options as one sheet, the same layout for every type.
+  /// The sheet only names the choice: it closes first, and the choice then
+  /// runs on this card's context. Run from the sheet's own context, a
+  /// dialog would look up a deactivated ancestor and an Undo toast would
+  /// draw under the sheet.
+  Future<void> _open(BuildContext context) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+      ),
+      builder: (_) => AccountActionsSheet(account: account),
+    );
+    if (choice == null || !context.mounted) return;
+    _run(context, choice);
+  }
+
+  void _run(BuildContext context, String choice) {
+    switch (choice) {
+      case 'rename':
+        _rename(context);
+      case 'numbers':
+        showLinkedNumbersSheet(context, account);
+      case 'wallet':
+        showWalletDetailsDialog(context, account);
+      case 'type':
+        _toggleType(context);
+      case 'atm':
+        context.read<FinanceProvider>().setDefaultCash(account.id);
+      case 'draws':
+        pickDrawsFromFlow(context, account);
+      case 'kind':
+        _setKind(context);
+      case 'goal':
+        showSavingsGoalDialog(context, account);
+      case 'limit':
+        _setLimit(context);
+      case 'cycle':
+        showCardCycleDialog(context, account);
+      case 'rewards':
+        openCardRewards(context, account.id);
+      // A card with plans opens the list (it has Add EMI plan); with none,
+      // the editor straight away.
+      case 'emi':
+        // The same test as the row's count, so "None" opens the editor.
+        if (context.read<FinanceProvider>().activeEmiPlans(account).isEmpty) {
+          showEmiPlanEditor(context, card: account);
+        } else {
+          goCockpitEmis(context);
+        }
+      case 'balance':
+        showSetBalanceDialog(context, account);
+      case 'merge':
+        mergeAccountFlow(context, account);
+      case 'close':
+        closeAccountFlow(context, account);
+      case 'reopen':
+        context.read<FinanceProvider>().reopenAccount(account.id);
+      case 'delete':
+        deleteAccountFlow(context, account);
+    }
   }
 
   Future<void> _rename(BuildContext context) async {
@@ -2945,6 +2897,425 @@ class _AccountMenu extends StatelessWidget {
   }
 }
 
+/// One tappable row of [AccountActionsSheet]: [id] is what the sheet
+/// returns, [value] the setting as it stands now (null for a plain action).
+class _ActionRowData {
+  final String id;
+  final IconData icon;
+  final String label;
+  final String? value;
+  const _ActionRowData(this.id, this.icon, this.label, [this.value]);
+}
+
+/// What the account card shows as its figure, with the same getters: a
+/// linked debit card's spend this month, what a credit card owes or holds
+/// in credit (or why it has no figure yet), else the balance. [header]
+/// words it for the line under the name ("owes ₹5,000"); otherwise it is
+/// the Outstanding or Balance row's value.
+String _accountSheetFigure(
+  FinanceProvider finance,
+  Account account, {
+  required bool header,
+}) {
+  if (finance.linkedAccountOf(account) != null) {
+    return '${fmtMoney(finance.accountSpentThisMonth(account))} this month';
+  }
+  if (account.isCard) {
+    final owed = finance.cardDue(account);
+    final String words;
+    if (owed == null) {
+      words =
+          finance.accountProvenance(account).blocker ==
+              OutstandingBlocker.noAlert
+          ? 'No balance yet'
+          : 'Limit needed';
+    } else if (owed > 0.005) {
+      return header ? 'owes ${fmtMoney(owed)}' : fmtMoney(owed);
+    } else if (owed < -0.005) {
+      return header ? 'credit ${fmtMoney(-owed)}' : '${fmtMoney(-owed)} credit';
+    } else {
+      words = 'Nothing due';
+    }
+    return header ? words.toLowerCase() : words;
+  }
+  return fmtMoney(finance.accountBalance(account));
+}
+
+/// "••4417", "••4417 and 2 more", or "None": the bank and card numbers
+/// linked to [account]. Hand-assigned rows (`manual:` keys) are not numbers.
+String _linkedNumbersValue(Account account) {
+  final keys = [
+    for (final k in account.keys)
+      if (!k.startsWith('manual:') && k.contains(':')) k,
+  ]..sort();
+  if (keys.isEmpty) return 'None';
+  final first = '••${keys.first.split(':').last}';
+  return keys.length == 1 ? first : '$first and ${keys.length - 1} more';
+}
+
+/// "18th, due 5th" (the row's label already says Statement and due), one
+/// of the two, or "Not set": a card's days as the day pickers name them.
+String _cardCycleValue(Account card) {
+  final stmt = card.statementDay;
+  final due = card.dueDay;
+  if (stmt != null && due != null) {
+    return '${_dayOrdinal(stmt)}, due ${_dayOrdinal(due)}';
+  }
+  if (stmt != null) return 'Statement ${_dayOrdinal(stmt)}';
+  if (due != null) return 'Due ${_dayOrdinal(due)}';
+  return 'Not set';
+}
+
+/// An account's options, opened from its card's More: a header naming the
+/// account and its figure, the settings in sections with their values, and
+/// Merge, Close and Delete as three equal buttons at the foot. Every type
+/// shows the same layout and adds only the rows it owns. A closed account
+/// shows only Reopen and Delete. Popping returns the chosen row's id; the
+/// card runs it ([_AccountMenu]).
+class AccountActionsSheet extends StatelessWidget {
+  final Account account;
+  const AccountActionsSheet({super.key, required this.account});
+
+  @override
+  Widget build(BuildContext context) {
+    final finance = context.watch<FinanceProvider>();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final acc = finance.accountById(account.id) ?? account;
+    final linkedBank = finance.linkedAccountOf(acc);
+
+    final sections = <(String, List<_ActionRowData>)>[];
+    if (!acc.isClosed) {
+      sections.add((
+        'Account',
+        [
+          _ActionRowData('rename', Icons.edit_outlined, 'Name', acc.name),
+          // Wallets and Cash are entered by hand; no bank number resolves
+          // to one.
+          if (!acc.isWallet && !acc.isCash)
+            _ActionRowData(
+              'numbers',
+              Icons.tag,
+              'Linked numbers',
+              _linkedNumbersValue(acc),
+            ),
+          if (acc.isWallet)
+            _ActionRowData(
+              'wallet',
+              Icons.account_balance_wallet_outlined,
+              'Wallet details',
+              (acc.service?.trim().isNotEmpty ?? false)
+                  ? acc.service!.trim()
+                  : 'Not set',
+            ),
+          _ActionRowData('type', Icons.swap_horiz, 'Type', acc.type.label),
+          if (acc.isDebitCard)
+            _ActionRowData(
+              'draws',
+              Icons.link,
+              'Draws from',
+              linkedBank?.displayName ?? 'Not linked',
+            ),
+          if (acc.isCash && finance.defaultCashAccount?.id != acc.id)
+            const _ActionRowData(
+              'atm',
+              // Not local_atm: it draws a dollar note (replaced in v2.6.0).
+              Icons.atm,
+              'Use for ATM withdrawals',
+            ),
+        ],
+      ));
+      if (acc.isCard) {
+        final estimated = finance.creditLimitIsEstimated(acc)
+            ? finance.accountCreditLimit(acc)
+            : null;
+        final rewards = acc.rewards;
+        final plans = finance.activeEmiPlans(acc).length;
+        sections.add((
+          'Card',
+          [
+            _ActionRowData(
+              'limit',
+              Icons.speed_outlined,
+              'Credit limit',
+              acc.creditLimit != null
+                  ? fmtMoneyTidy(acc.creditLimit!)
+                  : estimated != null
+                  ? 'Estimated ${fmtMoneyTidy(estimated)}'
+                  : 'Not set',
+            ),
+            _ActionRowData(
+              'cycle',
+              Icons.event_outlined,
+              'Statement and due',
+              _cardCycleValue(acc),
+            ),
+            _ActionRowData(
+              'rewards',
+              Icons.redeem_outlined,
+              'Rewards',
+              // Short enough for a phone: the group count, or the base
+              // rate alone when there are no groups.
+              rewards == null
+                  ? 'Not set'
+                  : rewards.groups.isEmpty
+                  ? rewardRateLabel(rewards.unit, rewards.baseRate)
+                  : '${rewards.groups.length} '
+                        '${rewards.groups.length == 1 ? 'group' : 'groups'}',
+            ),
+            _ActionRowData(
+              'emi',
+              Icons.calendar_view_month_outlined,
+              'EMI plans',
+              plans == 0
+                  ? 'None'
+                  : plans == 1
+                  ? '1 plan'
+                  : '$plans plans',
+            ),
+          ],
+        ));
+      }
+      if (acc.type == AccountType.savings) {
+        final goal = acc.goalAmount;
+        sections.add((
+          'Savings',
+          [
+            _ActionRowData(
+              'kind',
+              acc.icon,
+              'Kind & icon',
+              (acc.kind?.trim().isNotEmpty ?? false)
+                  ? acc.kind!.trim()
+                  : AccountType.savings.label,
+            ),
+            _ActionRowData(
+              'goal',
+              Icons.flag_outlined,
+              'Savings goal',
+              goal == null ? 'Not set' : fmtMoneyTidy(goal),
+            ),
+          ],
+        ));
+      }
+      // A linked debit card has no balance of its own to set.
+      if (linkedBank == null) {
+        sections.add((
+          'Money',
+          [
+            _ActionRowData(
+              'balance',
+              Icons.currency_rupee,
+              acc.isCard ? 'Outstanding' : 'Balance',
+              _accountSheetFigure(finance, acc, header: false),
+            ),
+          ],
+        ));
+      }
+    }
+    // A closed account is an archive entry: everything but Reopen and
+    // Delete manages a live account.
+    final buttons = acc.isClosed
+        ? const [('reopen', 'Reopen'), ('delete', 'Delete')]
+        : const [('merge', 'Merge'), ('close', 'Close'), ('delete', 'Delete')];
+
+    final header = Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.15),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              acc.icon,
+              color: categoryGlyphColor(context, scheme.primary),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  acc.displayName,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  // A closed account says so: its figure is out of every
+                  // total and its sheet holds only Reopen and Delete.
+                  '${acc.typeLabel} · '
+                  '${acc.isClosed ? 'closed' : _accountSheetFigure(finance, acc, header: true)}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        Flexible(
+          child: SingleChildScrollView(
+            // The buttons can scroll clear of the system bar.
+            padding: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              16 + MediaQuery.viewPaddingOf(context).bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (title, rows) in sections) ...[
+                  SectionLabel(title),
+                  for (final (i, r) in rows.indexed)
+                    GroupedSurface(
+                      first: i == 0,
+                      last: i == rows.length - 1,
+                      child: _ActionRow(row: r),
+                    ),
+                ],
+                // Merge, Close and Delete each make the account go away:
+                // set apart from the rows that edit it.
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    for (final (i, (id, label)) in buttons.indexed) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          key: ValueKey('account-button-$id'),
+                          style: id == 'delete'
+                              ? OutlinedButton.styleFrom(
+                                  foregroundColor: scheme.error,
+                                )
+                              : null,
+                          onPressed: () => Navigator.pop(context, id),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A row of [AccountActionsSheet]: icon, label, and the value right-aligned
+/// in muted text, cut with an ellipsis when it does not fit. The whole row
+/// taps; TalkBack reads "label, value".
+class _ActionRow extends StatelessWidget {
+  final _ActionRowData row;
+  const _ActionRow({required this.row});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final value = row.value;
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    return Semantics(
+      button: true,
+      label: value == null ? row.label : '${row.label}, $value',
+      excludeSemantics: true,
+      child: InkWell(
+        key: ValueKey('account-row-${row.id}'),
+        onTap: () => Navigator.pop(context, row.id),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpace.card,
+              vertical: 10,
+            ),
+            child: Row(
+              children: [
+                Icon(row.icon, size: 20, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: value == null
+                      ? Text(row.label, style: theme.textTheme.bodyLarge)
+                      // The label keeps its width up to six tenths of the
+                      // row; the value takes what is left and ellipsizes.
+                      : LayoutBuilder(
+                          builder: (context, box) => Row(
+                            children: [
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: box.maxWidth * 0.6,
+                                ),
+                                child: Text(
+                                  row.label,
+                                  style: theme.textTheme.bodyLarge,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                // An amount is never cut, since a cut
+                                // figure reads as another figure: it
+                                // shrinks to fit, as the card's own does.
+                                // Words wrap to a second line first.
+                                child: value.contains('₹')
+                                    ? FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerRight,
+                                        child: Text(
+                                          value,
+                                          maxLines: 1,
+                                          style: valueStyle,
+                                        ),
+                                      )
+                                    : Text(
+                                        value,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.end,
+                                        style: valueStyle,
+                                      ),
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The account and card numbers (keys) linked to [account], each saying
 /// how it was linked, with Unlink and an add flow. The sheet's own toast
 /// shows Unlink's Undo and the "already linked" note while it stays open.
@@ -3094,8 +3465,9 @@ Future<void> closeAccountFlow(BuildContext context, Account account) async {
     context,
     'Closed "${account.displayName}"',
     () {
+      // Back as it was: no waiting row is tested again by an Undo.
       for (final a in closing) {
-        finance.reopenAccount(a.id);
+        finance.reopenAccount(a.id, retest: false);
       }
     },
     icon: Icons.archive_outlined,

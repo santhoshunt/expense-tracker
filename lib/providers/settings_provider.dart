@@ -430,8 +430,10 @@ class SettingsProvider extends ChangeNotifier {
           AppPalette.standard,
       AppPalette.standard,
     );
-    // Once, after the palette is known: coral stops being the default.
-    if (prefs.getBool(_kAccentAzureMigrated) != true) {
+    // Once, after the palette is known: coral stops being the default. A
+    // flag of the wrong type reads as not done, as in [startTheme], and is
+    // stored again as a real flag.
+    if (!tryRead(() => prefs.getBool(_kAccentAzureMigrated) == true, false)) {
       _accent = _migrateAccent(_accent, _palette);
       await _persistPref(_kAccentAzureMigrated, (p) async {
         if (p.getInt(_kAccent) != null) {

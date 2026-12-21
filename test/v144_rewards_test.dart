@@ -588,7 +588,7 @@ void main() {
 
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Rewards…'));
+    await tester.tap(find.byKey(const ValueKey('account-row-rewards')));
     await tester.pumpAndSettle();
     expect(find.text('Test card rewards'), findsOneWidget);
     // The unnamed v2.0.x group goes by its categories.

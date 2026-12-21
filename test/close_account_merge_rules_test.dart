@@ -1,11 +1,13 @@
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:expense_tracker/models/account.dart';
 import 'package:expense_tracker/models/transaction.dart';
 import 'package:expense_tracker/providers/finance_provider.dart';
+import 'package:expense_tracker/screens/accounts_screen.dart';
 
 import 'accounts_test_utils.dart';
 
@@ -218,30 +220,60 @@ void main() {
   });
 
   group('account menu position', () {
-    testWidgets('menu near the bottom edge does not move after opening', (
-      tester,
-    ) async {
+    testWidgets('the options sheet lands in one place wherever its button '
+        'sits', (tester) async {
       final p = await loaded();
-      // Three cards put the last menu button in the bottom third of the
-      // 600px test viewport, where the 8-item menu cannot fit below it.
+      // Three cards put the last options button in the bottom third of the
+      // 600px test viewport. The old popup opened beside its button and
+      // was shoved upward there; the sheet must not depend on the button.
       for (var i = 0; i < 3; i++) {
         await p.addAccount(name: 'Bank $i', type: AccountType.bank);
       }
       await tester.pumpWidget(accountsApp(p));
       await tester.pumpAndSettle();
 
+      final sheet = find.byType(AccountActionsSheet);
+      final nameRow = find.byKey(const ValueKey('account-row-rename'));
+
+      /// Opens the sheet from the [which] options button and returns where
+      /// its first row settles, then closes it.
+      Future<Offset> settledFrom(Finder which) async {
+        await tester.ensureVisible(which);
+        await tester.pumpAndSettle();
+        await tester.tap(which);
+        await tester.pumpAndSettle();
+        expect(sheet, findsOneWidget);
+        final at = tester.getTopLeft(nameRow);
+        // Settled means settled: another frame leaves it where it is.
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getTopLeft(nameRow), at);
+        // Every row and button is on screen and takes a tap.
+        for (final key in [
+          'account-row-rename',
+          'account-row-numbers',
+          'account-row-type',
+          'account-row-balance',
+          'account-button-merge',
+          'account-button-close',
+          'account-button-delete',
+        ]) {
+          expect(find.byKey(ValueKey(key)).hitTestable(), findsOneWidget);
+        }
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(sheet, findsNothing);
+        return at;
+      }
+
       // The options button sits inside the open card, under its figures:
-      // scrolled just into view, it lands at the bottom edge.
-      await tester.ensureVisible(find.byTooltip('Account options').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Account options').last);
-      // One frame in: with the stock grow animation the menu used to render
-      // below the button first, then get shoved upward as it grew. It must
-      // now sit at its final position from the first frame.
-      await tester.pump();
-      final firstFrame = tester.getTopLeft(find.text('Rename'));
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(find.text('Rename')), firstFrame);
+      // scrolled just into view, the last one lands at the bottom edge.
+      final fromBottom = await settledFrom(
+        find.byTooltip('Account options').last,
+      );
+      final fromTop = await settledFrom(
+        find.byTooltip('Account options').first,
+      );
+      expect(fromTop, fromBottom);
     });
 
     testWidgets('closed accounts render under their own section header', (

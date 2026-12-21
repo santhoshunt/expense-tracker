@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/account.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
@@ -189,6 +190,34 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     );
   }
 
+  // "Reopen <account>" under Closed accounts: the account's rows are tested
+  // again and those nothing else holds count. Undo closes it again and puts
+  // those rows back in review.
+  Future<void> _reopen(Account account) async {
+    // The account as it stands, close date and paid bill month included,
+    // for an Undo that puts back exactly this. A second tap in the same
+    // frame finds it open already and does nothing.
+    final before = _finance.accountById(account.id);
+    if (before == null || !before.isClosed) return;
+    final reopening = _finance.reopenAccount(account.id);
+    // Taken before the save is awaited: the next confirm replaces them.
+    final released = _finance.takeReleased();
+    await reopening;
+    _offerUndo('Reopened ${account.displayName}', () {
+      // Only what the reopen changed goes back: the close date and the
+      // paid bill month. A number an import linked meanwhile stays.
+      final now = _finance.accountById(account.id) ?? before;
+      _finance.restoreAccount(
+        now.copyWith(
+          closedAt: before.closedAt,
+          billPaidMonth: before.billPaidMonth,
+          clearBillPaidMonth: before.billPaidMonth == null,
+        ),
+      );
+      _finance.restoreEditedTransactions(released);
+    }, icon: Icons.unarchive_outlined);
+  }
+
   Future<void> _discardAll(int count) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -350,6 +379,56 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           ...items,
         ],
       ];
+      // Rows for accounts the user closed: each with its account's name,
+      // then a Reopen button for each of those accounts. Confirm N counts
+      // them on the closed accounts, as the user's own choice.
+      List<Widget> closedGroup() {
+        final held = q.held[HoldReason.closedAccount] ?? const <Tx>[];
+        if (held.isEmpty) return const [];
+        final closed = <String, Account>{};
+        for (final t in held) {
+          final a = _finance.accountForKey(t.acctKey);
+          if (a != null && a.isClosed) closed.putIfAbsent(a.id, () => a);
+        }
+        return [
+          _GroupHeader(
+            name: 'Closed accounts',
+            count: held.length,
+            onConfirm: () => _confirmGroup(held),
+          ),
+          Padding(
+            // Level with the group header's label (16 plus SectionLabel's 4).
+            padding: const EdgeInsets.fromLTRB(20, 0, 16, 4),
+            child: Text(
+              "These arrived for accounts you closed. They don't count until "
+              'you choose.',
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+          for (final tx in held)
+            _ReviewRow(
+              tx: tx,
+              accountName: _finance.accountForKey(tx.acctKey)?.displayName,
+              offerUndo: _offerUndo,
+            ),
+          Padding(
+            // The buttons end where the header's Confirm N ends.
+            padding: const EdgeInsets.fromLTRB(AppSpace.card, 0, 16, 4),
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              children: [
+                for (final a in closed.values)
+                  TextButton(
+                    onPressed: () => _reopen(a),
+                    child: Text('Reopen ${a.displayName}'),
+                  ),
+              ],
+            ),
+          ),
+        ];
+      }
+
       body = ListView(
         padding: EdgeInsets.only(bottom: 16 + navInset),
         children: [
@@ -374,6 +453,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             ...rows(HoldReason.refund),
           ]),
           ...group('Possible duplicates', rows(HoldReason.duplicate)),
+          ...closedGroup(),
           ...group(
             'New account',
             rows(HoldReason.newAccount),
@@ -980,6 +1060,10 @@ class _ReviewRow extends StatelessWidget {
   /// The row whose bank reference holds this one as a possible duplicate
   /// ([ReviewQueue.sameRefAs]), named on a line of its own under the rest.
   final Tx? sameRef;
+
+  /// The account the row is on, shown after its day: rows under Closed
+  /// accounts name theirs.
+  final String? accountName;
   final _OfferUndo offerUndo;
 
   const _ReviewRow({
@@ -987,6 +1071,7 @@ class _ReviewRow extends StatelessWidget {
     required this.offerUndo,
     this.spam = false,
     this.sameRef,
+    this.accountName,
   });
 
   /// "the sender" part of a toast: the SMS sender, or "SMS".
@@ -1023,6 +1108,7 @@ class _ReviewRow extends StatelessWidget {
         spam
             ? fmtDateCompact(DateUtils.dateOnly(tx.date))
             : '${fmtDayHeading(tx.date)}${timed ? ' $time' : ''}',
+        ?accountName,
         if (title != cat.label) cat.label,
       ],
       firstStyle: TextStyle(

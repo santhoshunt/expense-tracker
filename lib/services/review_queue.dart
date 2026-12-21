@@ -4,8 +4,8 @@ import 'transfer_pairing.dart';
 
 /// Why an SMS import waits in review instead of counting at once. A row
 /// with two reasons has the one FinanceProvider tests first: spam, then a
-/// possible duplicate, a possible transfer leg, no account, a new account,
-/// a transfer category, a refund.
+/// possible duplicate, a possible transfer leg, a closed account, no
+/// account, a new account, a transfer category, a refund.
 enum HoldReason {
   /// A suspected spam message.
   spam,
@@ -27,6 +27,10 @@ enum HoldReason {
 
   /// A row on another account could be the other leg of one move.
   transferLeg,
+
+  /// Its account is closed: it counts only once the user reopens the
+  /// account or confirms it.
+  closedAccount,
 
   /// None of the above: a row sent back to review that would count now.
   other,

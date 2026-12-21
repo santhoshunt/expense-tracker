@@ -374,7 +374,13 @@ void main() {
       Future<void> open() async {
         await tester.tap(find.text('More'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Set outstanding…'));
+        final row = find.descendant(
+          of: find.byType(AccountActionsSheet),
+          matching: find.text('Outstanding'),
+        );
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
         await tester.pumpAndSettle();
       }
 
@@ -534,7 +540,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Set balance…'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AccountActionsSheet),
+          matching: find.text('Balance'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextField>(find.byType(TextField)).keyboardType,
@@ -557,7 +568,15 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Set outstanding…'));
+      // The sheet fits at 1.3x text on a narrow screen too.
+      expect(tester.takeException(), isNull);
+      final row = find.descendant(
+        of: find.byType(AccountActionsSheet),
+        matching: find.text('Outstanding'),
+      );
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
       await tester.pumpAndSettle();
       expect(
         find.text('Leave blank to clear it. A minus means the bank owes you.'),

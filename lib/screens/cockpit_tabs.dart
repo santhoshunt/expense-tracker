@@ -153,6 +153,10 @@ class TagsTab extends StatelessWidget {
     final finance = context.watch<FinanceProvider>();
     final summaries = finance.tagSummaries;
     final empty = finance.emptyTags;
+    // By key: a saved tag's spelling can differ from the waiting rows'.
+    final waiting = {
+      for (final e in finance.pendingTagCounts.entries) tagKey(e.key): e.value,
+    };
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     return ListView(
@@ -214,7 +218,15 @@ class TagsTab extends StatelessWidget {
                       color: finance.tagColor(tag) ?? scheme.tertiary,
                     ),
                     title: Text(tag),
-                    subtitle: Text('No payments yet', style: text.bodySmall),
+                    // A tag only imports in review carry: no spend until
+                    // they are confirmed.
+                    subtitle: Text(
+                      switch (waiting[tagKey(tag)]) {
+                        final n? => '$n waiting in review',
+                        null => 'No payments yet',
+                      },
+                      style: text.bodySmall,
+                    ),
                     trailing: rowChevron(context),
                     onTap: () => showTagEditor(context, tag),
                   ),

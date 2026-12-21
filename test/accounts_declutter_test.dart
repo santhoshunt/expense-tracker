@@ -54,12 +54,24 @@ void main() {
     expect(find.text('View transactions').hitTestable(), findsOneWidget);
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
-    expect(find.text('Rename'), findsOneWidget);
-    expect(find.text('Set balance…'), findsOneWidget);
-    expect(find.text('Delete account'), findsOneWidget);
+    final sheet = find.byType(AccountActionsSheet);
+    expect(
+      find.descendant(of: sheet, matching: find.text('Name')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: sheet, matching: find.text('Balance')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: sheet, matching: find.text('Delete')),
+      findsOneWidget,
+    );
 
-    // An item runs as it did from the old menu.
-    await tester.tap(find.text('Set balance…'));
+    // A row runs as the item did from the old menu.
+    await tester.tap(
+      find.descendant(of: sheet, matching: find.text('Balance')),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Current balance'), findsOneWidget);
   });

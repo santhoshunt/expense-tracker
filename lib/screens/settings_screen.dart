@@ -1334,10 +1334,21 @@ class _DataSectionState extends State<_DataSection> {
           if (includeConfig == null) return;
           // Same busy barrier as every other branch: the wipe persists up to
           // seven blobs, and no second action must land mid-write.
-          await _withBusy('Deleting…', () async {
-            await finance.clearAll(includeConfig: includeConfig);
+          final deleted = await _withBusy('Deleting…', () async {
+            final landed = await finance.clearAll(includeConfig: includeConfig);
             await _smsImport.resetLastScan();
+            return landed;
           });
+          // A write that failed leaves old data in storage: the storage
+          // banner shows, and the toast does not say it is gone.
+          if (!deleted) {
+            showAppToastOn(
+              messenger,
+              "Couldn't delete everything. Try again.",
+              tone: AppToastTone.error,
+            );
+            return;
+          }
           showAppToastOn(
             messenger,
             includeConfig
