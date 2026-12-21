@@ -5,6 +5,14 @@ enum ImportRuleKind {
 
   /// The message imports, but flagged for individual review (suspected spam).
   spamSignal,
+
+  /// [ImportRule.pattern] is a DLT sender code ("TMBANK") the user chose to
+  /// import from as a bank. Matched against the sender, never the body.
+  bankSender,
+
+  /// A DLT sender code the user marked "Not a bank": its alerts stay
+  /// skipped and are never suggested again.
+  notBankSender,
 }
 
 /// User-editable import criterion: a case-insensitive substring checked

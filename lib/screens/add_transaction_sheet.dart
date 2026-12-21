@@ -1886,14 +1886,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                   _offerUndo(
                     'Moved ${fmtMoneyTidy(m.bankLegBefore.amount)} to $name',
                     () => finance.undoCashMoves([m]),
-                    icon: Icons.local_atm,
+                    icon: Icons.currency_rupee,
                     tone: AppToastTone.change,
                     closes: true,
                     outer: outer,
                   );
                   _close(navigator, route);
                 },
-          icon: const Icon(Icons.local_atm, size: 18),
+          icon: const Icon(Icons.currency_rupee, size: 18),
           label: const Text('Move to Cash'),
         ),
       ),

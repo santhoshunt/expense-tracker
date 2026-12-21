@@ -150,6 +150,7 @@ class AppNav {
   void Function(int tab)? _setHomeTab;
   void Function(TxFilterRequest request)? _openTransactions;
   VoidCallback? _importSms;
+  void Function(DateTime since)? _importSmsSince;
   VoidCallback? _openReview;
 
   Object? _accountsOwner;
@@ -174,12 +175,14 @@ class AppNav {
     required void Function(int tab) setTab,
     required void Function(TxFilterRequest request) openTransactions,
     VoidCallback? importSms,
+    void Function(DateTime since)? importSmsSince,
     VoidCallback? openReview,
   }) {
     _homeOwner = owner;
     _setHomeTab = setTab;
     _openTransactions = openTransactions;
     _importSms = importSms;
+    _importSmsSince = importSmsSince;
     _openReview = openReview;
   }
 
@@ -191,6 +194,7 @@ class AppNav {
     _setHomeTab = null;
     _openTransactions = null;
     _importSms = null;
+    _importSmsSince = null;
     _openReview = null;
   }
 
@@ -337,6 +341,13 @@ class AppNav {
   void importSms(BuildContext context) {
     _toRoot(context);
     _importSms?.call();
+  }
+
+  /// Home's SMS import over [since]'s day till today, with no range
+  /// question: an incremental scan would not read older messages again.
+  void importSmsSince(BuildContext context, DateTime since) {
+    _toRoot(context);
+    _importSmsSince?.call(since);
   }
 
   /// The review sheet over the Transactions tab, pushed routes closed.

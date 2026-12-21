@@ -302,7 +302,7 @@ class _SmsImportPage extends StatelessWidget {
         FrostedPanel(
           radius: BorderRadius.circular(AppRadius.card),
           child: _TipSwitchTile(
-            icon: Icons.local_atm,
+            icon: Icons.currency_rupee,
             label: 'Move ATM withdrawals to Cash',
             subtitle: atmAuto
                 ? 'Each ATM alert becomes a move from the bank to Cash'

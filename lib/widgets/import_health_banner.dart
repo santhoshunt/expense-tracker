@@ -4,10 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
+import '../screens/app_nav.dart';
 import '../services/import_health.dart';
+import '../services/sms_parser.dart';
 import '../services/sms_source.dart';
 import '../utils/format.dart';
+import '../utils/money_colors.dart';
+import 'undo_snackbar.dart';
 
 /// The Overview's "bank alerts stopped importing" card: a bank whose alerts
 /// look like transactions but cannot be read, or one that alerted regularly
@@ -150,9 +155,31 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
         scannedUntil: _lastScan,
       );
     }
-    final warnings = buildImportWarnings(_health, _silent, now);
-    _report(warnings.isNotEmpty);
-    if (warnings.isEmpty) return const SizedBox.shrink();
+    final all = buildImportWarnings(_health, _silent, now);
+    _report(all.isNotEmpty);
+    if (all.isEmpty) return const SizedBox.shrink();
+    final unknown = [
+      for (final w in all)
+        if (w.kind == ImportWarningKind.unknownSender) w,
+    ];
+    final warnings = [
+      for (final w in all)
+        if (w.kind != ImportWarningKind.unknownSender) w,
+    ];
+    if (unknown.isNotEmpty) {
+      return Column(
+        children: [
+          for (final w in unknown) _UnknownSenderCard(warning: w),
+          if (warnings.isNotEmpty) _warningCard(context, warnings),
+        ],
+      );
+    }
+    return _warningCard(context, warnings);
+  }
+
+  /// The card for unreadable alerts and silent banks, [warnings] most
+  /// urgent first.
+  Widget _warningCard(BuildContext context, List<ImportWarning> warnings) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final first = warnings.first;
@@ -221,6 +248,157 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
                   OutlinedButton(
                     onPressed: () => _dismiss(warnings),
                     child: const Text('Dismiss'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Readable bank alerts skipped because the app does not know their DLT
+/// sender: each payment (date, account, amount), then Import from it, which
+/// scans again from the first one, or Not a bank, never asked again.
+class _UnknownSenderCard extends StatelessWidget {
+  final ImportWarning warning;
+  const _UnknownSenderCard({required this.warning});
+
+  @override
+  Widget build(BuildContext context) {
+    final finance = context.read<FinanceProvider>();
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final code = warning.bank;
+    final rows = <ParsedTxn>[
+      for (final s in (warning.health?.samples ?? const <UnreadSample>[])
+          .reversed)
+        ?SmsTxnParser.skippedAlert(
+          s.sender,
+          s.body,
+          s.at,
+          ignorePhrases: finance.ignorePhrases,
+          spamSignals: finance.spamSignals,
+        ),
+    ];
+    final one = warning.count == 1;
+    final unlisted = warning.count - rows.length;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.account_balance_outlined,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'New bank sender: $code',
+                      style: text.titleMedium,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                one
+                    ? 'This payment was skipped because the app doesn\'t '
+                          'know this sender.'
+                    : 'These payments were skipped because the app doesn\'t '
+                          'know this sender.',
+                style: text.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final t in rows)
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: scheme.outlineVariant),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          // With its time: two on one day otherwise
+                          // differ only by amount.
+                          '${fmtDateCompact(t.date)} · '
+                          '${t.isCard ? 'Card' : 'A/c'} '
+                          '••${t.acctKey!.split(':').last}',
+                          style: text.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${t.type == TxType.income ? '+' : '−'}'
+                        '${fmtMoney(t.amount)}',
+                        style: text.bodyMedium?.copyWith(
+                          color: moneyColor(context, type: t.type),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (unlisted > 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '$unlisted more since ${fmtDate(warning.since)}.',
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: () {
+                      // The parser's list changes before the save lands,
+                      // so the scan below already imports from it. With
+                      // the record full, its oldest alerts were dropped:
+                      // scan all the record keeps.
+                      unawaited(finance.chooseSender(code, bank: true));
+                      AppNav.instance.importSmsSince(
+                        context,
+                        warning.count >= kMaxUnreadTimes
+                            ? DateTime.now().subtract(
+                                const Duration(days: kSilenceGiveUpDays),
+                              )
+                            : warning.since,
+                      );
+                    },
+                    child: Text('Import from $code'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      unawaited(finance.chooseSender(code, bank: false));
+                      showUndoSnackBar(
+                        context,
+                        '$code won\'t be suggested again',
+                        () => finance.clearSenderChoice(code),
+                        icon: Icons.block,
+                        tone: AppToastTone.removal,
+                      );
+                    },
+                    child: const Text('Not a bank'),
                   ),
                 ],
               ),

@@ -177,6 +177,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _index = 0;
   bool _importing = false;
 
+  /// An "Import from <code>" scan asked for while another import ran: it
+  /// runs when that one ends, from the earliest day asked.
+  DateTime? _queuedSince;
+
+  /// The import range question is open: a scan asked for now queues, or
+  /// two would run at once.
+  bool _pickingRange = false;
+
+  void _runQueuedImport() {
+    final queued = _queuedSince;
+    _queuedSince = null;
+    if (queued != null && mounted) unawaited(_importFromSms(since: queued));
+  }
+
   // The Add button folds to its icon while a list scrolls down, so it
   // covers less of the rows; scrolling up or switching tab brings it back.
   bool _fabExtended = true;
@@ -332,6 +346,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       importSms: _smsImport.isSupported
           ? () {
               if (mounted && !_importing) _importFromSms();
+            }
+          : null,
+      importSmsSince: _smsImport.isSupported
+          ? (since) {
+              if (!mounted) return;
+              if (_importing || _pickingRange) {
+                final q = _queuedSince;
+                _queuedSince = q == null || since.isBefore(q) ? since : q;
+                return;
+              }
+              _importFromSms(since: since);
             }
           : null,
       openReview: _openReview,
@@ -1023,7 +1048,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       messenger,
       text,
       () => finance.undoCashMoves(moves),
-      icon: Icons.local_atm,
+      icon: Icons.currency_rupee,
       tone: tone,
     );
   }
@@ -1187,14 +1212,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   static const _titles = ['Dashboard', 'Transactions', 'Accounts'];
 
-  Future<void> _importFromSms() async {
+  /// [since]: scan from that day till today without asking, as after
+  /// "Import from TMBANK" on the Overview.
+  Future<void> _importFromSms({DateTime? since}) async {
     final messenger = ScaffoldMessenger.of(context);
     final finance = context.read<FinanceProvider>();
 
-    final lastScan = await ImportHealth.lastScan();
-    if (!mounted) return;
-    final scan = await askImportRange(context, lastScan: lastScan);
-    if (scan == null) return;
+    final ({Duration? lookback, DateTimeRange? range})? scan;
+    if (since != null) {
+      final now = DateTime.now();
+      scan = (
+        lookback: null,
+        range: DateTimeRange(
+          start: DateTime(since.year, since.month, since.day),
+          end: DateTime(now.year, now.month, now.day),
+        ),
+      );
+    } else {
+      _pickingRange = true;
+      try {
+        final lastScan = await ImportHealth.lastScan();
+        if (!mounted) return;
+        scan = await askImportRange(context, lastScan: lastScan);
+      } finally {
+        _pickingRange = false;
+      }
+    }
+    if (scan == null) {
+      _runQueuedImport();
+      return;
+    }
 
     setState(() => _importing = true);
     try {
@@ -1216,6 +1263,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           );
         }
       } else {
+        // The Overview's skipped alerts from a sender now imported are in:
+        // dropped only once a scan over them ran, so a scan that never
+        // happened leaves them on the card.
+        final from = scan.range?.start;
+        if (since != null && from != null) {
+          await ImportHealth.forgetImported(from);
+        }
         final parts = <String>[];
         if (result.imported > 0) {
           parts.add(importCountsText(result.imported, result.counted));
@@ -1256,6 +1310,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) setState(() => _importing = false);
+      _runQueuedImport();
     }
   }
 
@@ -1522,9 +1577,18 @@ class _StorageWarningBannersState extends State<_StorageWarningBanners> {
           ? jsonEncode(f.setAsideAccountNames)
           : null,
     );
+    final olderCopy = context.select<FinanceProvider, bool>(
+      (f) => f.loadedFromOlderCopy,
+    );
     final others = [
       for (final w in loadWarnings.split(', '))
         if (w.isNotEmpty && w != 'some accounts') w,
+    ].join(', ');
+    // The older copy gets its own sentence: "skipped" would not say the
+    // newest rows are the ones missing.
+    final rest = [
+      for (final w in others.split(', '))
+        if (w.isNotEmpty && !(olderCopy && w == 'some transactions')) w,
     ].join(', ');
     final scheme = Theme.of(context).colorScheme;
     // Plain text on the surface; the red icon carries the warning.
@@ -1556,8 +1620,14 @@ class _StorageWarningBannersState extends State<_StorageWarningBanners> {
             backgroundColor: scheme.surfaceContainerHigh,
             leading: Icon(Icons.error_outline, color: scheme.error),
             content: Text(
-              'Some stored data could not be read and was skipped '
-              '($others). Restore from a backup if needed.',
+              olderCopy
+                  ? 'Transactions were read from an older copy, so the '
+                        'newest ones may be missing.'
+                        '${rest.isEmpty ? '' : ' Other stored data could not '
+                                  'be read and was skipped ($rest).'} '
+                        'Restore from a backup if needed.'
+                  : 'Some stored data could not be read and was skipped '
+                        '($others). Restore from a backup if needed.',
             ),
             actions: [
               TextButton(

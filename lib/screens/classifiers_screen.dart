@@ -1385,6 +1385,13 @@ class _ImportTabState extends State<_ImportTab> {
     final spamRules = rules
         .where((r) => r.kind == ImportRuleKind.spamSignal)
         .toList();
+    final senderRules = rules
+        .where(
+          (r) =>
+              r.kind == ImportRuleKind.bankSender ||
+              r.kind == ImportRuleKind.notBankSender,
+        )
+        .toList();
 
     Widget header(String label) => UppercaseSectionHeader(label);
 
@@ -1424,6 +1431,29 @@ class _ImportTabState extends State<_ImportTab> {
           message: 'No spam signals. Nothing gets flagged for review.',
         ),
       ...spamRules.map((r) => _ImportRuleTile(rule: r)),
+      const _TipHeader(
+        label: 'Bank senders',
+        tip: InfoTip(
+          title: 'Bank senders',
+          message:
+              'Bank SMS come from a sender code such as AD-HDFCBK-S. The app '
+              'knows the big banks\' codes. A code added here imports like '
+              'theirs; one marked "Not a bank" stays skipped and is never '
+              'suggested on the Overview again.',
+        ),
+      ),
+      ...senderRules.map((r) => _SenderRuleTile(rule: r)),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.add),
+            label: const Text('Add bank sender'),
+            onPressed: () => _addBankSender(context),
+          ),
+        ),
+      ),
       Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
         child: Align(
@@ -1659,6 +1689,120 @@ class _ImportRuleTile extends StatelessWidget {
       ),
       // Tap edits, and Delete lives in the editor.
       trailing: rowChevron(context),
+    );
+  }
+}
+
+/// A sender code the user chose: imported as a bank, or not a bank. Delete
+/// forgets the choice, with Undo.
+class _SenderRuleTile extends StatelessWidget {
+  final ImportRule rule;
+  const _SenderRuleTile({required this.rule});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bank = rule.kind == ImportRuleKind.bankSender;
+    final color = bank ? scheme.primary : scheme.onSurfaceVariant;
+    return ListTile(
+      leading: CircleAvatar(
+        backgroundColor: color.withValues(alpha: 0.12),
+        child: Icon(
+          bank ? Icons.account_balance_outlined : Icons.block,
+          color: color,
+          size: 20,
+        ),
+      ),
+      title: Text(rule.pattern),
+      subtitle: Text(
+        bank ? 'Imported as a bank' : 'Not a bank, never suggested',
+      ),
+      trailing: IconButton(
+        tooltip: 'Remove',
+        icon: const Icon(Icons.delete_outline),
+        onPressed: () => _deleteImportRuleWithUndo(context, rule),
+      ),
+    );
+  }
+}
+
+/// Asks for a DLT sender code ("TMBANK" from AD-TMBANK-S) and imports from
+/// it as a bank from the next scan.
+Future<void> _addBankSender(BuildContext context) async {
+  final finance = context.read<FinanceProvider>();
+  final code = await showDialog<String>(
+    context: context,
+    builder: (_) => const _BankSenderDialog(),
+  );
+  if (code == null) return;
+  await finance.chooseSender(code, bank: true);
+}
+
+class _BankSenderDialog extends StatefulWidget {
+  const _BankSenderDialog();
+
+  @override
+  State<_BankSenderDialog> createState() => _BankSenderDialogState();
+}
+
+class _BankSenderDialogState extends State<_BankSenderDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  /// The code typed, whole sender ids accepted ("AD-TMBANK-S" → "TMBANK").
+  /// Only with a hyphen: a bare "TMBANK" also has a sender id's shape, and
+  /// would lose its first two letters as the operator prefix.
+  String get _code {
+    final raw = _ctrl.text.trim().toUpperCase();
+    return raw.contains('-') ? SmsTxnParser.dltCodeOf(raw) ?? raw : raw;
+  }
+
+  String? get _error {
+    final c = _code;
+    if (c.isEmpty) return null;
+    if (!RegExp(r'^[A-Z0-9]{3,9}$').hasMatch(c)) {
+      return '3 to 9 letters or digits, such as TMBANK';
+    }
+    if (SmsTxnParser.senderLooksFinancial('AD-$c')) {
+      return 'SMS from $c already import';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = _error;
+    final valid = _code.isNotEmpty && error == null;
+    return AlertDialog(
+      title: const Text('Add bank sender'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        textCapitalization: TextCapitalization.characters,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          labelText: 'Sender code',
+          hintText: 'TMBANK',
+          helperText: 'The middle part of the sender, as in AD-TMBANK-S',
+          helperMaxLines: 2,
+          errorText: error,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: valid ? () => Navigator.pop(context, _code) : null,
+          child: const Text('Add'),
+        ),
+      ],
     );
   }
 }

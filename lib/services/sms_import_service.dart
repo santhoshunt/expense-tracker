@@ -144,6 +144,24 @@ class SmsImportService {
           body,
           ignorePhrases: ignorePhrases,
         ),
+        unknownSender: false,
+      ));
+    } else if (SmsTxnParser.unknownSenderAlert(
+          sender,
+          body,
+          date,
+          ignorePhrases: ignorePhrases,
+          spamSignals: spamSignals,
+        ) !=
+        null) {
+      // Readable, but from a sender code the app does not know: the
+      // Overview offers to import from it.
+      misses.add((
+        sender: sender,
+        body: body,
+        date: date,
+        droppedButDone: false,
+        unknownSender: true,
       ));
     }
   }

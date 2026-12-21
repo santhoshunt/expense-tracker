@@ -657,7 +657,7 @@ class _AtmSuggestionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final finance = context.read<FinanceProvider>();
     return _SuggestionCard(
-      icon: Icons.local_atm,
+      icon: Icons.currency_rupee,
       kind: '${fmtMoneyTidy(tx.amount)} ATM withdrawal: move it to Cash?',
       sides: [(label: _side(finance, tx), tx: tx)],
       dismissLabel: 'Keep as spending',
@@ -688,7 +688,7 @@ class _AtmSuggestionRow extends StatelessWidget {
             await finance.undoCashMoves([m]);
             if (!wasAuto) await finance.setAtmAutoMove(false);
           },
-          icon: Icons.local_atm,
+          icon: Icons.currency_rupee,
         );
       },
     );

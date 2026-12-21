@@ -557,6 +557,9 @@ class FinanceProvider extends ChangeNotifier {
   @override
   void notifyListeners() {
     _d = _Derived();
+    // Every change to the import rules notifies, so the parser's sender
+    // lists never lag them.
+    _syncSenderLists();
     // Inside a [_batch] the cache still resets at once, so the action reads
     // fresh figures, but listeners hear once, when the action ends.
     final batch = _openBatch;
@@ -1547,6 +1550,13 @@ class FinanceProvider extends ChangeNotifier {
   final List<String> _loadWarnings = [];
   List<String> get loadWarnings => List.unmodifiable(_loadWarnings);
 
+  /// Whether the 'some transactions' warning stands because the ledger was
+  /// read from an older copy (the backup, a temporary file, the copy made
+  /// at the move), so the newest rows may be missing. Gone with the warning.
+  bool get loadedFromOlderCopy =>
+      _fromOlderCopy && _loadWarnings.contains('some transactions');
+  bool _fromOlderCopy = false;
+
   /// Whether the collection [name] loaded whole: it did not fail, and no
   /// entry of it was left out. A step that prunes, links or saves on the
   /// strength of a complete collection runs only then; on a partial one it
@@ -1691,6 +1701,7 @@ class FinanceProvider extends ChangeNotifier {
       // as with a partly read ledger. Added once: a copy that also had
       // rows left out already carries the warning. Its file stays, so no
       // second copy is made.
+      _fromOlderCopy = ledger.stale;
       if (ledger.stale && _loadedWhole('transactions')) {
         _loadWarnings.add('some transactions');
       }
@@ -1759,6 +1770,8 @@ class FinanceProvider extends ChangeNotifier {
           _importRules
             ..clear()
             ..addAll(decoded);
+          // Before any import reads them, notified or not.
+          _syncSenderLists();
         },
         _importRules.clear,
         quarantine: copyOf(_importRulesKey, importRulesRaw),
@@ -5676,7 +5689,7 @@ class FinanceProvider extends ChangeNotifier {
   /// edits do to the schedule. A bill the card already holds a charges row
   /// for on its date gets no second one: a row of this plan, or of a plan
   /// gone from every card with the same amount to the paisa (a plan made
-  /// again). A closed card's bills are dealt with and get no row. Runs
+  /// again). A closed card's bills wait, unmarked, until it is reopened. Runs
   /// where Add it for me reminders post ([postDueReminders]) and after a
   /// plan is saved. Returns the ids of the rows it added.
   Future<List<String>> postDueEmiCharges(DateTime now) async {
@@ -5703,7 +5716,9 @@ class FinanceProvider extends ChangeNotifier {
         );
     for (var ai = 0; ai < _accounts.length; ai++) {
       final card = _accounts[ai];
-      if (!card.isCard || card.emiPlans.isEmpty) continue;
+      // A closed card's plans wait, their bills not marked charged: on
+      // Reopen the months it was closed are added, dated on their bills.
+      if (!card.isCard || card.isClosed || card.emiPlans.isEmpty) continue;
       var plansChanged = false;
       final plans = <EmiPlan>[];
       for (final p in card.emiPlans) {
@@ -5716,9 +5731,7 @@ class FinanceProvider extends ChangeNotifier {
           final amount = _paise(bill.charges);
           // A no-cost EMI's bills have nothing to record, and a bill
           // already recorded (a plan made again, a merge) is not twice.
-          if (card.isClosed ||
-              amount < 0.01 ||
-              alreadyThere(card.id, p, bill.date, amount)) {
+          if (amount < 0.01 || alreadyThere(card.id, p, bill.date, amount)) {
             continue;
           }
           final id = _newId();
@@ -6014,6 +6027,55 @@ class FinanceProvider extends ChangeNotifier {
 
     seed(kDefaultIgnorePhrases, ImportRuleKind.ignore);
     seed(kDefaultSpamSignals, ImportRuleKind.spamSignal);
+  }
+
+  /// Hands the [ImportRuleKind.bankSender] and [ImportRuleKind.notBankSender]
+  /// codes to the parser, which every import path and Test a message read.
+  void _syncSenderLists() => SmsTxnParser.setUserSenders(
+    banks: [
+      for (final r in _importRules)
+        if (r.kind == ImportRuleKind.bankSender) r.pattern,
+    ],
+    notBanks: [
+      for (final r in _importRules)
+        if (r.kind == ImportRuleKind.notBankSender) r.pattern,
+    ],
+  );
+
+  /// Imports from DLT sender [code] as a bank from now on ([bank]), or
+  /// never suggests it again. Replaces an earlier choice for the code.
+  Future<void> chooseSender(String code, {required bool bank}) async {
+    final c = code.trim().toUpperCase();
+    _dropSenderChoice(c);
+    _importRules.insert(
+      0,
+      ImportRule(
+        id: _newId(),
+        pattern: c,
+        kind: bank ? ImportRuleKind.bankSender : ImportRuleKind.notBankSender,
+      ),
+    );
+    notifyListeners();
+    await _persist(importRules: true);
+  }
+
+  /// Forgets the choice for [code], so it is suggested again (the undo of
+  /// "Not a bank").
+  Future<void> clearSenderChoice(String code) async {
+    if (!_dropSenderChoice(code.trim().toUpperCase())) return;
+    notifyListeners();
+    await _persist(importRules: true);
+  }
+
+  bool _dropSenderChoice(String code) {
+    final before = _importRules.length;
+    _importRules.removeWhere(
+      (r) =>
+          (r.kind == ImportRuleKind.bankSender ||
+              r.kind == ImportRuleKind.notBankSender) &&
+          r.pattern.toUpperCase() == code,
+    );
+    return _importRules.length != before;
   }
 
   /// Import rules only gate future scans — no retroactive application.
@@ -11624,8 +11686,22 @@ class FinanceProvider extends ChangeNotifier {
     final ruleIds = _rules.map((r) => r.id).toSet();
     final newRules = [...?importedRules?.where((r) => !ruleIds.contains(r.id))];
     final importRuleIds = _importRules.map((r) => r.id).toSet();
+    // A sender code this phone already chose for keeps its choice, as an
+    // existing entry wins everywhere in a merge: both kept, the bank one
+    // would win over "Not a bank".
+    bool isSender(ImportRule r) =>
+        r.kind == ImportRuleKind.bankSender ||
+        r.kind == ImportRuleKind.notBankSender;
+    final chosenCodes = {
+      for (final r in _importRules)
+        if (isSender(r)) r.pattern.toUpperCase(),
+    };
     final newImportRules = [
-      ...?importedImportRules?.where((r) => !importRuleIds.contains(r.id)),
+      ...?importedImportRules?.where(
+        (r) =>
+            !importRuleIds.contains(r.id) &&
+            !(isSender(r) && !chosenCodes.add(r.pattern.toUpperCase())),
+      ),
     ];
     // Overrides merge per built-in id — an existing device edit wins.
     final newOverrides = <String, TxCategory>{

@@ -355,8 +355,9 @@ void main() {
     final closed = await seeded(closedAt: DateTime(2026, 12, 5));
     expect(await closed.postDueEmiCharges(clock), isEmpty);
     expect(closed.transactions, isEmpty);
-    // Dealt with all the same: reopening never back-fills.
-    expect(stored(closed).chargedThrough, DateTime(2026, 12, 3));
+    // Since v2.6.0 (cards can be closed from the menu) its bills wait,
+    // unmarked: reopening adds them, dated on their bills.
+    expect(stored(closed).chargedThrough, isNull);
 
     // Set up after its last bill: nothing to record.
     final finished = await seeded(

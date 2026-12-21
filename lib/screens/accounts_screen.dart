@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
@@ -2639,13 +2641,7 @@ class _AccountMenu extends StatelessWidget {
               // Close and Delete each make it go away.
               const PopupMenuDivider(),
               const PopupMenuItem(value: 'merge', child: Text('Merge into…')),
-              if (account.type == AccountType.savings ||
-                  account.isWallet ||
-                  account.isCash)
-                const PopupMenuItem(
-                  value: 'close',
-                  child: Text('Close account'),
-                ),
+              const PopupMenuItem(value: 'close', child: Text('Close account')),
               const PopupMenuItem(
                 value: 'delete',
                 child: Text('Delete account'),
@@ -3024,15 +3020,84 @@ Future<void> showLinkedNumbersSheet(BuildContext context, Account account) {
   );
 }
 
-/// No confirm dialog: closing is fully reversible (Reopen / the snackbar),
-/// unlike merge and delete which destroy the account's identity.
-void closeAccountFlow(BuildContext context, Account account) {
+/// Closing is fully reversible (Reopen / the snackbar), unlike merge and
+/// delete which destroy the account's identity, so it asks only when the
+/// close changes figures elsewhere: money still on it leaves Net balance, a
+/// card's EMI plan stops adding charges, and a bank's debit cards close
+/// with it (a debit card's balance is its bank's).
+Future<void> closeAccountFlow(BuildContext context, Account account) async {
   final finance = context.read<FinanceProvider>();
-  finance.closeAccount(account.id);
+  final cards = account.type == AccountType.bank
+      ? [
+          for (final c in finance.linkedCardsOf(account))
+            if (!c.isClosed) c,
+        ]
+      : const <Account>[];
+  final notes = <String>[];
+  if (account.isCard) {
+    final owed = finance.accountOutstanding(account) ?? 0;
+    if (owed > 0.005) {
+      notes.add('It still owes ${fmtMoney(owed)}.');
+    } else if (owed < -0.005) {
+      notes.add('It still has a credit balance of ${fmtMoney(-owed)}.');
+    }
+    if (notes.isNotEmpty) notes.add('Closing leaves it out of Net balance.');
+    if (finance.activeEmiPlans(account).isNotEmpty) {
+      notes.add(
+        'Its EMI charges wait while it is closed and are added when you '
+        'reopen it.',
+      );
+    }
+  } else if (finance.linkedAccountOf(account) == null) {
+    final balance = finance.accountBalance(account);
+    if (balance.abs() > 0.005) {
+      notes.add(
+        'It still shows a balance of ${fmtMoney(balance)}. Closing leaves it '
+        'out of Net balance.',
+      );
+    }
+  }
+  if (cards.isNotEmpty) {
+    notes.add(
+      cards.length == 1
+          ? 'Its debit card "${cards.single.displayName}" closes with it.'
+          : 'Its ${cards.length} debit cards close with it.',
+    );
+  }
+  if (notes.isNotEmpty) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Close "${account.displayName}"?'),
+        content: Text(
+          '${notes.join(' ')}\n\nYou can reopen it from Closed accounts.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Close account'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !context.mounted) return;
+  }
+  final closing = [account, ...cards];
+  for (final a in closing) {
+    unawaited(finance.closeAccount(a.id));
+  }
   showUndoSnackBar(
     context,
     'Closed "${account.displayName}"',
-    () => finance.reopenAccount(account.id),
+    () {
+      for (final a in closing) {
+        finance.reopenAccount(a.id);
+      }
+    },
     icon: Icons.archive_outlined,
     tone: AppToastTone.removal,
   );

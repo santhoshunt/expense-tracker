@@ -235,7 +235,7 @@ List<DueBill> emiChargesDue(FinanceProvider finance, {required DateTime now}) {
   );
   final out = <DueBill>[];
   for (final card in finance.accounts) {
-    // A closed card's bills are dealt with and get no row.
+    // A closed card's bills wait until it is reopened: none is due now.
     if (!card.isCard || card.isClosed) continue;
     for (final plan in card.emiPlans) {
       for (final bill in plan.billsToCharge(monthEnd)) {

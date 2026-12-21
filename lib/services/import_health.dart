@@ -58,15 +58,22 @@ typedef UnreadSample = ({DateTime at, String sender, String body});
 typedef UnreadHit = ({DateTime at, DateTime seen, bool droppedButDone});
 
 /// An alert the parser could not read, as the import hands it over.
+/// [unknownSender]: it reads as a bank alert, but its DLT sender code is not
+/// one the app knows ([SmsTxnParser.unknownSenderAlert]).
 typedef ImportMiss = ({
   String sender,
   String body,
   DateTime date,
   bool droppedButDone,
+  bool unknownSender,
 });
 
 class BankHealth {
+  /// A bank code, or for [unknownSender] the sender's DLT code.
   final String bank;
+
+  /// Readable alerts skipped because the app does not know the sender.
+  final bool unknownSender;
 
   /// Each unreadable alert, oldest first.
   final List<UnreadHit> unread;
@@ -77,6 +84,7 @@ class BankHealth {
 
   const BankHealth({
     required this.bank,
+    this.unknownSender = false,
     this.unread = const [],
     this.samples = const [],
     this.dismissedAt,
@@ -88,12 +96,14 @@ class BankHealth {
     DateTime? dismissedAt,
   }) => BankHealth(
     bank: bank,
+    unknownSender: unknownSender,
     unread: unread ?? this.unread,
     samples: samples ?? this.samples,
     dismissedAt: dismissedAt ?? this.dismissedAt,
   );
 
   Map<String, dynamic> toJson() => {
+    if (unknownSender) 'unknown': 1,
     'unread': [
       for (final u in unread)
         [
@@ -128,6 +138,7 @@ class BankHealth {
     unread.sort((a, b) => a.at.compareTo(b.at));
     return BankHealth(
       bank: bank,
+      unknownSender: json['unknown'] == 1,
       unread: unread,
       samples: [
         for (final s in json['samples'] as List? ?? const [])
@@ -251,9 +262,18 @@ class ImportHealth {
     final cutoff = seenAt.subtract(const Duration(days: kSilenceGiveUpDays));
     var changed = false;
     for (final m in misses) {
-      final bank = SmsTxnParser.dedupBankOf(m.sender);
+      // An unknown sender by its code alone, so "AD-" and "VM-" copies of
+      // one sender are one entry.
+      final bank = m.unknownSender
+          ? SmsTxnParser.dltCodeOf(m.sender) ?? ''
+          : SmsTxnParser.dedupBankOf(m.sender);
       if (bank.isEmpty || m.date.isBefore(cutoff)) continue;
-      final was = banks[bank] ?? BankHealth(bank: bank);
+      // An unreadable alert from a sender once unknown starts afresh: kept
+      // under the old entry it would stay hidden with that card.
+      final old = banks[bank];
+      final was = old != null && old.unknownSender == m.unknownSender
+          ? old
+          : BankHealth(bank: bank, unknownSender: m.unknownSender);
       // Stored to the millisecond.
       final at = DateTime.fromMillisecondsSinceEpoch(
         m.date.millisecondsSinceEpoch,
@@ -301,6 +321,25 @@ class ImportHealth {
     banks[bank] = (banks[bank] ?? BankHealth(bank: bank)).copyWith(
       dismissedAt: now,
     );
+    await _save(ImportHealthState(banks));
+  }
+
+  /// Drops the skipped alerts of senders the user now imports from, once a
+  /// scan from [from] read them again: those from that day on are in the
+  /// ledger. An entry with an earlier alert stays, so its card stays.
+  static Future<void> forgetImported(DateTime from) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final banks = {..._decode(prefs.getString(kImportHealthKey)).banks};
+    final day = DateTime(from.year, from.month, from.day);
+    final before = banks.length;
+    banks.removeWhere(
+      (code, h) =>
+          h.unknownSender &&
+          SmsTxnParser.isUserBankCode(code) &&
+          h.unread.every((u) => !u.at.isBefore(day)),
+    );
+    if (banks.length == before) return;
     await _save(ImportHealthState(banks));
   }
 }
@@ -376,7 +415,7 @@ List<BankSilence> detectSilentBanks(
   return out;
 }
 
-enum ImportWarningKind { unreadable, silent }
+enum ImportWarningKind { unreadable, silent, unknownSender }
 
 class ImportWarning {
   final String bank;
@@ -417,8 +456,30 @@ List<ImportWarning> buildImportWarnings(
 ) {
   final windowStart = now.subtract(const Duration(days: kUnreadWindowDays));
   final out = <ImportWarning>[];
+  final unknown = <ImportWarning>[];
   final seen = <String>{};
   for (final h in health.banks.values) {
+    if (h.unknownSender) {
+      // One is enough, at any age [load] keeps: each was a payment the
+      // import dropped. Gone once marked not a bank. One the user imports
+      // from stays until a scan over its alerts ran ([forgetImported]), so
+      // a scan that never happened can be asked for again.
+      if (h.unread.isEmpty ||
+          (SmsTxnParser.isChosenSender(h.bank) &&
+              !SmsTxnParser.isUserBankCode(h.bank))) {
+        continue;
+      }
+      unknown.add(
+        ImportWarning(
+          bank: h.bank,
+          kind: ImportWarningKind.unknownSender,
+          count: h.unread.length,
+          since: h.unread.first.at,
+          health: h,
+        ),
+      );
+      continue;
+    }
     final dismissed = h.dismissedAt;
     // Seen, not sent, after the dismissal: an alert sent before it but
     // imported later is still news.
@@ -459,7 +520,9 @@ List<ImportWarning> buildImportWarnings(
       ),
     );
   }
-  return out;
+  // First: the one warning with a fix of a tap.
+  unknown.sort((a, b) => b.count.compareTo(a.count));
+  return [...unknown, ...out];
 }
 
 const _bankNames = {
@@ -500,6 +563,7 @@ const _bankNames = {
   'MOBIKW': 'MobiKwik',
   'SLICEIT': 'slice',
   'ONECRD': 'OneCard',
+  'TMBANK': 'TMB',
 };
 
 /// A display name for a [SmsTxnParser.dedupBankOf] code.

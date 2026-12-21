@@ -205,6 +205,7 @@ void main() {
           body: unreadable,
           date: t0,
           droppedButDone: false,
+          unknownSender: false,
         ),
       ], now: t0);
       // A re-scan of the same window, and the alert's notification copy a
@@ -215,12 +216,14 @@ void main() {
           body: unreadable,
           date: t0,
           droppedButDone: false,
+          unknownSender: false,
         ),
         (
           sender: 'HDFC Bank',
           body: unreadable,
           date: t0.add(const Duration(minutes: 1)),
           droppedButDone: false,
+          unknownSender: false,
         ),
       ], now: t0);
       var state = await ImportHealth.load(now: t0);
@@ -232,6 +235,7 @@ void main() {
             body: '$unreadable $i',
             date: t0.add(Duration(minutes: 10 * i)),
             droppedButDone: false,
+            unknownSender: false,
           ),
       ], now: t0);
       state = await ImportHealth.load(now: t0);
@@ -250,6 +254,7 @@ void main() {
           body: 'x' * 1000,
           date: t0,
           droppedButDone: false,
+          unknownSender: false,
         ),
       ], now: t0);
       final h = (await ImportHealth.load(now: t0)).banks['HDFC']!;
@@ -264,6 +269,7 @@ void main() {
           body: unreadable,
           date: DateTime(2026, 6, 1),
           droppedButDone: false,
+          unknownSender: false,
         ),
       ], now: now);
       expect((await ImportHealth.load()).banks, isEmpty);
@@ -277,6 +283,7 @@ void main() {
           body: unreadable,
           date: t0,
           droppedButDone: false,
+          unknownSender: false,
         ),
       ]);
       final finance = FinanceProvider();
@@ -535,7 +542,13 @@ void main() {
   test('loading drops entries past the cutoff', () async {
     final t0 = DateTime(2026, 9, 20);
     await ImportHealth.recordUnreadable([
-      (sender: 'VM-HDFCBK', body: unreadable, date: t0, droppedButDone: false),
+      (
+        sender: 'VM-HDFCBK',
+        body: unreadable,
+        date: t0,
+        droppedButDone: false,
+        unknownSender: false,
+      ),
     ], now: t0);
     final later = t0.add(const Duration(days: kSilenceGiveUpDays + 1));
     final h = (await ImportHealth.load(now: later)).banks['HDFC']!;

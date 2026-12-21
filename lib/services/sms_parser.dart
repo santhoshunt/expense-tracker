@@ -394,17 +394,46 @@ class SmsTxnParser {
 
   /// Bank codes the parser can produce in account keys — the choices offered
   /// when manually linking an account/card number in the Accounts UI.
-  static List<String> get knownBankCodes => _bankCodes.toList()..sort();
+  static List<String> get knownBankCodes =>
+      {..._bankCodes, ..._userBankCodes}.toList()..sort();
+
+  /// DLT codes the user chose to import from ("Import from TMBANK"), and
+  /// codes marked "Not a bank", which are never suggested again. Both match
+  /// a sender's code whole, never by part. Set by FinanceProvider from its
+  /// import rules in every isolate that loads it, so the import, Test a
+  /// message and account keys read one list.
+  static Set<String> _userBankCodes = const {};
+  static Set<String> _notBankCodes = const {};
+
+  static void setUserSenders({
+    required Iterable<String> banks,
+    required Iterable<String> notBanks,
+  }) {
+    _userBankCodes = {for (final c in banks) c.trim().toUpperCase()};
+    _notBankCodes = {for (final c in notBanks) c.trim().toUpperCase()};
+  }
+
+  /// Whether the user already chose for [code]: import from it, or not a
+  /// bank.
+  static bool isChosenSender(String code) {
+    final c = code.trim().toUpperCase();
+    return _userBankCodes.contains(c) || _notBankCodes.contains(c);
+  }
+
+  /// The code inside a DLT sender id ("AD-TMBANK-S" → "TMBANK"), or null
+  /// for a sender of another shape.
+  static String? dltCodeOf(String sender) =>
+      _senderShape.firstMatch(sender.trim())?.group(1)!.toUpperCase();
 
   /// Timestamp rendering for the "Test a message" diagnosis only.
   static final DateFormat _explainFormat = DateFormat('d MMM yyyy, h:mm a');
 
   /// Stage 1 filter: does the sender id look like a bank/payment-app DLT id?
   static bool senderLooksFinancial(String sender) {
-    final m = _senderShape.firstMatch(sender.trim());
-    if (m == null) return false;
-    final code = m.group(1)!.toUpperCase();
-    return _bankCodes.any((b) => code.contains(b) || b.contains(code));
+    final code = dltCodeOf(sender);
+    if (code == null) return false;
+    return _userBankCodes.contains(code) ||
+        _bankCodes.any((b) => code.contains(b) || b.contains(code));
   }
 
   /// Notification-captured (RCS) senders are brand names like "Yes Bank",
@@ -439,6 +468,8 @@ class SmsTxnParser {
     final m = _senderShape.firstMatch(s);
     if (m != null) {
       final code = m.group(1)!.toUpperCase();
+      // Whole, so "VM-" and "AD-" copies of one sender key one account.
+      if (_userBankCodes.contains(code)) return code;
       for (final b in _bankCodes) {
         if (code.contains(b) || b.contains(code)) return b;
       }
@@ -487,8 +518,33 @@ class SmsTxnParser {
     for (final e in brandMap.entries) {
       if (upper.contains(e.key)) return e.value;
     }
-    return upper.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final squash = upper.replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    // A bank the user added, by its display name: the code's letters in
+    // order ("Tamilnad Mercantile Bank" holds T-M-B-A-N-K). Without it a
+    // notification copy keys another bank than its inbox copy, the
+    // duplicate check never pairs them, and both import.
+    // Starting with the code's first letter, so a short code does not
+    // claim another bank whose name merely holds its letters.
+    if (m == null && senderLooksBankBrand(s)) {
+      for (final c in _userBankCodes) {
+        if (squash.startsWith(c[0]) && _inOrder(c, squash)) return c;
+      }
+    }
+    return squash;
   }
+
+  /// Whether every character of [code] appears in [text], in order.
+  static bool _inOrder(String code, String text) {
+    var i = 0;
+    for (var j = 0; j < text.length && i < code.length; j++) {
+      if (text.codeUnitAt(j) == code.codeUnitAt(i)) i++;
+    }
+    return i == code.length;
+  }
+
+  /// Whether [code] is one the user chose to import from as a bank.
+  static bool isUserBankCode(String code) =>
+      _userBankCodes.contains(code.trim().toUpperCase());
 
   /// Whether [sender] is a DLT sender id ("VM-HDFCBK"), as inbox SMS carry;
   /// a messaging app's notification carries a display name instead.
@@ -855,6 +911,69 @@ class SmsTxnParser {
         senderLooksFinancial(sender) ||
         (relaxedSender && senderLooksBankBrand(sender));
     if (!senderOk) return null;
+    return _parseBody(
+      sender,
+      message,
+      smsDate,
+      ignorePhrases: ignorePhrases,
+      spamSignals: spamSignals,
+    );
+  }
+
+  /// A bank alert from a DLT sender the app does not know: [parse] would
+  /// read it if the sender passed, it names an account or card number, and
+  /// it is no promotion. Null for a known sender, a code marked "Not a
+  /// bank", or any other message. The Overview offers to import from it.
+  static ParsedTxn? unknownSenderAlert(
+    String sender,
+    String message,
+    DateTime smsDate, {
+    List<String> ignorePhrases = kDefaultIgnorePhrases,
+    List<String> spamSignals = kDefaultSpamSignals,
+  }) {
+    final code = dltCodeOf(sender);
+    if (code == null ||
+        _notBankCodes.contains(code) ||
+        senderLooksFinancial(sender)) {
+      return null;
+    }
+    return skippedAlert(
+      sender,
+      message,
+      smsDate,
+      ignorePhrases: ignorePhrases,
+      spamSignals: spamSignals,
+    );
+  }
+
+  /// [unknownSenderAlert] past the sender checks: how the Overview card
+  /// lists an alert it kept, also once the user chose to import from it.
+  static ParsedTxn? skippedAlert(
+    String sender,
+    String message,
+    DateTime smsDate, {
+    List<String> ignorePhrases = kDefaultIgnorePhrases,
+    List<String> spamSignals = kDefaultSpamSignals,
+  }) {
+    final t = _parseBody(
+      sender,
+      message,
+      smsDate,
+      ignorePhrases: ignorePhrases,
+      spamSignals: spamSignals,
+    );
+    if (t == null || t.spamSuspect || t.acctKey == null) return null;
+    return t;
+  }
+
+  /// [parse] past its sender check.
+  static ParsedTxn? _parseBody(
+    String sender,
+    String message,
+    DateTime smsDate, {
+    required List<String> ignorePhrases,
+    required List<String> spamSignals,
+  }) {
     final body = _forMatching(message);
     if (!bodyLooksTransactional(body, ignorePhrases: ignorePhrases)) {
       return null;
@@ -1051,8 +1170,14 @@ class SmsTxnParser {
     // scan dropped it.
     final dlt = _senderShape.firstMatch(sender.trim());
     if (!strictOk && dlt != null) {
-      return 'Not imported. Sender code "${dlt.group(1)!.toUpperCase()}" is '
-          'not in the app\'s list of banks, so SMS from it are skipped.';
+      final code = dlt.group(1)!.toUpperCase();
+      if (_notBankCodes.contains(code)) {
+        return 'Not imported. You marked sender code "$code" as not a bank '
+            'under Bank senders in this tab.';
+      }
+      return 'Not imported. Sender code "$code" is not in the app\'s list '
+          'of banks, so SMS from it are skipped. Add it under Bank senders '
+          'in this tab to import from it.';
     }
     if (!strictOk && !brandOk) {
       return 'Not imported. Sender "$sender" is not recognised as a bank or '
