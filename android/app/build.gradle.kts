@@ -24,7 +24,10 @@ val unsignedRelease =
 
 android {
     namespace = "com.fabletest.expense_tracker"
-    compileSdk = flutter.compileSdkVersion
+    // 37, above Flutter 3.50's default of 36: flutter_local_notifications 23
+    // compiles against 37 and needs apps to do the same. Go back to
+    // flutter.compileSdkVersion once that reaches 37.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

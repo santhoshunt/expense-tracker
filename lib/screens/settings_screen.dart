@@ -3,8 +3,6 @@ import 'dart:convert' show utf8;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-// ScrollCacheExtent is not yet re-exported through material.dart.
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';

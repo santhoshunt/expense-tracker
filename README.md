@@ -91,7 +91,7 @@ test/                  Unit and widget tests
 
 ## Build and release
 
-Needs Flutter 3.44 (Dart 3.12) and JDK 17 or later.
+Needs Flutter 3.50 (Dart 3.14) and JDK 17 or later.
 
 ```sh
 flutter pub get

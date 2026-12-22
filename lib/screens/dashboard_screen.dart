@@ -1099,7 +1099,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         icon: Icons.picture_as_pdf_outlined,
       );
     } catch (e) {
-      showAppToastOn(messenger, 'Export failed: $e', tone: AppToastTone.error);
+      // The plugin's exception text is not for the screen.
+      debugPrint('PDF export failed: $e');
+      showAppToastOn(messenger, 'Export failed.', tone: AppToastTone.error);
     }
   }
 

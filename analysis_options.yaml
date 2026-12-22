@@ -9,6 +9,22 @@
 # packages, and plugins designed to encourage good coding practices.
 include: package:flutter_lints/flutter.yaml
 
+# The exclude list was added by Flutter 3.50's pub get migration: it keeps the
+# analyzer out of build output and platform folders.
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+  errors:
+    # Flutter 3.47 deprecated package:flutter/material.dart in favour of the
+    # separate material_ui package, a copy of the library that already
+    # changes some widget behaviour. Moving to it is its own release; until
+    # then this deprecation is the only deprecated_member_use hit (all 286 of
+    # them at the Flutter 3.50.3 upgrade). Remove this line when migrating.
+    deprecated_member_use: ignore
+
 linter:
   # The lint rules applied to this project can be customized in the
   # section below to disable rules from the `package:flutter_lints/flutter.yaml`

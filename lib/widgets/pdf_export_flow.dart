@@ -9,7 +9,7 @@ import 'undo_snackbar.dart';
 
 /// The PDF report export, shared by Settings and the Accounts ⋮ menu: asks
 /// which dates on the export sheet, shows a spinner while the report
-/// builds, then a toast with where it was saved, or why it failed.
+/// builds, then a toast with where it was saved, or that it failed.
 /// Dismissing the sheet exports nothing. With [rangeChosen] the caller's
 /// own sheet already asked (Settings' Export), so [range] is used as given
 /// (null for all).
@@ -39,11 +39,9 @@ Future<void> exportPdfWithRange(
     error = e;
   }
   if (error != null) {
-    showAppToastOn(
-      messenger,
-      'Export failed: $error',
-      tone: AppToastTone.error,
-    );
+    // The plugin's exception text is not for the screen.
+    debugPrint('PDF export failed: $error');
+    showAppToastOn(messenger, 'Export failed.', tone: AppToastTone.error);
   } else if (path != null && path.isNotEmpty) {
     showAppToastOn(
       messenger,
