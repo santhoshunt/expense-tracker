@@ -13,6 +13,7 @@ import '../models/card_rewards.dart';
 import '../models/category_group.dart';
 import '../models/default_rules.dart';
 import '../models/emi_plan.dart';
+import '../models/favourite.dart';
 import '../models/heatmap_filter.dart';
 import '../models/import_rule.dart';
 import '../models/reminder.dart';
@@ -85,8 +86,9 @@ typedef DeletedBudget = ({
 /// in the custom list, pre-delete copies of the rows it moved and of the
 /// reminders it remapped, the rules it removed with their old positions
 /// (ascending), its group, the budgets that listed it, pre-delete copies
-/// of the other legs of moved rows' transfer pairs, and pre-delete copies
-/// of the saved filters a merge pointed at the category the rows moved to.
+/// of the other legs of moved rows' transfer pairs, pre-delete copies of
+/// the saved filters a merge pointed at the category the rows moved to, and
+/// pre-delete copies of the favourites it remapped.
 typedef DeletedCategory = ({
   TxCategory category,
   int index,
@@ -97,6 +99,7 @@ typedef DeletedCategory = ({
   List<Reminder> remindersBefore,
   List<Tx> pairPartners,
   List<SavedFilter> filtersBefore,
+  List<Favourite> favouritesBefore,
 });
 
 /// What [FinanceProvider.deleteGroup] removed, so a snackbar Undo can hand
@@ -487,6 +490,7 @@ class FinanceProvider extends ChangeNotifier {
   static const _tagColorsKey = 'tag_colors_v1';
   static const _tagNamesKey = 'tag_names_v1';
   static const _savedFiltersKey = 'saved_filters_v1';
+  static const _favouritesKey = 'favourites_v1';
   static const _subscriptionPinsKey = 'subscription_pins_v1';
   static const _patternPaidKey = 'pattern_paid_v1';
   static const _remindersKey = 'reminders_v1';
@@ -523,6 +527,10 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Filters saved from the Transactions filters sheet, in the order saved.
   final List<SavedFilter> _savedFilters = [];
+
+  /// Payments saved to start a new entry from, in the order saved; at most
+  /// [kMaxFavourites].
+  final List<Favourite> _favourites = [];
 
   /// Merchants the user marked as subscriptions, by [recurringKeyOf] key.
   final Map<String, SubscriptionCycle> _subscriptionPins = {};
@@ -1911,6 +1919,19 @@ class FinanceProvider extends ChangeNotifier {
         quarantine: copyOf(_savedFiltersKey, savedFiltersRaw),
       );
     }
+    final favouritesRaw = prefs.getString(_favouritesKey);
+    if (favouritesRaw != null) {
+      await _guardedLoad(
+        'favourites',
+        () async {
+          _favourites
+            ..clear()
+            ..addAll(_decodeFavourites(jsonDecode(favouritesRaw)));
+        },
+        _favourites.clear,
+        quarantine: copyOf(_favouritesKey, favouritesRaw),
+      );
+    }
     final pinsRaw = prefs.getString(_subscriptionPinsKey);
     if (pinsRaw != null) {
       await _guardedLoad(
@@ -2940,6 +2961,14 @@ class FinanceProvider extends ChangeNotifier {
         ),
       );
     }
+    if (marks && !_loadWarnings.contains('favourites')) {
+      await saved(
+        prefs.setString(
+          _favouritesKey,
+          jsonEncode(_favourites.map((f) => f.toJson()).toList()),
+        ),
+      );
+    }
     if (marks && !_loadWarnings.contains('subscription marks')) {
       await saved(
         prefs.setString(
@@ -3014,18 +3043,27 @@ class FinanceProvider extends ChangeNotifier {
     return out;
   }
 
-  /// Tolerant decode for saved filters: an entry with no id or name is
-  /// skipped, and so is a second entry with an id already seen.
-  static List<SavedFilter> _decodeSavedFilters(Object? raw) {
+  /// Tolerant decode for saved filters and favourites: an entry [read] hands
+  /// back null for (no id or name) is skipped, and so is a second entry with
+  /// an id already seen.
+  static List<T> _decodeById<T>(
+    Object? raw,
+    T? Function(Object? entry) read,
+    String Function(T item) idOf,
+  ) {
     if (raw is! List) return const [];
-    final out = <SavedFilter>[];
     final seen = <String>{};
-    for (final e in raw) {
-      final filter = SavedFilter.fromJson(e);
-      if (filter != null && seen.add(filter.id)) out.add(filter);
-    }
-    return out;
+    return [
+      for (final e in raw)
+        if (read(e) case final item? when seen.add(idOf(item))) item,
+    ];
   }
+
+  static List<SavedFilter> _decodeSavedFilters(Object? raw) =>
+      _decodeById(raw, SavedFilter.fromJson, (f) => f.id);
+
+  static List<Favourite> _decodeFavourites(Object? raw) =>
+      _decodeById(raw, Favourite.fromJson, (f) => f.id);
 
   /// Tolerant decode for subscription marks: unknown cycles are dropped.
   static Map<String, SubscriptionCycle> _decodePins(Object? raw) {
@@ -4866,7 +4904,9 @@ class FinanceProvider extends ChangeNotifier {
   ///
   /// A saved filter on the deleted category follows its rows to [moveTo].
   /// With no [moveTo] it is left as it is: loading it skips the dead id,
-  /// and an Undo of the delete brings the category back under it.
+  /// and an Undo of the delete brings the category back under it. A
+  /// favourite follows to [moveTo] while that keeps its direction, else to
+  /// the matching "Other".
   ///
   /// Returns what [restoreCategory] needs to undo the delete.
   Future<DeletedCategory> deleteCategory(String id, {String? moveTo}) async {
@@ -4908,6 +4948,10 @@ class FinanceProvider extends ChangeNotifier {
         if (target != null)
           for (final f in _savedFilters)
             if (f.categories.contains(id)) f,
+      ],
+      favouritesBefore: [
+        for (final f in _favourites)
+          if (f.categoryId == id) f,
       ],
     );
     for (var i = 0; i < _transactions.length; i++) {
@@ -4956,6 +5000,14 @@ class FinanceProvider extends ChangeNotifier {
           final moved = {for (final c in f.categories) c == id ? target.id : c};
           return f.copyWith(categories: moved.toList()..sort());
         });
+    final favouriteTarget = target?.type == category.type
+        ? target!.id
+        : category.type == TxType.expense
+        ? 'other_expense'
+        : 'other_income';
+    final favouritesChanged = _editFavourites(
+      (f) => f.categoryId == id ? f.copyWith(categoryId: favouriteTarget) : f,
+    );
     // Rows moved out of the transfer categories are no longer a transfer.
     _clearOrphanPairs();
     notifyListeners();
@@ -4966,7 +5018,7 @@ class FinanceProvider extends ChangeNotifier {
       groups: detached.groups,
       budgets: detached.budgets,
       reminders: remindersChanged,
-      marks: filtersChanged,
+      marks: filtersChanged || favouritesChanged,
     );
     return snapshot;
   }
@@ -4976,7 +5028,7 @@ class FinanceProvider extends ChangeNotifier {
   /// back as their pre-delete copies by id, skipping any deleted meanwhile;
   /// group and budget membership return only into a group or budget still
   /// present. A saved filter the delete moved to another category takes
-  /// its categories back.
+  /// its categories back, and a favourite its category.
   Future<void> restoreCategory(DeletedCategory d) async {
     final id = d.category.id;
     if (allCategories.any((c) => c.id == id)) return;
@@ -5016,6 +5068,11 @@ class FinanceProvider extends ChangeNotifier {
       final before = d.filtersBefore.where((b) => b.id == f.id).firstOrNull;
       return before == null ? f : f.copyWith(categories: before.categories);
     });
+    final favouritesChanged = _editFavourites(
+      (f) => d.favouritesBefore.any((b) => b.id == f.id)
+          ? f.copyWith(categoryId: id)
+          : f,
+    );
     _clearOrphanPairs();
     notifyListeners();
     await _persist(
@@ -5025,7 +5082,7 @@ class FinanceProvider extends ChangeNotifier {
       groups: true,
       budgets: true,
       reminders: true,
-      marks: filtersChanged,
+      marks: filtersChanged || favouritesChanged,
     );
   }
 
@@ -8122,8 +8179,8 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Folds [sourceId] into [targetId]: the target absorbs all of the source's
   /// keys (so its transactions resolve to the target) and the source is
-  /// removed. Transactions are never rewritten. A saved filter or a reminder
-  /// on the source is on the target from then on.
+  /// removed. Transactions are never rewritten. A saved filter, a favourite
+  /// or a reminder on the source is on the target from then on.
   Future<void> mergeAccounts(String sourceId, String targetId) async {
     if (sourceId == targetId) return;
     final si = _accounts.indexWhere((a) => a.id == sourceId);
@@ -8172,6 +8229,9 @@ class FinanceProvider extends ChangeNotifier {
     final filtersChanged = _editSavedFilters(
       (f) => f.accountId == sourceId ? f.copyWith(accountId: targetId) : f,
     );
+    final favouritesChanged = _editFavourites(
+      (f) => f.accountId == sourceId ? f.copyWith(accountId: targetId) : f,
+    );
     // Left on the source, a reminder would point at an account that no
     // longer exists, as importData already avoids for a folded account.
     var remindersChanged = false;
@@ -8184,7 +8244,7 @@ class FinanceProvider extends ChangeNotifier {
     notifyListeners();
     await _persist(
       accounts: true,
-      marks: filtersChanged,
+      marks: filtersChanged || favouritesChanged,
       reminders: remindersChanged,
     );
   }
@@ -8214,8 +8274,16 @@ class FinanceProvider extends ChangeNotifier {
     }
     // Reminders paying from it now add their expenses on no account.
     final reminders = _sanitizeReminders();
+    final favourites = _editFavourites(
+      (f) => f.accountId == id ? f.copyWith(clearAccountId: true) : f,
+    );
     notifyListeners();
-    await _persist(accounts: true, reminders: reminders, tx: txChanged);
+    await _persist(
+      accounts: true,
+      reminders: reminders,
+      tx: txChanged,
+      marks: favourites,
+    );
   }
 
   /// Assigns a transaction to [accountId], moving ONLY that transaction.
@@ -8549,8 +8617,9 @@ class FinanceProvider extends ChangeNotifier {
   /// unless [to] already has one of its own, and so do the budgets on
   /// either tag ([restoreBudgets] undoes that). Saved tags follow the
   /// rename: one [to] in place of the first of them. So do the tags rules
-  /// add ([ClassifierRule.tags]; [restoreRules] undoes that) and the tags
-  /// saved filters hold ([restoreSavedFilters] undoes that).
+  /// add ([ClassifierRule.tags]; [restoreRules] undoes that), the tags
+  /// saved filters hold ([restoreSavedFilters] undoes that) and the tags
+  /// favourites fill in ([restoreFavouriteTags] undoes that).
   Future<List<Tx>> renameTag(String from, String to) async {
     final keys = {tagKey(from), tagKey(to)};
     final fromKey = tagKey(from);
@@ -8582,6 +8651,9 @@ class FinanceProvider extends ChangeNotifier {
     final rulesChanged = _editRuleTags(
       (tags) => [for (final tag in tags) keys.contains(tagKey(tag)) ? to : tag],
     );
+    final favouritesChanged = _editFavouriteTags(
+      (tags) => [for (final tag in tags) keys.contains(tagKey(tag)) ? to : tag],
+    );
     // A saved filter holds tag keys: the old key becomes the new one, once.
     final filtersChanged =
         fromKey != toKey &&
@@ -8598,10 +8670,12 @@ class FinanceProvider extends ChangeNotifier {
         budgetsMoved ||
         savedChanged ||
         rulesChanged ||
-        filtersChanged) {
+        filtersChanged ||
+        favouritesChanged) {
       if (before.isEmpty) notifyListeners();
       await _persist(
-        marks: colourMoved || savedChanged || filtersChanged,
+        marks:
+            colourMoved || savedChanged || filtersChanged || favouritesChanged,
         budgets: budgetsMoved,
         rules: rulesChanged,
       );
@@ -8609,19 +8683,25 @@ class FinanceProvider extends ChangeNotifier {
     return before;
   }
 
-  /// Rewrites every saved filter through [edit], which hands back the
-  /// filter itself when it has nothing to change. Returns whether one
+  /// Rewrites every item of [list] through [edit], which hands back the
+  /// item itself when it has nothing to change. Returns whether one
   /// changed; the caller notifies and persists.
-  bool _editSavedFilters(SavedFilter Function(SavedFilter f) edit) {
+  static bool _editEach<T>(List<T> list, T Function(T item) edit) {
     var changed = false;
-    for (var i = 0; i < _savedFilters.length; i++) {
-      final next = edit(_savedFilters[i]);
-      if (identical(next, _savedFilters[i])) continue;
-      _savedFilters[i] = next;
+    for (var i = 0; i < list.length; i++) {
+      final next = edit(list[i]);
+      if (identical(next, list[i])) continue;
+      list[i] = next;
       changed = true;
     }
     return changed;
   }
+
+  bool _editSavedFilters(SavedFilter Function(SavedFilter f) edit) =>
+      _editEach(_savedFilters, edit);
+
+  bool _editFavourites(Favourite Function(Favourite f) edit) =>
+      _editEach(_favourites, edit);
 
   /// Rewrites the tags every rule adds through [edit], as [_editTags] does
   /// for rows. Returns whether a rule changed; the caller notifies and
@@ -8639,10 +8719,18 @@ class FinanceProvider extends ChangeNotifier {
     return changed;
   }
 
+  /// [_editRuleTags] for the tags favourites fill in.
+  bool _editFavouriteTags(List<String> Function(List<String> tags) edit) =>
+      _editFavourites((f) {
+        final next = normalizeTags(edit(f.tags));
+        return listEquals(next, f.tags) ? f : f.copyWith(tags: next);
+      });
+
   /// Removes tag [tag] from every row that carries it, its colour, the
   /// saved tag and the budgets on it ([restoreBudgets] undoes that), and
-  /// from the tags rules add ([restoreRules] undoes that) and the tags
-  /// saved filters hold ([restoreSavedFilters] undoes that). Their
+  /// from the tags rules add ([restoreRules] undoes that), the tags saved
+  /// filters hold ([restoreSavedFilters] undoes that) and the tags
+  /// favourites fill in ([restoreFavouriteTags] undoes that). Their
   /// alert markers stay, so an Undo does not re-send alerts.
   Future<List<Tx>> deleteTag(String tag) async {
     final k = tagKey(tag);
@@ -8663,6 +8751,12 @@ class FinanceProvider extends ChangeNotifier {
       if (!f.tags.contains(k)) return f;
       return f.copyWith(tags: f.tags.where((x) => x != k).toList());
     });
+    final favouritesChanged = _editFavouriteTags(
+      (tags) => [
+        for (final x in tags)
+          if (tagKey(x) != k) x,
+      ],
+    );
     final before = await _editTags(
       (t) => t.tags.any((x) => tagKey(x) == k),
       (tags) => [
@@ -8674,10 +8768,11 @@ class FinanceProvider extends ChangeNotifier {
         budgetsGone ||
         savedGone ||
         rulesChanged ||
-        filtersChanged) {
+        filtersChanged ||
+        favouritesChanged) {
       if (before.isEmpty) notifyListeners();
       await _persist(
-        marks: hadColour || savedGone || filtersChanged,
+        marks: hadColour || savedGone || filtersChanged || favouritesChanged,
         budgets: budgetsGone,
         rules: rulesChanged,
       );
@@ -8847,6 +8942,54 @@ class FinanceProvider extends ChangeNotifier {
     _savedFilters
       ..clear()
       ..addAll(snapshot);
+    notifyListeners();
+    await _persist(marks: true);
+  }
+
+  // --- Favourites ------------------------------------------------------------
+
+  /// Payments saved to start a new entry from, in the order saved.
+  List<Favourite> get favourites => List.unmodifiable(_favourites);
+
+  /// An id for a favourite about to be saved with [saveFavourite].
+  String newFavouriteId() =>
+      'fav_${DateTime.now().microsecondsSinceEpoch}_${_idSeq++}';
+
+  /// Adds [favourite], or replaces the saved one with the same id in place.
+  /// A new one past [kMaxFavourites] is not added.
+  Future<void> saveFavourite(Favourite favourite) async {
+    final i = _favourites.indexWhere((f) => f.id == favourite.id);
+    if (i != -1) {
+      _favourites[i] = favourite;
+    } else if (_favourites.length < kMaxFavourites) {
+      _favourites.add(favourite);
+    } else {
+      return;
+    }
+    notifyListeners();
+    await _persist(marks: true);
+  }
+
+  Future<void> deleteFavourite(String id) async {
+    final count = _favourites.length;
+    _favourites.removeWhere((f) => f.id == id);
+    if (_favourites.length == count) return;
+    notifyListeners();
+    await _persist(marks: true);
+  }
+
+  /// Puts each favourite's tags back to those in [snapshot] (a [favourites]
+  /// read taken before a tag rename or delete), for that action's Undo. One
+  /// saved, edited or deleted since stays so.
+  Future<void> restoreFavouriteTags(List<Favourite> snapshot) async {
+    final tags = {for (final f in snapshot) f.id: f.tags};
+    final changed = _editFavourites((f) {
+      final before = tags[f.id];
+      return before == null || listEquals(before, f.tags)
+          ? f
+          : f.copyWith(tags: before);
+    });
+    if (!changed) return;
     notifyListeners();
     await _persist(marks: true);
   }
@@ -10681,6 +10824,7 @@ class FinanceProvider extends ChangeNotifier {
       _tagColors.clear();
       _savedTags.clear();
       _savedFilters.clear();
+      _favourites.clear();
       _subscriptionPins.clear();
       _patternPaid.clear();
       setCustomCategories(const []);
@@ -10728,6 +10872,7 @@ class FinanceProvider extends ChangeNotifier {
         _tagColorsKey,
         _tagNamesKey,
         _savedFiltersKey,
+        _favouritesKey,
         _subscriptionPinsKey,
         _patternPaidKey,
       ],
@@ -10824,7 +10969,8 @@ class FinanceProvider extends ChangeNotifier {
     // 'emiPlanId' (a card EMI bill's charges).
     // v38: rows may sit in the built-in `fees` category (Fees & Charges);
     // `setAsideAccounts` (stored accounts that did not load, as stored).
-    'version': _backupVersion,
+    // v39: 'favourites'.
+    'version': backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
     'accounts': _accounts.map((a) => a.toJson()).toList(),
@@ -10856,6 +11002,7 @@ class FinanceProvider extends ChangeNotifier {
     'tagColors': Map<String, int>.from(_tagColors),
     'tagNames': List<String>.from(_savedTags),
     'savedFilters': _savedFilters.map((f) => f.toJson()).toList(),
+    'favourites': _favourites.map((f) => f.toJson()).toList(),
     'subscriptionPins': {
       for (final e in _subscriptionPins.entries) e.key: e.value.name,
     },
@@ -10876,7 +11023,8 @@ class FinanceProvider extends ChangeNotifier {
 
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
-  static const int _backupVersion = 38;
+  @visibleForTesting
+  static const int backupVersion = 39;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.
@@ -10996,7 +11144,7 @@ class FinanceProvider extends ChangeNotifier {
     // smsBody and a non-empty note carries a genuine user note.
     final version = (data['version'] as num?)?.toInt() ?? 0;
     // A newer build's fields would be dropped without a word.
-    if (version > _backupVersion) {
+    if (version > backupVersion) {
       throw const FormatException(
         'This backup was made by a newer version of the app. Update the '
         'app, then restore it.',
@@ -11127,6 +11275,14 @@ class FinanceProvider extends ChangeNotifier {
     final importedSavedFilters = rawSavedFilters is List
         ? _decodeSavedFilters(rawSavedFilters)
         : null;
+    // v39, same absent-means-keep rule.
+    final rawFavourites = data['favourites'];
+    final importedFavourites = rawFavourites is List
+        ? _decodeFavourites(rawFavourites)
+        : null;
+    for (final f in importedFavourites ?? const <Favourite>[]) {
+      notTooLarge(f.amount, 'favourites');
+    }
     final rawPins = data['subscriptionPins'];
     final importedPins = rawPins is Map ? _decodePins(rawPins) : null;
     final rawPatternPaid = data['patternPaid'];
@@ -11248,6 +11404,7 @@ class FinanceProvider extends ChangeNotifier {
           ('tag colours', _tagColorsKey),
           ('tag names', _tagNamesKey),
           ('saved filters', _savedFiltersKey),
+          ('favourites', _favouritesKey),
           ('subscription marks', _subscriptionPinsKey),
           ('payment marks', _patternPaidKey),
         ])
@@ -11267,6 +11424,7 @@ class FinanceProvider extends ChangeNotifier {
         tagColors: Map.of(_tagColors),
         savedTags: List.of(_savedTags),
         savedFilters: List.of(_savedFilters),
+        favourites: List.of(_favourites),
         pins: Map.of(_subscriptionPins),
         patternPaid: Map.of(_patternPaid),
         rules: List.of(_rules),
@@ -11299,6 +11457,7 @@ class FinanceProvider extends ChangeNotifier {
         refillMap(_tagColors, before.tagColors);
         refill(_savedTags, before.savedTags);
         refill(_savedFilters, before.savedFilters);
+        refill(_favourites, before.favourites);
         refillMap(_subscriptionPins, before.pins);
         refillMap(_patternPaid, before.patternPaid);
         refill(_rules, before.rules);
@@ -11392,6 +11551,11 @@ class FinanceProvider extends ChangeNotifier {
           ..clear()
           ..addAll(importedSavedFilters);
       }
+      if (importedFavourites != null) {
+        _favourites
+          ..clear()
+          ..addAll(importedFavourites);
+      }
       if (importedPins != null) {
         _subscriptionPins
           ..clear()
@@ -11447,6 +11611,7 @@ class FinanceProvider extends ChangeNotifier {
           'tag colours' => importedTagColors != null,
           'tag names' => importedTagNames != null,
           'saved filters' => importedSavedFilters != null,
+          'favourites' => importedFavourites != null,
           'subscription marks' => importedPins != null,
           'payment marks' => importedPatternPaid != null,
           _ => false,
@@ -11480,6 +11645,7 @@ class FinanceProvider extends ChangeNotifier {
               importedTagColors != null ||
               importedTagNames != null ||
               importedSavedFilters != null ||
+              importedFavourites != null ||
               importedPins != null ||
               importedPatternPaid != null,
           discards: importedDiscarded != null,
@@ -11518,6 +11684,7 @@ class FinanceProvider extends ChangeNotifier {
         (importedTagColors != null, _tagColorsKey),
         (importedTagNames != null, _tagNamesKey),
         (importedSavedFilters != null, _savedFiltersKey),
+        (importedFavourites != null, _favouritesKey),
         (importedPins != null, _subscriptionPinsKey),
         (importedPatternPaid != null, _patternPaidKey),
       ]) {
@@ -11729,6 +11896,24 @@ class FinanceProvider extends ChangeNotifier {
               ? f.copyWith(accountId: foldedInto[f.accountId])
               : f,
     ];
+    // Favourites merge the same way, up to [kMaxFavourites] in all. One the
+    // device has under another id is skipped, and a different one whose
+    // name is taken gets a number after it.
+    final newFavourites = <Favourite>[];
+    for (var f in importedFavourites ?? const <Favourite>[]) {
+      final have = [..._favourites, ...newFavourites];
+      if (have.length >= kMaxFavourites) break;
+      if (foldedInto.containsKey(f.accountId)) {
+        f = f.copyWith(accountId: foldedInto[f.accountId]);
+      }
+      if (have.any((o) => o.id == f.id || o.sameAs(f))) continue;
+      final taken = {for (final o in have) o.name.toLowerCase()};
+      var name = f.name;
+      for (var n = 2; taken.contains(name.toLowerCase()); n++) {
+        name = '${f.name} $n';
+      }
+      newFavourites.add(f.copyWith(name: name));
+    }
     final newPins = <String, SubscriptionCycle>{
       if (importedPins != null)
         for (final e in importedPins.entries)
@@ -11837,6 +12022,7 @@ class FinanceProvider extends ChangeNotifier {
     _tagColors.addAll(newTagColors);
     _savedTags.addAll(newTagNames);
     _savedFilters.addAll(newSavedFilters);
+    _favourites.addAll(newFavourites);
     _subscriptionPins.addAll(newPins);
     _patternPaid.addAll(newPatternPaid);
     _reminders.addAll(newReminders);
@@ -11861,6 +12047,7 @@ class FinanceProvider extends ChangeNotifier {
         newTagColors.isNotEmpty ||
         newTagNames.isNotEmpty ||
         newSavedFilters.isNotEmpty ||
+        newFavourites.isNotEmpty ||
         newPins.isNotEmpty ||
         newPatternPaid.isNotEmpty ||
         newReminders.isNotEmpty ||
@@ -11893,6 +12080,7 @@ class FinanceProvider extends ChangeNotifier {
             newTagColors.isNotEmpty ||
             newTagNames.isNotEmpty ||
             newSavedFilters.isNotEmpty ||
+            newFavourites.isNotEmpty ||
             newPins.isNotEmpty ||
             newPatternPaid.isNotEmpty,
       );

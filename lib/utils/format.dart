@@ -112,6 +112,35 @@ double? parseAmount(String raw) {
   return v != null && v.isFinite ? v : null;
 }
 
+/// [parseAmount] that also takes a sum: "120+80" reads as 200, rounded to
+/// paise. A leading "+" is a sign and a trailing one is waiting for its next
+/// part ("120+" is 120). Null when a part is missing, negative or not a
+/// number. What [parseAmount] reads on its own stays exactly that.
+double? parseSum(String raw) {
+  final plain = parseAmount(raw);
+  if (plain != null || !raw.contains('+')) return plain;
+  var total = 0.0;
+  for (final part in raw.trim().replaceAll(RegExp(r'^\+|\+$'), '').split('+')) {
+    final v = parseAmount(part);
+    if (v == null || v < 0) return null;
+    total += v;
+  }
+  final paise = total * 100;
+  return paise.isFinite ? paise.round() / 100 : null;
+}
+
+/// The helper line of an amount field holding a sum: "= ₹200"; null when it
+/// holds none.
+String? sumHelper(String text) => switch (parseSum(text)) {
+  final v? when text.contains('+') => '= ${fmtMoneyTidy(v)}',
+  _ => null,
+};
+
+/// An amount field's error for a sum that does not read; null for anything
+/// else.
+String? sumProblem(String text) =>
+    text.contains('+') && parseSum(text) == null ? 'Check the sum' : null;
+
 /// [facts] joined by " · " for a detail line that may wrap: each fact keeps
 /// its words together, and a line breaks only after a dot, so no line
 /// starts with one or splits "3 transactions".

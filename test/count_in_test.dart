@@ -303,7 +303,7 @@ void main() {
         countIn: oct1,
       );
       final data = jsonDecode(jsonEncode(p.exportData()));
-      expect(data['version'], 38);
+      expect(data['version'], FinanceProvider.backupVersion);
       final q = await loaded();
       await q.importData(data as Map<String, dynamic>, replace: true);
       expect(q.transactions.single.countIn, oct1);

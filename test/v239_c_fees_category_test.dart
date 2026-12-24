@@ -101,7 +101,7 @@ void main() {
     expect(p.expenseInMonth(DateTime(2026, 12)), closeTo(row.amount, 0.001));
   });
 
-  test('backups carry version 38, and a restore keeps fees rows', () async {
+  test('backups carry the version, and a restore keeps fees rows', () async {
     final p = FinanceProvider();
     await p.load();
     await p.addTransaction(
@@ -112,7 +112,7 @@ void main() {
       date: DateTime(2026, 12, 5, 10),
     );
     final data = jsonDecode(jsonEncode(p.exportData())) as Map<String, dynamic>;
-    expect(data['version'], 38);
+    expect(data['version'], FinanceProvider.backupVersion);
     final q = FinanceProvider();
     await q.load();
     await q.importData(data, replace: true);

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../models/account.dart';
 import '../models/card_rewards.dart';
+import '../models/favourite.dart';
 import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -21,10 +22,12 @@ import '../widgets/date_time_picker.dart';
 import '../widgets/dialog_expander.dart';
 import '../widgets/editor_sheet.dart';
 import '../widgets/emi_plan_editor.dart';
+import '../widgets/favourites_sheet.dart';
 import '../widgets/grouped_surface.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/motion.dart';
 import '../widgets/picker_sheet.dart';
+import '../widgets/sum_field.dart';
 import '../widgets/tag_input.dart';
 import '../widgets/undo_snackbar.dart';
 import 'app_nav.dart' show reportUnsavedInput;
@@ -33,10 +36,12 @@ import 'card_rewards_page.dart'
 import 'classifiers_screen.dart' show showRuleDialog;
 
 /// What a new entry starts with, for callers that already know (the People
-/// page's "Record repayment", the heatmap's past day). The kind follows the
-/// category.
+/// page's "Record repayment", the heatmap's past day, Add again). The kind
+/// follows the category.
 class TxPrefill {
   final String categoryId;
+
+  /// In ₹, on a points wallet too.
   final double? amount;
 
   /// The payer, on a Repaid to me entry.
@@ -45,13 +50,80 @@ class TxPrefill {
   /// The day it lands on, at the current time of day.
   final DateTime? date;
 
+  /// The moment it lands on, its time kept; wins over [date].
+  final DateTime? exactDate;
+
+  final String payee;
+  final String note;
+  final List<String> tags;
+
+  /// Left out when that account is closed or gone, and [walletCounted] and
+  /// [cashbackOff] with it.
+  final String? accountId;
+  final bool walletCounted;
+  final bool cashbackOff;
+
   const TxPrefill({
     required this.categoryId,
     this.amount,
     this.person,
     this.date,
+    this.exactDate,
+    this.payee = '',
+    this.note = '',
+    this.tags = const [],
+    this.accountId,
+    this.walletCounted = false,
+    this.cashbackOff = false,
   });
+
+  /// [t] again as a new entry dated now: what was paid, to whom, from where
+  /// and how it was labelled. Its dates, alert, links, splits and people
+  /// stay behind.
+  factory TxPrefill.again(Tx t, FinanceProvider finance) => TxPrefill(
+    // Not categoryId: one that is gone reads as Other of the row's direction.
+    categoryId: t.category.id,
+    amount: t.amount,
+    payee: _payeeAgain(t, finance),
+    note: t.note,
+    tags: t.tags,
+    accountId: finance.accountForKey(t.acctKey)?.id,
+    walletCounted: t.walletCounted,
+    cashbackOff: t.cashbackOff,
+  );
+
+  /// [t]'s payee, or the merchant its alert names as the row's title writes
+  /// it; empty when it has neither. The user's own name for the merchant is
+  /// left out while the copy finds it again by itself. Where it would not
+  /// (an apostrophe in the alert keys another merchant than the same words
+  /// typed), the copy takes that name, so both rows are titled alike.
+  static String _payeeAgain(Tx t, FinanceProvider finance) {
+    if (t.payee.trim().isEmpty && alertMerchantOf(t).isEmpty) return '';
+    final payee = rowTitleOf(t) ?? '';
+    final copy = Tx(
+      id: '_copy',
+      type: t.type,
+      categoryId: t.categoryId,
+      amount: t.amount,
+      note: t.note,
+      date: t.date,
+      payee: payee,
+    );
+    final title = finance.rowTitleFor(t) ?? payee;
+    return rowTitleOf(copy, alias: finance.merchantAlias) == title
+        ? payee
+        : title;
+  }
 }
+
+/// Whether [t] can be added again or saved as a favourite: not a row in
+/// review, one still to sort, a leg of a paired transfer, or a friend's
+/// repayment.
+bool canAddAgain(Tx t) =>
+    !t.pending &&
+    t.pairId == null &&
+    t.categoryId != kRepaidToMeCategoryId &&
+    !isToSortCategory(t.categoryId);
 
 /// A host sheet's way to show the edit sheet's Undo offer itself, with the
 /// arguments [showUndoSnackBarOn] takes. The host gives a removal its thud.
@@ -76,6 +148,9 @@ typedef UndoableHost =
 /// [announceAdd] shows "Added ..." with Undo after a new entry saves; a
 /// caller with its own toast for the add (the People page's repayment)
 /// turns it off.
+///
+/// [messenger] takes the toasts fired as the sheet closes in place of
+/// [context]'s own, for Add again, whose sheet has just closed.
 Future<String?> showAddTransactionSheet(
   BuildContext context, {
   Tx? existing,
@@ -83,6 +158,7 @@ Future<String?> showAddTransactionSheet(
   bool income = false,
   bool announceAdd = true,
   UndoableHost? onUndoable,
+  ScaffoldMessengerState? messenger,
 }) {
   // Opening a row that counted at once clears its "new" marker.
   if (existing != null && existing.unseen) {
@@ -90,7 +166,7 @@ Future<String?> showAddTransactionSheet(
   }
   // Toasts fired as the sheet closes go to the caller's messenger: the
   // sheet's own goes with it.
-  final outer = ScaffoldMessenger.maybeOf(context);
+  final outer = messenger ?? ScaffoldMessenger.maybeOf(context);
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -231,10 +307,11 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   String? _initialRewardPick;
   DateTime? _initialRewardPickedAt;
 
-  /// The amount field's text as the sheet opened: an edit on a points
-  /// wallet keeps the stored ₹ unless the points were retyped, so a
-  /// rounded point count can't shift the amount.
-  late final String _initialAmountText;
+  /// What filled the amount field (the edited row, a copied one or a
+  /// favourite): its ₹, and the text and account it went in with. A points
+  /// wallet saves those ₹ unless the points were retyped or the account
+  /// changed, so a rounded point count can't shift the amount.
+  ({double rupees, String text, String? accountId})? _amountSource;
   late final TextEditingController _amountCtrl;
   late final TextEditingController _noteCtrl;
 
@@ -318,6 +395,12 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// Add) minted two rows. Stays true on success; the sheet is closing.
   bool _busy = false;
 
+  /// The amount field was last changed by hand, not by a favourite.
+  bool _amountTyped = false;
+
+  /// The favourite the form was last filled from.
+  Favourite? _filledFrom;
+
   /// The open group, or none. Not part of [_fingerprint]: opening a group
   /// changes nothing.
   _Fold? _open;
@@ -383,7 +466,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final before = _perPoint(finance);
     change();
     final after = _perPoint(finance);
-    final typed = parseAmount(_amountCtrl.text);
+    final typed = parseSum(_amountCtrl.text);
     if (typed == null || before == after) return;
     final rupees = before == null ? typed : typed * before;
     _amountCtrl.text = after == null
@@ -415,7 +498,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// the paise, while a count reads and no one is named.
   void _divideShare() {
     final n = _peopleCount();
-    final total = parseAmount(_amountCtrl.text);
+    final total = parseSum(_amountCtrl.text);
     if (!_isSplit || _people.isNotEmpty || n == null) return;
     if (total == null || total <= 0) return;
     _shareCtrl.text = _paise(total / n).toStringAsFixed(2);
@@ -447,26 +530,25 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final day = prefill?.date;
     _date =
         e?.date ??
+        prefill?.exactDate ??
         (day == null
             ? now
             : DateTime(day.year, day.month, day.day, now.hour, now.minute));
     _countIn = e?.countIn;
     final startAmount = e?.amount ?? prefill?.amount;
-    _amountCtrl = TextEditingController(
-      text: startAmount == null ? '' : startAmount.toStringAsFixed(2),
-    );
+    _amountCtrl = TextEditingController();
     _fromCtrl = TextEditingController(text: e?.repaidBy ?? prefill?.person);
     for (final p in e?.people ?? const <SplitShare>[]) {
       _people.add(
         _PersonEntry(name: p.name, amount: p.amount.toStringAsFixed(2)),
       );
     }
-    _noteCtrl = TextEditingController(text: e?.note ?? '');
-    _payeeCtrl = TextEditingController(text: e?.payee ?? '');
+    _noteCtrl = TextEditingController(text: e?.note ?? prefill?.note);
+    _payeeCtrl = TextEditingController(text: e?.payee ?? prefill?.payee);
     _senderCtrl = TextEditingController(text: e?.sender ?? '');
     _smsCtrl = TextEditingController(text: e?.smsBody ?? '');
     _isSplit = e?.myShare != null;
-    _tags = [...?e?.tags];
+    _tags = [...?e?.tags ?? prefill?.tags];
     _shareCtrl = TextEditingController(
       text: e?.myShare == null ? '' : e!.myShare!.toStringAsFixed(2),
     );
@@ -474,10 +556,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final finance = context.read<FinanceProvider>();
     if (e?.acctKey != null) {
       _accountId = finance.accountForKey(e!.acctKey)?.id;
+    } else {
+      _accountId = _openAccount(finance, prefill?.accountId);
     }
     _initialAccountId = _accountId;
-    _walletCounted = e?.walletCounted ?? false;
-    _earns = !(e?.cashbackOff ?? false);
+    // Both settings belong to the prefilled account and go with it.
+    final kept = _accountId == null ? null : prefill;
+    _walletCounted = e?.walletCounted ?? kept?.walletCounted ?? false;
+    _earns = !(e?.cashbackOff ?? kept?.cashbackOff ?? false);
     // A pick that names no group of the row's card (deleted since) is
     // dropped here, so the sheet opens on the rules and a save clears it.
     final pick = e?.rewardGroup;
@@ -493,13 +579,206 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     }
     _initialRewardPick = _rewardPick;
     _initialRewardPickedAt = _rewardPickedAt;
-    // On a points wallet the field shows points.
-    final perPoint = _perPoint(finance);
-    if (perPoint != null && startAmount != null) {
-      _amountCtrl.text = fmtFieldNumber(startAmount / perPoint);
-    }
-    _initialAmountText = _amountCtrl.text;
+    _fillAmount(finance, startAmount);
     _initialFingerprint = _fingerprint();
+  }
+
+  /// [id] while it names an open account, else null.
+  static String? _openAccount(FinanceProvider finance, String? id) =>
+      finance.openAccounts.any((a) => a.id == id) ? id : null;
+
+  /// Puts [rupees] in the amount field, as points on a points wallet; null
+  /// empties it.
+  void _fillAmount(FinanceProvider finance, double? rupees) {
+    final perPoint = _perPoint(finance);
+    final text = rupees == null
+        ? ''
+        : perPoint == null
+        ? rupees.toStringAsFixed(2)
+        : fmtFieldNumber(rupees / perPoint);
+    _amountCtrl.text = text;
+    _amountSource = rupees == null
+        ? null
+        : (rupees: rupees, text: text, accountId: _accountId);
+  }
+
+  /// An account picked by hand. The wallet and cashback settings a copied
+  /// row or a favourite brought belong to its own account: they stay behind
+  /// on another, and come back with it.
+  void _pickAccountByHand(FinanceProvider finance, String? id) {
+    if (id == _accountId) return;
+    _pickAccount(finance, id);
+    final from = _filledFrom;
+    final prefill = widget.prefill;
+    final own = id != null && id == (from?.accountId ?? prefill?.accountId);
+    if (from?.walletCounted ?? prefill?.walletCounted ?? false) {
+      _walletCounted = own;
+    }
+    if (from?.cashbackOff ?? prefill?.cashbackOff ?? false) _earns = !own;
+  }
+
+  /// Fills the form from [f] and saves nothing. An amount typed by hand
+  /// stays, and so does what the user set in a field [f] leaves empty: only
+  /// what the last favourite put there goes.
+  void _fillFrom(FinanceProvider finance, Favourite f) => setState(() {
+    final last = _filledFrom;
+    void fill(TextEditingController field, String value, String? before) {
+      if (value.isNotEmpty || field.text == before) field.text = value;
+    }
+
+    final category = f.category;
+    _pickKind(
+      finance,
+      category.isTransfer
+          ? _EntryKind.transfer
+          : category.type == TxType.income
+          ? _EntryKind.income
+          : _EntryKind.expense,
+      category.id,
+    );
+    fill(_payeeCtrl, f.payee, last?.payee);
+    fill(_noteCtrl, f.note, last?.note);
+    _tags = [
+      ...normalizeTags([
+        ...f.tags,
+        for (final t in _tags)
+          if (!(last?.tags.contains(t) ?? false)) t,
+      ]),
+    ];
+    // The account before the amount: it decides ₹ or points.
+    final account = _openAccount(finance, f.accountId);
+    if (account != null || _accountId == last?.accountId) {
+      _pickAccount(finance, account);
+      _walletCounted = account != null && f.walletCounted;
+      _earns = account == null || !f.cashbackOff;
+    }
+    if (!_amountTyped || _amountCtrl.text.trim().isEmpty) {
+      _fillAmount(finance, f.amount);
+      _amountTyped = false;
+      _divideShare();
+    }
+    _filledFrom = f;
+  });
+
+  /// Sets the kind and its [categoryId]. Split or not decides ₹ vs points
+  /// on a points wallet; splits are an expense-only concept, and turning
+  /// the split off forgets the people count with it.
+  void _pickKind(FinanceProvider finance, _EntryKind kind, String categoryId) =>
+      _keepAmount(finance, () {
+        _kind = kind;
+        _categoryId = categoryId;
+        if (kind != _EntryKind.expense) {
+          _isSplit = false;
+          _peopleCountCtrl.clear();
+          _shareBeforeCount = null;
+        }
+      });
+
+  /// The favourites on a plain new entry, a tap from filling the form, with
+  /// Edit favourites at the end. One row that scrolls; a long name is cut.
+  List<Widget> _favouriteChips(FinanceProvider finance) {
+    if (isEditing || widget.prefill != null || finance.favourites.isEmpty) {
+      return const [];
+    }
+    return [
+      SingleChildScrollView(
+        key: const ValueKey('favourite-chips'),
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          spacing: 8,
+          children: [
+            for (final f in finance.favourites)
+              ActionChip(
+                key: ValueKey('favourite-${f.id}'),
+                avatar: Icon(f.category.icon, size: 16),
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 140),
+                  child: Text(
+                    f.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                tooltip: 'Fill in ${f.name}',
+                onPressed: () => _fillFrom(finance, f),
+              ),
+            ActionChip(
+              avatar: const Icon(Icons.edit_outlined, size: 16),
+              label: const Text('Edit favourites'),
+              onPressed: () => showFavouritesSheet(context),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+    ];
+  }
+
+  /// Whether the form holds changes not saved yet, saying so: an action on
+  /// the saved row would lose or miss them.
+  bool _saveFirst() {
+    if (_fingerprint() == _initialFingerprint) return false;
+    showAppToast(context, 'Save your changes first');
+    return true;
+  }
+
+  /// Closes this sheet and opens a new entry filled from its row.
+  void _addAgain() {
+    if (_busy || _saveFirst()) return;
+    final finance = context.read<FinanceProvider>();
+    final navigator = Navigator.of(context);
+    final outer = _outerMessenger();
+    final prefill = TxPrefill.again(
+      _live(finance) ?? widget.existing!,
+      finance,
+    );
+    _close(navigator, ModalRoute.of(context));
+    // The navigator's context: this sheet's own goes with it.
+    showAddTransactionSheet(
+      navigator.context,
+      prefill: prefill,
+      onUndoable: widget.onUndoable,
+      messenger: outer,
+    );
+  }
+
+  /// Keeps the saved row's details as a favourite, under a name and with
+  /// the amount to fill or none.
+  Future<void> _saveFavourite() async {
+    if (_busy || _saveFirst()) return;
+    final finance = context.read<FinanceProvider>();
+    if (finance.favourites.length >= kMaxFavourites) {
+      showAppToast(
+        context,
+        'You have $kMaxFavourites favourites, the most there can be. Delete '
+        'one first.',
+      );
+      return;
+    }
+    final tx = _live(finance) ?? widget.existing!;
+    final from = TxPrefill.again(tx, finance);
+    final saved = await showFavouriteDialog(
+      context,
+      Favourite(
+        id: finance.newFavouriteId(),
+        name: finance.rowTitleFor(tx) ?? tx.category.label,
+        categoryId: from.categoryId,
+        type: tx.type,
+        amount: from.amount,
+        payee: from.payee,
+        note: from.note,
+        tags: from.tags,
+        accountId: from.accountId,
+        walletCounted: from.walletCounted,
+        cashbackOff: from.cashbackOff,
+      ),
+      title: 'Save as favourite',
+    );
+    if (saved == null) return;
+    await finance.saveFavourite(saved);
+    if (mounted) {
+      showAppToast(context, 'Saved as a favourite', tone: AppToastTone.success);
+    }
   }
 
   /// Whether the Subscription switch would show on as the sheet opens:
@@ -766,8 +1045,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// Live preview under the "Your share" field: where the fronted remainder
   /// will go. Null (no helper) until both amounts parse and make sense.
   String? _splitHelperText() {
-    final total = parseAmount(_amountCtrl.text);
-    final share = parseAmount(_shareCtrl.text);
+    final total = parseSum(_amountCtrl.text);
+    final share = parseSum(_shareCtrl.text);
     if (total == null || share == null || share < 0 || share >= total) {
       return null;
     }
@@ -781,10 +1060,25 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
   static double _paise(double x) => (x * 100).round() / 100;
 
+  static String _twoDecimals(double x) => x.toStringAsFixed(2);
+
+  /// A share typed by hand replaces the count.
+  void _shareTyped() => setState(() {
+    _peopleCountCtrl.clear();
+    _shareBeforeCount = null;
+  });
+
+  /// Keeps the split field's helper text (the live remainder) and the
+  /// points helper in step while typing; a people count divides the new
+  /// amount.
+  void _amountChanged() => setState(() {
+    _amountTyped = true;
+    _divideShare();
+  });
+
   /// What the people rows add up to so far; rows without a number count 0.
-  double _peopleTotal() => _paise(
-    _people.fold(0.0, (s, p) => s + (parseAmount(p.amount.text) ?? 0)),
-  );
+  double _peopleTotal() =>
+      _paise(_people.fold(0.0, (s, p) => s + (parseSum(p.amount.text) ?? 0)));
 
   /// Adds a "Who owes what" row, named [name] when a suggestion was
   /// tapped (filling an empty row first). The first row on a split that
@@ -803,8 +1097,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       if (_people.isEmpty) {
         // Named people replace the count.
         _peopleCountCtrl.clear();
-        final total = parseAmount(_amountCtrl.text);
-        final share = parseAmount(_shareCtrl.text);
+        final total = parseSum(_amountCtrl.text);
+        final share = parseSum(_shareCtrl.text);
         if (total != null && share != null && share >= 0 && share < total) {
           amount = _paise(total - share).toStringAsFixed(2);
         }
@@ -824,7 +1118,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// Everyone gets the same whole-paise part of the bill, you included;
   /// the paise that don't divide stay with your share.
   void _splitEvenly() {
-    final total = parseAmount(_amountCtrl.text);
+    final total = parseSum(_amountCtrl.text);
     if (total == null || total <= 0 || _people.isEmpty) return;
     final each = (total * 100).round() ~/ (_people.length + 1);
     setState(() {
@@ -869,18 +1163,16 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       return;
     }
     final finance = context.read<FinanceProvider>();
-    final typed = parseAmount(_amountCtrl.text)!;
+    final typed = parseSum(_amountCtrl.text)!;
     final perPoint = _perPoint(finance);
-    // Points are stored as ₹. An edit that left the points and account as
-    // they were keeps the stored ₹, which a rounded count could shift.
-    final unchanged =
-        isEditing &&
-        _accountId == _initialAccountId &&
-        _amountCtrl.text == _initialAmountText;
+    // Points are stored as ₹; see [_amountSource].
+    final source = _amountSource;
     final amount = perPoint == null
         ? typed
-        : unchanged
-        ? widget.existing!.amount
+        : source != null &&
+              source.accountId == _accountId &&
+              source.text == _amountCtrl.text
+        ? source.rupees
         : _paise(typed * perPoint);
     // A transfer has no switch: on a wallet it never counts.
     final onWallet = _wallet(finance) != null && _kind != _EntryKind.transfer;
@@ -889,27 +1181,30 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // on a points wallet is entered in ₹: see [_perPoint].)
     final split = _kind == _EntryKind.expense && _isSplit;
     final tracked = split && _people.isNotEmpty;
-    // A share settled by hand stays settled through the edit.
-    final wasSettled = {
+    // A share settled by hand stays settled through the edit, and keeps
+    // what repayments had paid of it, or they would pay the next bill.
+    final settledPaid = {
       for (final p in widget.existing?.people ?? const <SplitShare>[])
-        if (p.settled) personKey(p.name),
+        if (p.settled) personKey(p.name): p.paid,
     };
     final people = [
       if (tracked)
         for (final p in _people)
           SplitShare(
             name: normalizePersonName(p.name.text),
-            amount: parseAmount(p.amount.text)!,
-            settled: wasSettled.contains(
+            amount: parseSum(p.amount.text)!,
+            settled: settledPaid.containsKey(
               personKey(normalizePersonName(p.name.text)),
             ),
+            // Never more than the new amount: the provider caps it.
+            paid: settledPaid[personKey(normalizePersonName(p.name.text))] ?? 0,
           ),
     ];
     final myShare = !split
         ? null
         : tracked
         ? _paise(amount - _peopleTotal())
-        : parseAmount(_shareCtrl.text);
+        : parseSum(_shareCtrl.text);
     final from = _categoryId == kRepaidToMeCategoryId
         ? normalizePersonName(_fromCtrl.text)
         : '';
@@ -1310,7 +1605,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 : () async {
                     // The same latch as Save and Delete: a second tap
                     // would pop the page beneath.
-                    if (_busy) return;
+                    if (_busy || _saveFirst()) return;
                     setState(() => _busy = true);
                     // Both legs as they are: Undo puts back this exact pair.
                     final before = [tx, ?finance.pairPartnerOf(tx)];
@@ -1542,7 +1837,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       merchant: merchantKey,
       categoryIds: categories,
     );
-    final typed = parseAmount(_amountCtrl.text);
+    final typed = parseSum(_amountCtrl.text);
     final amount = split
         ? finance.rewardAmountOf(e)
         : typed == null || e == null
@@ -1863,7 +2158,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                   // The latch Unpair uses: the move pairs the row and
                   // makes it a transfer, so the sheet closes after it
                   // rather than let Save write the old fields back.
-                  if (_busy) return;
+                  if (_busy || _saveFirst()) return;
                   setState(() => _busy = true);
                   final navigator = Navigator.of(context);
                   final route = ModalRoute.of(context);
@@ -2199,14 +2494,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       // The share is derived, so the over-total check lives on its line.
       FormField<void>(
         validator: (_) {
-          final total = parseAmount(_amountCtrl.text);
+          final total = parseSum(_amountCtrl.text);
           if (total == null) return null;
           return _peopleTotal() > total + 0.005
               ? "People's amounts add up to more than the bill"
               : null;
         },
         builder: (_) {
-          final total = parseAmount(_amountCtrl.text);
+          final total = parseSum(_amountCtrl.text);
           // Live, not only on save: a negative "your share" would read as a
           // bug. The validator's same check blocks the save; its stored
           // errorText would linger after the amounts were fixed.
@@ -2229,10 +2524,27 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   }
 
   /// One person of Who owes what: Name and Owes side by side, or under
-  /// 360dp the Name over the full width with Owes and remove under it, so
-  /// "1,25,000.00" fits.
-  Widget _personRow(_PersonEntry p, int i, Set<String> settled) {
-    final narrow = MediaQuery.sizeOf(context).width < 360;
+  /// 480dp and at large text the Name and remove with Owes over the full
+  /// width under them, so a name and "1,25,000.00" fit, and a sum beside
+  /// its "+".
+  Widget _personRow(_PersonEntry p, int i, Set<String> settled) => SumField(
+    controller: p.amount,
+    onChanged: () => setState(() {}),
+    format: _twoDecimals,
+    builder: (context, focus, plus) =>
+        _personFields(p, i, settled, focus, plus),
+  );
+
+  Widget _personFields(
+    _PersonEntry p,
+    int i,
+    Set<String> settled,
+    FocusNode focus,
+    Widget? plus,
+  ) {
+    final narrow =
+        MediaQuery.sizeOf(context).width < 480 ||
+        MediaQuery.textScalerOf(context).scale(1) > 1.15;
     final name = TextFormField(
       controller: p.name,
       textCapitalization: TextCapitalization.words,
@@ -2255,12 +2567,20 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     );
     final owes = TextFormField(
       controller: p.amount,
+      focusNode: focus,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      decoration: const InputDecoration(labelText: 'Owes', prefixText: '₹ '),
+      decoration: InputDecoration(
+        labelText: 'Owes',
+        prefixText: '₹ ',
+        suffixIcon: plus,
+        helperText: sumHelper(p.amount.text),
+      ),
       onChanged: (_) => setState(() {}),
       validator: (v) {
-        final a = parseAmount(v ?? '');
-        return a == null || a <= 0 ? 'Enter an amount' : null;
+        final a = parseSum(v ?? '');
+        return a == null || a <= 0
+            ? sumProblem(v ?? '') ?? 'Enter an amount'
+            : null;
       },
     );
     final remove = IconButton(
@@ -2273,15 +2593,15 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(padding: const EdgeInsets.only(right: 8), child: name),
-          const SizedBox(height: 8),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(child: owes),
+              Expanded(child: name),
               remove,
             ],
           ),
+          const SizedBox(height: 8),
+          Padding(padding: const EdgeInsets.only(right: 8), child: owes),
         ],
       );
     }
@@ -2479,8 +2799,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               'category';
     String? share;
     if (_kind == _EntryKind.expense && _isSplit) {
-      final total = parseAmount(_amountCtrl.text);
-      final typed = parseAmount(_shareCtrl.text);
+      final total = parseSum(_amountCtrl.text);
+      final typed = parseSum(_shareCtrl.text);
       final mine = _people.isNotEmpty
           ? (total == null ? null : _paise(total - _peopleTotal()))
           : typed;
@@ -2574,31 +2894,34 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         }),
       ),
       const SizedBox(height: 8),
-      TextFormField(
+      SumField(
         controller: _shareCtrl,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        decoration: InputDecoration(
-          labelText: 'Your share',
-          prefixText: '₹ ',
-          helperText: _splitHelperText(),
-          helperMaxLines: 2,
+        onChanged: _shareTyped,
+        format: _twoDecimals,
+        builder: (context, focus, plus) => TextFormField(
+          controller: _shareCtrl,
+          focusNode: focus,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: 'Your share',
+            prefixText: '₹ ',
+            suffixIcon: plus,
+            helperText: sumHelper(_shareCtrl.text) ?? _splitHelperText(),
+            helperMaxLines: 2,
+          ),
+          validator: (v) {
+            final share = parseSum(v ?? '');
+            if (share == null || share < 0) {
+              return sumProblem(v ?? '') ?? 'Enter your share of the bill';
+            }
+            final total = parseSum(_amountCtrl.text);
+            if (total != null && share >= total) {
+              return 'Must be less than the total amount';
+            }
+            return null;
+          },
+          onChanged: (_) => _shareTyped(),
         ),
-        validator: (v) {
-          final share = parseAmount(v ?? '');
-          if (share == null || share < 0) {
-            return 'Enter your share of the bill';
-          }
-          final total = parseAmount(_amountCtrl.text);
-          if (total != null && share >= total) {
-            return 'Must be less than the total amount';
-          }
-          return null;
-        },
-        // A share typed by hand replaces the count.
-        onChanged: (_) => setState(() {
-          _peopleCountCtrl.clear();
-          _shareBeforeCount = null;
-        }),
       ),
       Align(
         alignment: Alignment.centerLeft,
@@ -2649,36 +2972,69 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// reads "−₹" in the error colour, as the row does in the list; the
   /// field sits on the sheet's plain surface, never on a fill. The field
   /// takes the width of what it holds, so the sign and ₹ centre with the
-  /// digits as one figure.
+  /// digits as one figure. A sum's total and the button that adds to it sit
+  /// on their own line under it, so the figure never moves for them.
   Widget _amountField(BuildContext context) {
     final out = isEditing && _kind == _EntryKind.expense;
-    final style = TextStyle(
-      fontSize: AppFigure.hero,
-      fontWeight: FontWeight.w600,
-      color: out ? Theme.of(context).colorScheme.error : null,
-    );
+    final perPoint = _perPoint(context.watch<FinanceProvider>());
     // At most 1.5x: at 2x on a 320dp phone the 30sp figure outgrew the
     // sheet and scrolled out of sight inside its field.
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.5,
-      child: Center(
-        child: IntrinsicWidth(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 160),
-            child: _amountInput(context, out: out, style: style),
-          ),
+      child: SumField(
+        controller: _amountCtrl,
+        onChanged: _amountChanged,
+        format: perPoint == null ? _twoDecimals : fmtFieldNumber,
+        labelled: true,
+        builder: (context, focus, plus) => Column(
+          children: [
+            IntrinsicWidth(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 160),
+                child: _amountInput(
+                  context,
+                  style: TextStyle(
+                    fontSize: _figureSize(_amountCtrl.text),
+                    fontWeight: FontWeight.w600,
+                    color: out ? Theme.of(context).colorScheme.error : null,
+                  ),
+                  out: out,
+                  focus: focus,
+                ),
+              ),
+            ),
+            if (plus != null && perPoint == null)
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  if (sumHelper(_amountCtrl.text) case final total?)
+                    Text(total, style: Theme.of(context).textTheme.titleMedium),
+                  plus,
+                ],
+              ),
+          ],
         ),
       ),
     );
   }
 
+  /// The figure's size: past 8 characters it steps down, so "120+80+45.50"
+  /// shows whole on a 320dp phone at the largest text; past 12 it scrolls
+  /// with its end in view.
+  static double _figureSize(String text) =>
+      AppFigure.hero * 8 / text.length.clamp(8, 12);
+
   Widget _amountInput(
     BuildContext context, {
     required bool out,
     required TextStyle style,
+    required FocusNode focus,
   }) {
     return TextFormField(
       controller: _amountCtrl,
+      focusNode: focus,
       autofocus: !isEditing,
       enabled: !_inSplit,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -2703,19 +3059,20 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           prefixStyle: style,
           errorMaxLines: 2,
           helperMaxLines: 2,
-          helperText: switch (parseAmount(_amountCtrl.text)) {
+          helperText: switch (parseSum(_amountCtrl.text)) {
             final p? => '= ${fmtMoney(p * perPoint)}',
             null => '${fmtPerPoint(perPoint)} each',
           },
         ),
       },
       validator: (v) {
-        // parseAmount, not double.tryParse: people type "1,500".
-        final parsed = parseAmount(v ?? '');
+        // parseSum, not double.tryParse: people type "1,500" and "120+80".
+        final parsed = parseSum(v ?? '');
         if (parsed == null || parsed <= 0) {
-          return _perPoint(context.read<FinanceProvider>()) == null
-              ? 'Enter an amount greater than 0'
-              : 'Enter points greater than 0';
+          return sumProblem(v ?? '') ??
+              (_perPoint(context.read<FinanceProvider>()) == null
+                  ? 'Enter an amount greater than 0'
+                  : 'Enter points greater than 0');
         }
         // Points are stored in ₹: a value that rounds to ₹0
         // would be a row no backup could restore.
@@ -2725,10 +3082,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         }
         return null;
       },
-      // Keeps the split field's helper text (the live remainder)
-      // and the points helper in step while typing; a people count
-      // divides the new amount.
-      onChanged: (_) => setState(_divideShare),
+      onChanged: (_) => _amountChanged(),
     );
   }
 
@@ -2868,11 +3222,29 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// inset, so the footer stays in view while typing.
   Widget _layout(BuildContext context, Widget form) {
     final scheme = Theme.of(context).colorScheme;
+    PopupMenuItem<String> item(String value, IconData icon, String label) =>
+        PopupMenuItem(
+          value: value,
+          enabled: !_busy,
+          child: Row(
+            children: [
+              Icon(icon),
+              const SizedBox(width: 12),
+              Flexible(child: Text(label)),
+            ],
+          ),
+        );
     return EditorSheetBody(
       title: isEditing ? 'Edit transaction' : 'Add transaction',
       menu: !isEditing
           ? null
           : [
+              if (canAddAgain(
+                _live(context.read<FinanceProvider>()) ?? widget.existing!,
+              )) ...[
+                item('again', Icons.control_point_duplicate, 'Add again'),
+                item('favourite', Icons.star_outline, 'Save as favourite'),
+              ],
               PopupMenuItem(
                 value: 'delete',
                 enabled: !_busy,
@@ -2892,7 +3264,11 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
               ),
             ],
       menuTooltip: 'Transaction actions',
-      onMenu: (_) => _delete(),
+      onMenu: (v) => switch (v) {
+        'again' => _addAgain(),
+        'favourite' => _saveFavourite(),
+        _ => _delete(),
+      },
       footerLabel: !isEditing
           ? 'Add'
           : widget.existing!.pending
@@ -2969,6 +3345,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 ..._refundBanners(context),
                 ..._cashMoveBanners(context),
               ],
+              ..._favouriteChips(finance),
               _amountField(context),
               const SizedBox(height: 12),
               // No per-segment icons and no selected checkmark: three
@@ -3008,18 +3385,11 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 ],
                 selected: {_kind},
                 onSelectionChanged: (s) => setState(
-                  // Split or not decides ₹ vs points on a points wallet.
-                  () => _keepAmount(context.read<FinanceProvider>(), () {
-                    _kind = s.first;
-                    _categoryId = _categoriesFor(_kind).first.id;
-                    // Splits are an expense-only concept; turning the
-                    // split off forgets the people count with it.
-                    if (_kind != _EntryKind.expense) {
-                      _isSplit = false;
-                      _peopleCountCtrl.clear();
-                      _shareBeforeCount = null;
-                    }
-                  }),
+                  () => _pickKind(
+                    context.read<FinanceProvider>(),
+                    s.first,
+                    _categoriesFor(s.first).first.id,
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -3160,7 +3530,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                                         ),
                                     ],
                                     onChanged: (v) => setState(
-                                      () => _pickAccount(finance, v),
+                                      () => _pickAccountByHand(finance, v),
                                     ),
                                   ),
                                 // Wallet rows stay out of spending and

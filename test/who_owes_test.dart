@@ -643,7 +643,7 @@ void main() {
       final bill = await dinner(p);
       await repaid(p, 'Priya', 500);
       final data = p.exportData();
-      expect(data['version'], 38);
+      expect(data['version'], FinanceProvider.backupVersion);
 
       final fresh = await loaded();
       await fresh.importData(

@@ -7,6 +7,7 @@ import '../utils/app_theme.dart';
 import '../utils/format.dart';
 import 'editor_sheet.dart';
 import 'picker_sheet.dart';
+import 'sum_field.dart';
 import 'undo_snackbar.dart';
 
 /// Shows a split's Undo offer: the message and what Undo runs.
@@ -124,7 +125,7 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
   static double _paise(double x) => (x * 100).round() / 100;
 
   double get _assigned =>
-      _paise(_parts.fold(0.0, (s, p) => s + (parseAmount(p.amount.text) ?? 0)));
+      _paise(_parts.fold(0.0, (s, p) => s + (parseSum(p.amount.text) ?? 0)));
 
   void _addPart() => setState(() => _parts.add(_Part(null, '')));
 
@@ -144,8 +145,10 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
     final typed = p.amount.text.trim();
     if (p.categoryId == null && typed.isEmpty) return null;
     if (p.categoryId == null) return 'Pick a category';
-    final amount = parseAmount(typed);
-    return amount == null || amount <= 0 ? 'Enter an amount' : null;
+    final amount = parseSum(typed);
+    return amount == null || amount <= 0
+        ? sumProblem(typed) ?? 'Enter an amount'
+        : null;
   }
 
   /// The parts as [FinanceProvider.splitTransaction] takes them, or the
@@ -158,10 +161,7 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
       if (_rowError(p) != null) return (parts: parts, error: null);
       final typed = p.amount.text.trim();
       if (p.categoryId == null && typed.isEmpty) continue;
-      parts.add((
-        categoryId: p.categoryId!,
-        amount: _paise(parseAmount(typed)!),
-      ));
+      parts.add((categoryId: p.categoryId!, amount: _paise(parseSum(typed)!)));
     }
     if (parts.length < 2) {
       return (parts: parts, error: 'Add at least two parts');
@@ -376,7 +376,21 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
     );
   }
 
-  Widget _partFields(_Part p, List<PickerItem<String>> items) {
+  Widget _partFields(_Part p, List<PickerItem<String>> items) => SumField(
+    controller: p.amount,
+    // Not a typed change: a refused Save drops the focus, and the sum
+    // turning into its total must leave the reason standing.
+    onChanged: () => setState(() {}),
+    format: fmtFieldNumber,
+    builder: (context, focus, plus) => _partRowFields(p, items, focus, plus),
+  );
+
+  Widget _partRowFields(
+    _Part p,
+    List<PickerItem<String>> items,
+    FocusNode focus,
+    Widget? plus,
+  ) {
     final category = AppDropdownField<String>(
       label: 'Category',
       value: p.categoryId,
@@ -388,10 +402,13 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
     );
     final amount = TextFormField(
       controller: p.amount,
+      focusNode: focus,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       decoration: InputDecoration(
         labelText: 'Amount',
         prefixText: '₹ ',
+        suffixIcon: plus,
+        helperText: sumHelper(p.amount.text),
         // This part's own problem, under its own field.
         errorText: _showRowErrors ? _rowError(p) : null,
         errorMaxLines: 2,
@@ -405,11 +422,12 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
     );
     return LayoutBuilder(
       builder: (context, box) {
-        // Side by side only on a row of 360dp or more at about normal
+        // Side by side only on a row of 480dp or more at about normal
         // text: in less, Category got "Food & …" (a 360dp phone at 1x)
-        // or a letter or two. Otherwise Category takes its own line, with
-        // Amount and the remove button under it.
-        if (box.maxWidth >= 360 &&
+        // or a letter or two, and Amount no room for a sum beside its
+        // "+". Otherwise Category takes its own line, with Amount and the
+        // remove button under it.
+        if (box.maxWidth >= 480 &&
             MediaQuery.textScalerOf(context).scale(1) <= 1.15) {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,

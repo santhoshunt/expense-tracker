@@ -174,7 +174,7 @@ void main() {
         final t = p.transactions.firstWhere((t) => t.id == id);
         expect(t.payee, 'Kappa Cafe');
         expect(p.rowTitleFor(t), 'Kappa Cafe');
-        expect(p.exportData()['version'], 38);
+        expect(p.exportData()['version'], FinanceProvider.backupVersion);
         // The stored ledger keeps it across a restart.
         final again = await loaded();
         expect(

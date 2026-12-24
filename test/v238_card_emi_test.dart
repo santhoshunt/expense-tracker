@@ -603,7 +603,7 @@ void main() {
         ),
       ]);
       final data = jsonDecode(jsonEncode(source.exportData())) as Map;
-      expect(data['version'], 38);
+      expect(data['version'], FinanceProvider.backupVersion);
       SharedPreferences.setMockInitialValues({});
       final target = FinanceProvider();
       await target.load();

@@ -35,6 +35,7 @@ import '../widgets/status_dot.dart';
 import '../widgets/tag_input.dart';
 import '../widgets/transaction_tile.dart';
 import '../widgets/undo_snackbar.dart';
+import 'add_transaction_sheet.dart';
 import 'app_nav.dart';
 
 enum _Filter { all, income, expense, transfers }
@@ -1267,6 +1268,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                     onDateTime: _bulkDateTime,
                     onTags: _bulkTags,
                     onSubscription: _bulkSubscription,
+                    onAddAgain: switch (_selected.length == 1
+                        ? page.byId[_selected.single]
+                        : null) {
+                      final t? when canAddAgain(t) => () => _addAgain(t),
+                      _ => null,
+                    },
                     // Pairing is a two-row concept — the button only exists at
                     // exactly two selected.
                     onPair: _selected.length == 2 ? _bulkPair : null,
@@ -1965,6 +1972,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       () => finance.restoreTransactions(removed),
       icon: Icons.delete_sweep_outlined,
       tone: AppToastTone.removal,
+    );
+  }
+
+  /// Opens a new entry filled from [t], the one selected row, and ends the
+  /// selection.
+  void _addAgain(Tx t) {
+    setState(() {
+      _selected.clear();
+      _selectMode = false;
+    });
+    showAddTransactionSheet(
+      context,
+      prefill: TxPrefill.again(t, context.read<FinanceProvider>()),
     );
   }
 
@@ -3720,7 +3740,7 @@ class _BulkCountInSheetState extends State<_BulkCountInSheet> {
   }
 }
 
-enum _MoreAction { tags, subscription, dateTime, linkRefund, pair }
+enum _MoreAction { again, tags, subscription, dateTime, linkRefund, pair }
 
 /// The count menu's two entries.
 enum _CountAction { all, none }
@@ -3742,6 +3762,10 @@ class _SelectionBar extends StatelessWidget {
   final VoidCallback onTags;
   final VoidCallback onSubscription;
 
+  /// Null hides the menu item: shown with exactly one row selected that
+  /// [canAddAgain] takes.
+  final VoidCallback? onAddAgain;
+
   /// Null hides the menu item (shown only with exactly two rows selected).
   final VoidCallback? onPair;
 
@@ -3761,6 +3785,7 @@ class _SelectionBar extends StatelessWidget {
     required this.onDateTime,
     required this.onTags,
     required this.onSubscription,
+    required this.onAddAgain,
     required this.onPair,
     required this.onLinkRefund,
     required this.onDelete,
@@ -3870,6 +3895,8 @@ class _SelectionBar extends StatelessWidget {
                 ),
                 onSelected: (v) {
                   switch (v) {
+                    case _MoreAction.again:
+                      onAddAgain?.call();
                     case _MoreAction.tags:
                       onTags();
                     case _MoreAction.subscription:
@@ -3883,6 +3910,13 @@ class _SelectionBar extends StatelessWidget {
                   }
                 },
                 itemBuilder: (_) => [
+                  if (onAddAgain != null)
+                    _item(
+                      _MoreAction.again,
+                      'again',
+                      Icons.control_point_duplicate,
+                      'Add again',
+                    ),
                   _item(_MoreAction.tags, 'tags', Icons.label_outline, 'Tags'),
                   _item(
                     _MoreAction.subscription,

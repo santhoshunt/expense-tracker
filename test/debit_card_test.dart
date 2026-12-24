@@ -599,7 +599,7 @@ void main() {
       );
       await p.linkDebitCard(card, bank);
       final data = jsonDecode(jsonEncode(p.exportData()));
-      expect(data['version'], 38);
+      expect(data['version'], FinanceProvider.backupVersion);
 
       SharedPreferences.setMockInitialValues({});
       final q = await loaded();

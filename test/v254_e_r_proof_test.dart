@@ -214,8 +214,8 @@ void main() {
     expect(find.text('open'), findsOneWidget);
   });
 
-  testWidgets('NOTE: an unsaved note typed before Move is dropped with no '
-      'discard dialog, as Unpair does', (tester) async {
+  testWidgets('FIXED: an unsaved note typed before Move is kept, and the row '
+      'does not move until it is saved', (tester) async {
     final l = await imported();
     await pump(tester, l.p, l.row.id);
     await tester.enterText(
@@ -226,10 +226,10 @@ void main() {
     await tester.ensureVisible(move);
     await tester.tap(move);
     await tester.pumpAndSettle();
-    expect(find.text('Edit transaction'), findsNothing);
-    expect(find.text('Discard changes?'), findsNothing);
-    expect(live(l.p, l.row.id).note, l.row.note);
-    expect(live(l.p, l.row.id).pairId, isNotNull);
+    expect(find.text('Save your changes first'), findsOneWidget);
+    expect(find.text('Edit transaction'), findsOneWidget);
+    expect(find.text('Rent cash for Hollis'), findsOneWidget);
+    expect(live(l.p, l.row.id).pairId, isNull);
   });
 
   // --- 4. Undo -----------------------------------------------------------

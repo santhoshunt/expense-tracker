@@ -162,8 +162,9 @@ Future<void> showTagEditor(
   final colours = finance.tagColorSnapshot;
   final savedBefore = finance.savedTags;
   final budgetsBefore = finance.budgets;
-  // Saved filters holding the tag are rewritten with it.
+  // Saved filters and favourites holding the tag are rewritten with it.
   final filtersBefore = finance.savedFilters;
+  final favouritesBefore = finance.favourites;
   // Rules that add the tag are rewritten with it. Past rows are not
   // re-sorted on Undo: the rows come back from their own snapshot.
   final rulesBefore = finance.rules;
@@ -196,6 +197,7 @@ Future<void> showTagEditor(
         await finance.restoreSavedTags(savedBefore);
         await finance.restoreBudgets(budgetsBefore);
         await finance.restoreSavedFilters(filtersBefore);
+        await finance.restoreFavouriteTags(favouritesBefore);
         await restoreRuleTags();
         onEdited?.call(tag);
       },
@@ -233,6 +235,7 @@ Future<void> showTagEditor(
       await finance.restoreSavedTags(savedBefore);
       await finance.restoreBudgets(budgetsBefore);
       await finance.restoreSavedFilters(filtersBefore);
+      await finance.restoreFavouriteTags(favouritesBefore);
       await restoreRuleTags();
       onEdited?.call(tag);
     },
