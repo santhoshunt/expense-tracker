@@ -46,6 +46,7 @@ enum NoteKind {
   budget('A budget alert'),
   unusual('Unusual spending'),
   priceRise('A price went up'),
+  lowBalance('Low balance'),
   importCheck('A payment needs a check');
 
   const NoteKind(this.hiddenTitle);
@@ -81,12 +82,12 @@ class NotificationService {
   static const _channelName = 'Budget alerts';
 
   /// Every alert on this channel, as Android Settings lists it: payment
-  /// reminders, unusual spending and subscription price rises post here
-  /// too. Android updates the description of an existing channel when it is
-  /// created again.
+  /// reminders, unusual spending, subscription price rises and low balances
+  /// post here too. Android updates the description of an existing channel
+  /// when it is created again.
   static const _channelDescription =
-      'Budget thresholds, unusual spending, payments coming due and '
-      'subscription price rises';
+      'Budget thresholds, unusual spending, payments coming due, '
+      'subscription price rises and low balances';
 
   static const _recapChannelId = 'monthly_recap';
   static const _recapChannelName = 'Monthly recap';

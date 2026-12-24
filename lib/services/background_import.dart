@@ -8,6 +8,7 @@ import 'budget_monitor.dart';
 import 'budget_widget_service.dart';
 import 'home_widgets_service.dart';
 import 'import_checks.dart';
+import 'low_balance_monitor.dart';
 import 'notification_service.dart';
 import 'price_rise_monitor.dart';
 import 'sms_import_service.dart';
@@ -278,7 +279,7 @@ Future<BackgroundImportResult> runBackgroundImport(
   // v1.39.1 these alerts waited for the next open. Each monitor remembers
   // what it sent, so opening the app later never repeats one. The app's
   // own engine passes [checkAlerts] false and runs its own monitors.
-  if (checkAlerts && full && finance.loadWarnings.isEmpty) {
+  if (checkAlerts && full) {
     final allChecked = await runAlertChecks(
       finance,
       settings,
@@ -321,8 +322,8 @@ Future<bool> _fullPassDue(
   }
 }
 
-/// Budget, unusual spending, payment-due and price-rise checks, for an
-/// engine with no Home screen to run them. One failing never stops the others.
+/// Budget, unusual spending, payment-due, price-rise and low balance checks,
+/// for an engine with no Home screen to run them. One failing never stops the others.
 /// [notifications] is the tests' stand-in for the plugin. Returns whether
 /// every check finished without an error; a check whose setting is off
 /// returns at once, which counts as finished.
@@ -355,9 +356,18 @@ Future<bool> runAlertChecks(
         notifications: notifications,
       ).check(finance, settings),
     ),
+    (
+      'Low balance',
+      () => LowBalanceMonitor(
+        notifications: notifications,
+      ).check(finance, settings),
+    ),
   ];
   var allChecked = true;
   for (final (name, run) in checks) {
+    // Low balance knows which load failures matter to it; the rest wait
+    // until everything loads.
+    if (name != 'Low balance' && finance.loadWarnings.isNotEmpty) continue;
     try {
       await run();
     } catch (e) {

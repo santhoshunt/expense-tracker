@@ -98,6 +98,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kHideIncome = 'hide_income_v1';
   static const _kTiltGlow = 'tilt_glow_v1';
   static const _kDismissedPairs = 'pair_dismissed_v1';
+  static const _kIgnoredGaps = 'gap_ignored_v1';
   static const _kCategoryOrder = 'category_order_v1';
   static const _kCategorySort = 'category_sort_v1';
   static const _kYearStart = 'year_start_v1';
@@ -150,6 +151,7 @@ class SettingsProvider extends ChangeNotifier {
   final Map<DashboardPage, DashboardPageLayout> _layouts = {};
   final Map<DashboardSection, bool> _sectionOpen = {};
   Set<String> _dismissedPairs = {};
+  Set<String> _ignoredGaps = {};
   bool _appLock = false;
   bool _hideIncome = false;
   bool _tiltGlow = true;
@@ -233,6 +235,11 @@ class SettingsProvider extends ChangeNotifier {
   /// by pairSuggestionKey (two row ids). Backed up: the judgement is about
   /// the data, not the device.
   Set<String> get dismissedPairSuggestions => Set.unmodifiable(_dismissedPairs);
+
+  /// Differences in a bank's balance the user answered with Ignore, keyed
+  /// by BalanceGap.key (two row ids and the amount). Backed up, as
+  /// [dismissedPairSuggestions] is.
+  Set<String> get ignoredGaps => Set.unmodifiable(_ignoredGaps);
 
   /// Ordering of the add/edit sheet's category picker.
   CategoryOrder get categoryOrder => _categoryOrder;
@@ -404,6 +411,10 @@ class SettingsProvider extends ChangeNotifier {
     _tiltGlow = tryRead(() => prefs.getBool(_kTiltGlow) ?? true, true);
     _dismissedPairs = tryRead(
       () => (prefs.getStringList(_kDismissedPairs) ?? const []).toSet(),
+      <String>{},
+    );
+    _ignoredGaps = tryRead(
+      () => (prefs.getStringList(_kIgnoredGaps) ?? const []).toSet(),
       <String>{},
     );
     _categoryOrder = tryRead(
@@ -583,6 +594,17 @@ class SettingsProvider extends ChangeNotifier {
     await _persistPref(
       _kDismissedPairs,
       (p) => p.setStringList(_kDismissedPairs, _dismissedPairs.toList()),
+    );
+  }
+
+  /// Ignore on a balance difference ([ignoredGaps]), or with [ignored]
+  /// false its Undo.
+  Future<void> setGapIgnored(String key, bool ignored) async {
+    if (!(ignored ? _ignoredGaps.add(key) : _ignoredGaps.remove(key))) return;
+    notifyListeners();
+    await _persistPref(
+      _kIgnoredGaps,
+      (p) => p.setStringList(_kIgnoredGaps, _ignoredGaps.toList()),
     );
   }
 
@@ -987,6 +1009,7 @@ class SettingsProvider extends ChangeNotifier {
     'upcomingHidden': _upcomingHidden.toList(),
     'hideIncome': _hideIncome,
     'dismissedPairs': _dismissedPairs.toList(),
+    'ignoredGaps': _ignoredGaps.toList(),
     'categoryOrder': _categoryOrder.name,
     'categorySort': _categorySort.name,
     'yearStart': _yearStart.name,
@@ -1053,6 +1076,12 @@ class SettingsProvider extends ChangeNotifier {
           if (k is String) k,
       };
     }
+    if (map['ignoredGaps'] is List) {
+      _ignoredGaps = {
+        for (final k in map['ignoredGaps'] as List)
+          if (k is String) k,
+      };
+    }
     _categoryOrder =
         CategoryOrder.values.asNameMap()[map['categoryOrder']] ??
         _categoryOrder;
@@ -1092,6 +1121,7 @@ class SettingsProvider extends ChangeNotifier {
       await p.setStringList(_kUpcomingHidden, _upcomingHidden.toList());
       await p.setBool(_kHideIncome, _hideIncome);
       await p.setStringList(_kDismissedPairs, _dismissedPairs.toList());
+      await p.setStringList(_kIgnoredGaps, _ignoredGaps.toList());
       await p.setString(_kCategoryOrder, _categoryOrder.name);
       await p.setString(_kCategorySort, _categorySort.name);
       await p.setString(_kYearStart, _yearStart.name);

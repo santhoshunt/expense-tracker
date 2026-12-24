@@ -31,6 +31,7 @@ void main() {
       (NotificationIds.customBudgetStart, NotificationIds.customBudgetEnd),
       (NotificationIds.importCheckStart, NotificationIds.importCheckEnd),
       (NotificationIds.priceRiseStart, NotificationIds.priceRiseEnd),
+      (NotificationIds.lowBalanceStart, NotificationIds.lowBalanceEnd),
     ]) {
       expect(end - start + 1, 100000, reason: '$start to $end');
     }

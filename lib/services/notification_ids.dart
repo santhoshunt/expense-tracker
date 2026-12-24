@@ -65,6 +65,10 @@ abstract final class NotificationIds {
   static const priceRiseStart = 500000;
   static const priceRiseEnd = 599999;
 
+  /// Low balance alerts, one per bank account (LowBalanceMonitor).
+  static const lowBalanceStart = 900000;
+  static const lowBalanceEnd = 999999;
+
   /// Every range with its owner, for the overlap test. A fixed id is a
   /// range of one.
   static const ranges = <({int start, int end, String owner})>[
@@ -84,6 +88,7 @@ abstract final class NotificationIds {
     (start: customBudgetStart, end: customBudgetEnd, owner: 'Custom budgets'),
     (start: importCheckStart, end: importCheckEnd, owner: 'Payments to check'),
     (start: priceRiseStart, end: priceRiseEnd, owner: 'Price rises'),
+    (start: lowBalanceStart, end: lowBalanceEnd, owner: 'Low balances'),
   ];
 
   static int _hashed(int start, int end, String key) =>
@@ -113,4 +118,7 @@ abstract final class NotificationIds {
 
   static int priceRise(String hitKey) =>
       _hashed(priceRiseStart, priceRiseEnd, hitKey);
+
+  static int lowBalance(String accountId) =>
+      _hashed(lowBalanceStart, lowBalanceEnd, accountId);
 }

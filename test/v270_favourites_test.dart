@@ -169,11 +169,11 @@ void main() {
   });
 
   group('the backup', () {
-    test('is version 39 and carries favourites', () async {
+    test('carries favourites', () async {
       final p = await loaded();
       await p.saveFavourite(fav('f1', 'Tea'));
       final data = exported(p);
-      expect(data['version'], 39);
+      expect(data['version'], FinanceProvider.backupVersion);
       expect(data['favourites'], [fav('f1', 'Tea').toJson()]);
     });
 

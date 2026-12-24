@@ -190,6 +190,7 @@ void main() {
         NoteKind.budget: 'A budget alert',
         NoteKind.unusual: 'Unusual spending',
         NoteKind.priceRise: 'A price went up',
+        NoteKind.lowBalance: 'Low balance',
         NoteKind.importCheck: 'A payment needs a check',
       },
     );

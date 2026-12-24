@@ -36,10 +36,11 @@ import 'card_rewards_page.dart'
 import 'classifiers_screen.dart' show showRuleDialog;
 
 /// What a new entry starts with, for callers that already know (the People
-/// page's "Record repayment", the heatmap's past day, Add again). The kind
-/// follows the category.
+/// page's "Record repayment", the heatmap's past day, Add again, a missing
+/// payment). The kind follows the category.
 class TxPrefill {
-  final String categoryId;
+  /// Null starts on the usual first category, as a plain entry does.
+  final String? categoryId;
 
   /// In ₹, on a points wallet too.
   final double? amount;
@@ -64,7 +65,7 @@ class TxPrefill {
   final bool cashbackOff;
 
   const TxPrefill({
-    required this.categoryId,
+    this.categoryId,
     this.amount,
     this.person,
     this.date,
@@ -511,7 +512,10 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final prefill = e == null ? widget.prefill : null;
     final startCategory =
         e?.category ??
-        (prefill == null ? null : categoryById(prefill.categoryId));
+        switch (prefill?.categoryId) {
+          final id? => categoryById(id),
+          null => null,
+        };
     if (startCategory == null) {
       _kind = widget.income && e == null
           ? _EntryKind.income
@@ -762,7 +766,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       Favourite(
         id: finance.newFavouriteId(),
         name: finance.rowTitleFor(tx) ?? tx.category.label,
-        categoryId: from.categoryId,
+        categoryId: tx.category.id,
         type: tx.type,
         amount: from.amount,
         payee: from.payee,

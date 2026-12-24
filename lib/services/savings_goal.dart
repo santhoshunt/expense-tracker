@@ -1,22 +1,34 @@
+import '../models/account.dart';
 import '../models/transaction.dart';
 import '../utils/dates.dart';
 
 /// Savings-goal projection math. Pure — the account card feeds it
 /// `transactionsForAccount` rows and the derived balance.
 
-/// Signed movement of [t] as seen by a SAVINGS account — replicates the
-/// `invertTransfers` rule in FinanceProvider's balance math: a transfer
-/// debited elsewhere ("To savings") is a deposit here (+), a transfer
-/// credited elsewhere is a withdrawal here (−); non-transfer rows (interest
-/// income, fees) keep their natural sign.
+/// Signed movement of [t] on an account of [type]: money in adds, money out
+/// takes off. The one sign rule of FinanceProvider's balance math and the
+/// missing payment check.
+///
+/// On a savings/asset account a transfer runs the opposite way to its
+/// TxType: the expense-typed "To savings" debit left the *bank*, but HERE it
+/// is a deposit (+); an income-typed transfer back to the bank is a
+/// withdrawal (−). Non-transfer rows (interest income, fees) keep their
+/// natural sign, as does everything on bank/card accounts.
 ///
 /// A PAIRED leg is exempt: its own bank alert ("credited to RD") already
 /// carries the savings-side direction, so inverting it would turn the
-/// deposit into a withdrawal. Keep in step with `_computeFigures`.
-double signedForSavings(Tx t) {
+/// deposit into a withdrawal.
+double signedOn(AccountType type, Tx t) {
   final v = t.type == TxType.income ? t.amount : -t.amount;
-  return isTransferCategory(t.categoryId) && t.pairId == null ? -v : v;
+  return type == AccountType.savings &&
+          t.pairId == null &&
+          isTransferCategory(t.categoryId)
+      ? -v
+      : v;
 }
+
+/// [signedOn] a savings account.
+double signedForSavings(Tx t) => signedOn(AccountType.savings, t);
 
 /// Average net inflow per month over the trailing [windowDays] (default 90
 /// ≈ 3 months): the sum of [signedForSavings] over rows dated in

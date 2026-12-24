@@ -152,6 +152,14 @@ class Account {
   /// part not billed yet stays out of what the card shows as due.
   final List<EmiPlan> emiPlans;
 
+  /// Bank accounts only: the missing payment check
+  /// ([FinanceProvider.balanceGaps]) leaves this account out.
+  final bool gapCheckOff;
+
+  /// Bank accounts only: the balance below which the low balance alert
+  /// fires. Null = off.
+  final double? lowBalanceAt;
+
   Account({
     required this.id,
     required this.name,
@@ -175,6 +183,8 @@ class Account {
     this.rewards,
     this.cashDefault = false,
     this.emiPlans = const [],
+    this.gapCheckOff = false,
+    this.lowBalanceAt,
   });
 
   /// Credit cards only: debit cards have no limit, outstanding or bill.
@@ -249,6 +259,9 @@ class Account {
     bool clearRewards = false,
     bool? cashDefault,
     List<EmiPlan>? emiPlans,
+    bool? gapCheckOff,
+    double? lowBalanceAt,
+    bool clearLowBalanceAt = false,
   }) => Account(
     id: id,
     name: name ?? this.name,
@@ -282,6 +295,10 @@ class Account {
     rewards: clearRewards ? null : (rewards ?? this.rewards),
     cashDefault: cashDefault ?? this.cashDefault,
     emiPlans: emiPlans ?? this.emiPlans,
+    gapCheckOff: gapCheckOff ?? this.gapCheckOff,
+    lowBalanceAt: clearLowBalanceAt
+        ? null
+        : (lowBalanceAt ?? this.lowBalanceAt),
   );
 
   Map<String, dynamic> toJson() => {
@@ -308,6 +325,8 @@ class Account {
     if (rewards != null) 'rewards': rewards!.toJson(),
     if (cashDefault) 'cashDefault': true,
     if (emiPlans.isNotEmpty) 'emiPlans': [for (final p in emiPlans) p.toJson()],
+    if (gapCheckOff) 'gapCheckOff': true,
+    if (lowBalanceAt != null) 'lowBalanceAt': lowBalanceAt,
   };
 
   factory Account.fromJson(Map<String, dynamic> json) {
@@ -364,6 +383,11 @@ class Account {
         if (json['emiPlans'] case final List plans)
           for (final p in plans) ?EmiPlan.tryFromJson(p),
       ]),
+      gapCheckOff: json['gapCheckOff'] == true,
+      lowBalanceAt: switch (json['lowBalanceAt']) {
+        final num v when v.isFinite && v > 0 => v.toDouble(),
+        _ => null,
+      },
     );
   }
 

@@ -12,12 +12,14 @@ import '../providers/settings_provider.dart';
 import '../services/card_bill.dart';
 import '../services/card_rewards.dart' show cardCycleOf;
 import '../widgets/card_spend_chart.dart';
+import '../services/notification_service.dart';
 import '../services/savings_goal.dart';
 import '../services/sms_parser.dart';
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
 import '../utils/format.dart';
 import '../utils/money_colors.dart';
+import '../utils/text_scale.dart';
 import '../widgets/picker_sheet.dart';
 import '../widgets/animated_fold.dart';
 import '../widgets/balance_breakdown.dart';
@@ -145,10 +147,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
     });
   }
 
-  /// The Card cycle widget's tap: [id]'s page, then after its frame the
-  /// tile brought into view by its own list, never the pager, which would
-  /// be left off its page. The key is built from the stored account's id:
-  /// a GlobalObjectKey matches by identity, and [id] came over the channel.
+  /// The Card cycle widget's or a low balance alert's tap: [id]'s page, then
+  /// after its frame the tile brought into view by its own list, never the
+  /// pager, which would be left off its page. The key is built from the
+  /// stored account's id: a GlobalObjectKey matches by identity, and [id]
+  /// came over the channel.
   void _showCard(String id) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_pageCtrl.hasClients) return;
@@ -433,12 +436,17 @@ class _AccountsScreenState extends State<AccountsScreen> {
 
   /// [accounts] drawn as one card, a row each: the first rounds the top
   /// corners, the last the bottom. [closed] dims them, as closed accounts.
-  List<Widget> _cardRun(List<Account> accounts, {bool closed = false}) {
+  /// [bankPage] says they list on Banks.
+  List<Widget> _cardRun(
+    List<Account> accounts, {
+    bool closed = false,
+    bool bankPage = false,
+  }) {
     Widget card(int i, Account a) => _AccountCard(
-      // For [_showCard]. Credit cards only: they list on All and on Cards,
-      // which never sit side by side in the pager, while a bank or cash
-      // tile would be on two pages at once mid-swipe.
-      key: a.isCard ? GlobalObjectKey(a.id) : null,
+      // For [_showCard]. Credit cards list on All and on Cards, which never
+      // sit side by side in the pager. A bank's tile has the key on Banks
+      // only: All is its neighbour, and mid-swipe two tiles would hold it.
+      key: a.isCard || bankPage ? GlobalObjectKey(a.id) : null,
       account: a,
       onView: widget.onViewAccount,
       first: i == 0,
@@ -550,7 +558,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   else if (t == AccountType.cash)
                     ..._cashGroup(finance, cash)
                   else
-                    ..._cardRun(accounts),
+                    ..._cardRun(accounts, bankPage: t == AccountType.bank),
                   if (closed.isNotEmpty) ...[
                     // The header's own inset, less the 4dp the tip label
                     // adds above and below the 11px text.
@@ -1930,6 +1938,56 @@ Future<void> showSavingsGoalDialog(
   );
 }
 
+/// The balance a bank alerts below. Same input contract as the savings
+/// goal. Only the next check posts the alert, never this dialog.
+Future<void> showLowBalanceDialog(BuildContext context, Account account) async {
+  final finance = context.read<FinanceProvider>();
+  final messenger = ScaffoldMessenger.of(context);
+  final known = finance.accountProvenance(account).source;
+  final text = await showOneFieldDialog(
+    context,
+    title: 'Low balance alert',
+    // Without a stated or set balance the alert has nothing to go by.
+    nowLine: known == BalanceSource.ledger
+        ? 'The bank has not stated a balance yet. The alert starts once it '
+              'does, or once you set one.'
+        : 'Now ${fmtMoney(finance.accountBalance(account))}',
+    label: 'Alert me below',
+    tip: const InfoTip(
+      title: 'Low balance alert',
+      message:
+          'One notification when the balance drops below this amount, and '
+          'another only after it has been back up. It goes by the balance '
+          'your bank states or you set. Checked when the app opens and about '
+          'every 6 hours while it is closed.',
+    ),
+    prefix: '₹ ',
+    helperOf: (_) => 'Leave blank to turn off',
+    initial: account.lowBalanceAt == null
+        ? ''
+        : fmtFieldNumber(account.lowBalanceAt!),
+    problem: (t) =>
+        _positiveAmountProblem(t, 'Enter a number, e.g. 5000') ??
+        ((parseAmount(t) ?? 0) > SmsTxnParser.maxAmount
+            ? 'That amount is too large'
+            : null),
+  );
+  if (text == null) return;
+  final before = finance.accountById(account.id) ?? account;
+  final v = parseAmount(text.trim());
+  await finance.setLowBalanceAlert(account.id, v);
+  showUndoSnackBarOn(
+    messenger,
+    v == null
+        ? 'Low balance alert off'
+        : 'Low balance alert set below ${fmtMoneyTidy(v)}',
+    () => finance.restoreAccount(before),
+    icon: Icons.notifications_none,
+  );
+  // The Notifications page asks for the switches there; this alert has none.
+  if (v != null) await NotificationService.instance.requestPermission();
+}
+
 /// "1st", "2nd", "3rd", "11th", "21st": a day of the month as the day
 /// pickers list it.
 String _dayOrdinal(int d) {
@@ -2608,6 +2666,10 @@ class _AccountMenu extends StatelessWidget {
         }
       case 'balance':
         showSetBalanceDialog(context, account);
+      case 'low':
+        showLowBalanceDialog(context, account);
+      case 'gaps':
+        _toggleGapCheck(context);
       case 'merge':
         mergeAccountFlow(context, account);
       case 'close':
@@ -2617,6 +2679,19 @@ class _AccountMenu extends StatelessWidget {
       case 'delete':
         deleteAccountFlow(context, account);
     }
+  }
+
+  void _toggleGapCheck(BuildContext context) {
+    final finance = context.read<FinanceProvider>();
+    final before = finance.accountById(account.id) ?? account;
+    final on = before.gapCheckOff;
+    finance.setGapCheck(account.id, on: on);
+    showUndoSnackBar(
+      context,
+      'Missing payment check ${on ? 'on' : 'off'}',
+      () => finance.restoreAccount(before),
+      icon: Icons.rule,
+    );
   }
 
   Future<void> _rename(BuildContext context) async {
@@ -3108,6 +3183,22 @@ class AccountActionsSheet extends StatelessWidget {
               acc.isCard ? 'Outstanding' : 'Balance',
               _accountSheetFigure(finance, acc, header: false),
             ),
+            if (acc.type == AccountType.bank) ...[
+              _ActionRowData(
+                'low',
+                Icons.notifications_none,
+                'Low balance alert',
+                acc.lowBalanceAt == null
+                    ? 'Off'
+                    : 'Below ${fmtMoneyTidy(acc.lowBalanceAt!)}',
+              ),
+              _ActionRowData(
+                'gaps',
+                Icons.rule,
+                'Missing payment check',
+                acc.gapCheckOff ? 'Off' : 'On',
+              ),
+            ],
           ],
         ));
       }
@@ -3209,10 +3300,11 @@ class AccountActionsSheet extends StatelessWidget {
                                 )
                               : null,
                           onPressed: () => Navigator.pop(context, id),
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          // Shrunk rather than cut: "Me…" and "Clo…" at 2x
+                          // text on 320dp.
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(label, maxLines: 1),
                           ),
                         ),
                       ),
@@ -3265,13 +3357,19 @@ class _ActionRow extends StatelessWidget {
                   child: value == null
                       ? Text(row.label, style: theme.textTheme.bodyLarge)
                       // The label keeps its width up to six tenths of the
-                      // row; the value takes what is left and ellipsizes.
+                      // row, eight beside On or Off unless the text is
+                      // large; the value takes what is left and ellipsizes.
                       : LayoutBuilder(
                           builder: (context, box) => Row(
                             children: [
                               ConstrainedBox(
                                 constraints: BoxConstraints(
-                                  maxWidth: box.maxWidth * 0.6,
+                                  maxWidth:
+                                      box.maxWidth *
+                                      (value.length < 4 &&
+                                              !isLargeTextScale(context)
+                                          ? 0.8
+                                          : 0.6),
                                 ),
                                 child: Text(
                                   row.label,
@@ -3283,14 +3381,22 @@ class _ActionRow extends StatelessWidget {
                                 // An amount is never cut, since a cut
                                 // figure reads as another figure: it
                                 // shrinks to fit, as the card's own does.
-                                // Words wrap to a second line first.
+                                // Words wrap to a second line first, and at
+                                // large text "Below ₹5,000" breaks there too.
                                 child: value.contains('₹')
                                     ? FittedBox(
                                         fit: BoxFit.scaleDown,
                                         alignment: Alignment.centerRight,
                                         child: Text(
-                                          value,
-                                          maxLines: 1,
+                                          isLargeTextScale(context)
+                                              ? value.replaceFirst(' ', '\n')
+                                              : value,
+                                          maxLines:
+                                              isLargeTextScale(context) &&
+                                                  value.contains(' ')
+                                              ? 2
+                                              : 1,
+                                          textAlign: TextAlign.end,
                                           style: valueStyle,
                                         ),
                                       )

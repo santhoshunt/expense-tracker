@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
+import '../models/account.dart' show AccountType;
 import '../models/dashboard_layout.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -20,6 +21,7 @@ import '../services/home_widgets_service.dart';
 import '../services/import_checks.dart';
 import '../services/import_health.dart';
 import '../services/launch_actions.dart';
+import '../services/low_balance_monitor.dart';
 import '../services/monthly_recap.dart';
 import '../services/notification_service.dart';
 import '../services/price_rise_monitor.dart';
@@ -199,6 +201,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _upcomingMonitor = UpcomingMonitor();
   final _unusualMonitor = UnusualSpendMonitor();
   final _priceRiseMonitor = PriceRiseMonitor();
+  final _lowBalanceMonitor = LowBalanceMonitor();
   final _budgetWidgets = BudgetWidgetService();
   final _homeWidgets = HomeWidgetsService();
 
@@ -469,6 +472,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _postDueReminders();
       _checkUnusual();
       _checkPriceRise();
+      _checkLowBalance();
     }
     // Every resume: Keep taps made on payment-to-check notes while away
     // land in the ledger here.
@@ -566,7 +570,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// place permission is requested) may never be touched — ask on launch
   /// when a cap is active, or when unusual spending alerts, the weekly
   /// digest note or subscription price rises (all on by default, no budget
-  /// needed) are. No-op once granted or permanently denied.
+  /// needed) are, or a bank has a low balance alert. No-op once granted or
+  /// permanently denied.
   Future<void> _ensureNotificationPermission() async {
     if (!mounted) return;
     final settings = context.read<SettingsProvider>();
@@ -574,7 +579,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!budgetAlerts &&
         !settings.unusualAlerts &&
         !settings.weeklyDigest &&
-        !settings.priceRiseAlerts) {
+        !settings.priceRiseAlerts &&
+        !context.read<FinanceProvider>().openAccounts.any(
+          (a) => a.type == AccountType.bank && a.lowBalanceAt != null,
+        )) {
       return;
     }
     await NotificationService.instance.requestPermission();
@@ -716,8 +724,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           DashboardSection.heatmap,
           heatmapFilter: LaunchActions.instance.takeHeatmapFilter() ?? '',
         );
-      // The Card cycle widget: the card on Accounts. Not openAccounts, which
-      // pops routes and would skip the add sheet's unsaved-changes guard.
+      // The Card cycle widget: the card on Accounts; a low balance alert:
+      // the bank. Not openAccounts, which pops routes and would skip the
+      // add sheet's unsaved-changes guard.
       case LaunchAction.openCard:
         final id = LaunchActions.instance.takeCardId();
         setState(() => _showTab(kHomeTabAccounts));
@@ -920,6 +929,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         .catchError((Object e) => debugPrint('Budget check failed: $e'));
     _checkUnusual();
     _checkPriceRise();
+    _checkLowBalance();
     // Imports can change what's due (a card payment clears the bill, a new
     // debit completes a recurring pattern) — re-evaluate alongside budgets.
     _checkUpcoming();
@@ -1134,6 +1144,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           context.read<SettingsProvider>(),
         )
         .catchError((Object e) => debugPrint('Price rise check failed: $e'));
+  }
+
+  /// The low balance alert. Also on resume: an amount set, or permission
+  /// granted, just before leaving has nothing else to wake it.
+  void _checkLowBalance() {
+    if (!mounted) return;
+    _lowBalanceMonitor
+        .check(
+          context.read<FinanceProvider>(),
+          context.read<SettingsProvider>(),
+        )
+        .catchError((Object e) => debugPrint('Low balance check failed: $e'));
   }
 
   void _checkUpcoming() {

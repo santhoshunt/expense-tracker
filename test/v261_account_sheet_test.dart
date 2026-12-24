@@ -95,8 +95,22 @@ void main() {
       await tester.pumpWidget(accountsApp(p));
       await tester.pumpAndSettle();
       await openSheet(tester, 'Quill Bank');
-      expect(rowIds(tester), {'rename', 'numbers', 'type', 'balance'});
-      expect(rowLabels(tester), {'Name', 'Linked numbers', 'Type', 'Balance'});
+      expect(rowIds(tester), {
+        'rename',
+        'numbers',
+        'type',
+        'balance',
+        'low',
+        'gaps',
+      });
+      expect(rowLabels(tester), {
+        'Name',
+        'Linked numbers',
+        'Type',
+        'Balance',
+        'Low balance alert',
+        'Missing payment check',
+      });
       expect(buttonIds(tester), live);
     });
 

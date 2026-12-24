@@ -21,6 +21,7 @@ import '../models/saved_filter.dart';
 import '../models/spend_budget.dart';
 import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
+import '../services/balance_gap.dart';
 import '../services/budget.dart';
 import '../services/card_bill.dart';
 import '../services/card_rewards.dart';
@@ -31,6 +32,7 @@ import '../services/recurring_detector.dart';
 import '../services/refund_matching.dart';
 import '../services/reminder_schedule.dart';
 import '../services/review_queue.dart';
+import '../services/savings_goal.dart' show signedOn;
 import '../services/sms_parser.dart';
 import '../services/stable_hash.dart';
 import '../services/transfer_pairing.dart';
@@ -386,6 +388,9 @@ class _Derived {
   /// periods asked for. Rewards hold null for a card without them.
   final Map<Object, CardSpendWindow> cardWindows = {};
   final Map<Object, RewardEstimate?> cardRewards = {};
+
+  /// Every bank's gaps whatever their age: [FinanceProvider.balanceGaps].
+  List<BalanceGap>? balanceGaps;
 }
 
 /// An open [FinanceProvider._batch]: whether a mutation inside it notified,
@@ -1575,6 +1580,11 @@ class FinanceProvider extends ChangeNotifier {
   /// out, and save that.
   bool _loadedWhole(String name) =>
       !_loadWarnings.contains(name) && !_loadWarnings.contains('some $name');
+
+  /// Whether the balances of the accounts here can be trusted: every row
+  /// loaded, and so did the accounts, but for ones that are set aside.
+  bool get balancesLoaded =>
+      _loadedWhole('transactions') && !_loadWarnings.contains('accounts');
 
   /// The stored account entries [load] could not read, as decoded JSON.
   /// Every write of the accounts appends them unchanged, so a save never
@@ -6636,24 +6646,7 @@ class FinanceProvider extends ChangeNotifier {
         if (t.date.isBefore(endOfToday)) t,
     ];
 
-    // On a savings/asset account a transfer runs the opposite way to its
-    // TxType: the expense-typed "To savings" debit left the *bank*, but HERE
-    // it is a deposit (+); an income-typed transfer back to the bank is a
-    // withdrawal (−). Non-transfer rows (interest income, fees) keep their
-    // natural sign, as does everything on bank/card accounts.
-    // A PAIRED leg is exempt from the inversion: it is the savings account's
-    // own alert ("credited to RD"), so its TxType already points the right
-    // way; inverting would book the deposit as a withdrawal. Mirrored by
-    // signedForSavings in services/savings_goal.dart.
-    final invertTransfers = acc.type == AccountType.savings;
-    double signed(Tx t) {
-      final v = t.type == TxType.income ? t.amount : -t.amount;
-      return (invertTransfers &&
-              t.pairId == null &&
-              isTransferCategory(t.categoryId))
-          ? -v
-          : v;
-    }
+    double signed(Tx t) => signedOn(acc.type, t);
 
     // `txs` is oldest-first, so the last stated figure seen is the newest.
     Tx? anchor;
@@ -6867,6 +6860,94 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Bank / savings balance. See [_computeFigures] for the model.
   double accountBalance(Account account) => _figures(account).balance;
+
+  /// The missing payment check: differences between two balances a bank
+  /// stated that the payments here don't account for ([findBalanceGaps]),
+  /// newest first. [ignored] holds the [BalanceGap.key]s the user turned
+  /// down. The search is kept per change; only a gap's age is read each
+  /// time.
+  List<BalanceGap> balanceGaps({Set<String> ignored = const {}}) {
+    final now = figuresClock();
+    return [
+      for (final g in _allBalanceGaps)
+        if (g.isDueAt(now) && !ignored.contains(g.key)) g,
+    ];
+  }
+
+  List<BalanceGap> get _allBalanceGaps => _d.balanceGaps ??= () {
+    // With a row missing, every difference may be its.
+    if (!balancesLoaded) return const <BalanceGap>[];
+    final banks = [
+      for (final a in _accounts)
+        if (a.type == AccountType.bank && !a.isClosed && !a.gapCheckOff) a,
+    ];
+    if (banks.isEmpty) return const <BalanceGap>[];
+    final now = figuresClock();
+    final since = now.subtract(kGapLookback);
+    final recent = [
+      for (final t in _transactions)
+        if ((t.date.isAfter(since) || gapTimeOf(t).isAfter(since)) &&
+            !isSplitPart(t))
+          t,
+    ];
+    final gaps = <BalanceGap>[];
+    for (final bank in banks) {
+      final cardKeys = {for (final c in linkedCardsOf(bank)) ...c.keys};
+      bool number(String k) => !k.startsWith('manual:');
+      String codeOf(String k) => k.split(':').first;
+      final codes = {
+        for (final k in {...bank.keys, ...cardKeys})
+          if (number(k)) codeOf(k),
+      };
+      if (codes.isEmpty) continue;
+      GapRow row(Tx t) => (
+        tx: t,
+        paise: splitPartsOf(
+          t,
+        ).fold(0, (s, p) => s + _inPaise(signedOn(bank.type, p))),
+      );
+      final rows = <GapRow>[];
+      final doubtful = <Tx>[];
+      final elsewhere = <GapRow>[];
+      for (final t in recent) {
+        final key = t.acctKey;
+        final a = accountForKey(key);
+        final here = (linkedAccountOf(a) ?? a)?.id == bank.id;
+        if (here && !t.pending) {
+          rows.add(row(t));
+          continue;
+        }
+        final sameBank = key != null && codes.contains(codeOf(key));
+        // On no account, or on this bank's debit card with no bank picked.
+        final loose = a == null
+            ? key == null || !number(key) || sameBank
+            : a.isDebitCard &&
+                  linkedAccountOf(a) == null &&
+                  a.keys.any((k) => codes.contains(codeOf(k)));
+        if ((here || loose) && (t.pending || t.source == TxSource.sms)) {
+          if (a != null || sameBank || mayBeAbout(codes, t.sender)) {
+            doubtful.add(t);
+          }
+        } else if (loose ||
+            (sameBank && !a!.isCard) ||
+            // An alert moved to another account by hand.
+            (t.source == TxSource.sms && key != null && !number(key))) {
+          elsewhere.add(row(t));
+        }
+      }
+      gaps.addAll(
+        findBalanceGaps(
+          accountId: bank.id,
+          rows: rows,
+          cardKeys: cardKeys,
+          doubtful: doubtful,
+          elsewhere: elsewhere,
+          now: now,
+        ),
+      );
+    }
+    return gaps..sort((a, b) => gapTimeOf(b.to).compareTo(gapTimeOf(a.to)));
+  }();
 
   /// Card available limit, or null when the outstanding is unknowable.
   double? accountAvailable(Account account) => _figures(account).available;
@@ -7883,6 +7964,33 @@ class FinanceProvider extends ChangeNotifier {
     await _persist(accounts: true);
   }
 
+  /// The balance below which bank [id] alerts (LowBalanceMonitor); null
+  /// turns it off. Refuses what a backup could not carry back.
+  Future<void> setLowBalanceAlert(String id, double? amount) async {
+    final i = _accounts.indexWhere((a) => a.id == id);
+    if (i == -1) return;
+    if (amount != null &&
+        (!amount.isFinite || amount <= 0 || amount > SmsTxnParser.maxAmount)) {
+      return;
+    }
+    _accounts[i] = _accounts[i].copyWith(
+      lowBalanceAt: amount,
+      clearLowBalanceAt: amount == null,
+    );
+    notifyListeners();
+    await _persist(accounts: true);
+  }
+
+  /// Turns the missing payment check ([balanceGaps]) on or off for bank
+  /// [id].
+  Future<void> setGapCheck(String id, {required bool on}) async {
+    final i = _accounts.indexWhere((a) => a.id == id);
+    if (i == -1) return;
+    _accounts[i] = _accounts[i].copyWith(gapCheckOff: !on);
+    notifyListeners();
+    await _persist(accounts: true);
+  }
+
   /// Card billing cycle: statement day and payment due day of month. Null
   /// clears the respective day; values outside 1–31 are rejected.
   Future<void> setCardCycle(String id, {int? statementDay, int? dueDay}) async {
@@ -8198,6 +8306,8 @@ class FinanceProvider extends ChangeNotifier {
         ..._accounts[ti].linkedByHand,
         ..._accounts[si].linkedByHand,
       },
+      // An alert the user asked for stays one, unless the target has its own.
+      lowBalanceAt: _accounts[ti].lowBalanceAt ?? _accounts[si].lowBalanceAt,
       // A card's EMI plans go with its rows onto a card.
       emiPlans: _accounts[ti].isCard
           ? List.unmodifiable([
@@ -10970,6 +11080,8 @@ class FinanceProvider extends ChangeNotifier {
     // v38: rows may sit in the built-in `fees` category (Fees & Charges);
     // `setAsideAccounts` (stored accounts that did not load, as stored).
     // v39: 'favourites'.
+    // v40: bank accounts may carry 'gapCheckOff' and 'lowBalanceAt'; the
+    // settings block may carry 'ignoredGaps'.
     'version': backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
@@ -11024,7 +11136,7 @@ class FinanceProvider extends ChangeNotifier {
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
   @visibleForTesting
-  static const int backupVersion = 39;
+  static const int backupVersion = 40;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.
@@ -11203,6 +11315,7 @@ class FinanceProvider extends ChangeNotifier {
       notTooLarge(a.manualBalance, 'accounts[$i].manualBalance');
       notTooLarge(a.creditLimit, 'accounts[$i].creditLimit');
       notTooLarge(a.goalAmount, 'accounts[$i].goalAmount');
+      notTooLarge(a.lowBalanceAt, 'accounts[$i].lowBalanceAt');
       notTooLarge(a.pointValue, 'accounts[$i].pointValue');
     }
     // The first account with an id wins, as for rows above.

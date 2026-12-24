@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../services/update_service.dart';
+import 'balance_gap_card.dart';
 import 'import_health_banner.dart';
 import 'update_banner.dart';
 
-/// The Overview's notices (a newer release, bank alerts not importing) in
-/// one slot: one at a time with "1 of 2" and arrows, instead of a stack of
-/// cards pushing the balance down. Both cards stay mounted (the hidden one
-/// offstage), so each keeps watching for its own news.
+/// The Overview's notices (a newer release, bank alerts not importing, a
+/// payment missing) in one slot: one at a time with "1 of 3" and arrows,
+/// instead of a stack of cards pushing the balance down. Every card stays
+/// mounted (the hidden ones offstage), so each keeps watching for its own
+/// news.
 class NoticeStack extends StatefulWidget {
   const NoticeStack({super.key});
 
@@ -16,20 +18,43 @@ class NoticeStack extends StatefulWidget {
 }
 
 class _NoticeStackState extends State<NoticeStack> {
-  /// Which notice shows while both do: 0 the update, 1 the import warning.
-  int _index = 0;
+  /// The notice paged to: 0 the update, 1 the import warning, 2 a missing
+  /// payment. Its place in the pager moves as others come and go.
+  int _chosen = 0;
+
+  /// A gap is asked about once its alert is 2 hours old, which nothing
+  /// announces: coming back to the app looks again.
+  late final AppLifecycleListener _lifecycle = AppLifecycleListener(
+    onResume: () => setState(() {}),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle;
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final gaps = watchBalanceGaps(context);
     return ValueListenableBuilder<UpdateList?>(
       valueListenable: availableUpdate,
       builder: (context, updates, _) => ValueListenableBuilder<bool>(
         valueListenable: ImportHealthBanner.showing,
         builder: (context, importShowing, _) {
-          final updateShowing = UpdateBanner.showing(context, updates);
-          final both = updateShowing && importShowing;
-          // One notice alone always shows; the pager only splits two.
-          final shown = !both ? (updateShowing ? 0 : 1) : _index;
+          final up = [
+            if (UpdateBanner.showing(context, updates)) 0,
+            if (importShowing) 1,
+            if (gaps.isNotEmpty) 2,
+          ];
+          final at = up.contains(_chosen) ? up.indexOf(_chosen) : 0;
+          final shown = up.isEmpty ? null : up[at];
           final scheme = Theme.of(context).colorScheme;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -37,38 +62,35 @@ class _NoticeStackState extends State<NoticeStack> {
             children: [
               Offstage(offstage: shown != 0, child: const UpdateBanner()),
               Offstage(offstage: shown != 1, child: const ImportHealthBanner()),
-              if (both)
-                Padding(
-                  // Pulls up into the shown card's bottom gap.
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Transform.translate(
-                    offset: const Offset(0, -12),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Text(
-                          '${shown + 1} of 2',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
+              Offstage(offstage: shown != 2, child: BalanceGapNotice(gaps)),
+              if (up.length > 1)
+                // Pulls up into the shown card's bottom gap.
+                Transform.translate(
+                  offset: const Offset(0, -12),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Text(
+                        '${at + 1} of ${up.length}',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
-                        IconButton(
-                          tooltip: 'Previous notice',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: shown == 0
-                              ? null
-                              : () => setState(() => _index = 0),
-                          icon: const Icon(Icons.chevron_left),
-                        ),
-                        IconButton(
-                          tooltip: 'Next notice',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: shown == 1
-                              ? null
-                              : () => setState(() => _index = 1),
-                          icon: const Icon(Icons.chevron_right),
-                        ),
-                      ],
-                    ),
+                      ),
+                      IconButton(
+                        tooltip: 'Previous notice',
+                        onPressed: at == 0
+                            ? null
+                            : () => setState(() => _chosen = up[at - 1]),
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                      IconButton(
+                        tooltip: 'Next notice',
+                        onPressed: at == up.length - 1
+                            ? null
+                            : () => setState(() => _chosen = up[at + 1]),
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                    ],
                   ),
                 ),
             ],

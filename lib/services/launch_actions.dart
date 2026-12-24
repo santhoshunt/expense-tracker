@@ -59,8 +59,8 @@ enum LaunchAction {
   /// The Expected balance widgets: the Expected balance section on Ahead.
   openAhead,
 
-  /// The Card cycle widget: the Cards page on Accounts, scrolled to the
-  /// card [LaunchActions.takeCardId] hands over.
+  /// The Card cycle widget and the low balance alert: the account's page on
+  /// Accounts, scrolled to the one [LaunchActions.takeCardId] hands over.
   openCard,
 
   /// The Search bar widget: the search screen with the keyboard up.
@@ -270,6 +270,9 @@ class LaunchActions {
       _txId = check.txId;
       return LaunchAction.openTransaction;
     }
+    if (payload != null && payload.startsWith(kOpenCardLaunchPrefix)) {
+      return _fromLaunchName(payload);
+    }
     return switch (payload) {
       kRecapPayload => LaunchAction.openRecap,
       kImportChecksPayload => LaunchAction.openTransactions,
@@ -376,8 +379,9 @@ String importCheckPayload(String txId, String categoryId) =>
 /// row id: `open_tx:<id>` opens that row's edit sheet.
 const String kOpenTxLaunchPrefix = 'open_tx:';
 
-/// Launch name prefix on a Card cycle widget tap, followed by the card's
-/// account id: `open_card:<id>` opens that card on Accounts.
+/// Launch name prefix on a Card cycle widget tap and payload prefix on a low
+/// balance alert, followed by the account id: `open_card:<id>` opens that
+/// card or bank on Accounts.
 const String kOpenCardLaunchPrefix = 'open_card:';
 
 /// Launch name prefix on a Spending heatmap widget tap, followed by the
