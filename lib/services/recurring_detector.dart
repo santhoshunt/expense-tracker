@@ -97,7 +97,8 @@ String? merchantIdentityOf(Tx t) {
 /// Subscriptions path (and the pin prune that keeps its marks) reads it, so
 /// spend paths never see a savings pattern.
 String? subscriptionKeyOf(Tx t) {
-  if (t.emiPlanId != null) return null;
+  // Nor is money lent or paid back a payment to a merchant.
+  if (t.emiPlanId != null || t.isMoneyToPerson) return null;
   if (t.type != TxType.expense ||
       t.suspectedSpam ||
       t.categoryId == kCardBillCategoryId ||

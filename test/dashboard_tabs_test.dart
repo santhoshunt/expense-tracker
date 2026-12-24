@@ -168,7 +168,7 @@ void main() {
         find.byKey(const ValueKey('balance')),
         find.text('Spent'),
         find.text('Budgets'),
-        find.text('Who owes you'),
+        find.text('Who owes who'),
       ];
       final tops = [for (final f in order) tester.getTopLeft(f).dy];
       for (var i = 1; i < tops.length; i++) {

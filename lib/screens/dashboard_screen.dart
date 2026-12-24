@@ -37,6 +37,7 @@ import '../utils/dates.dart';
 import '../utils/fiscal_year.dart';
 import '../utils/format.dart';
 import '../utils/money_colors.dart';
+import '../utils/text_scale.dart';
 import '../widgets/ahead_projection.dart';
 import '../widgets/animated_fold.dart';
 import '../widgets/balance_breakdown.dart';
@@ -1860,12 +1861,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           summary: null,
           tip: null,
           body: () => [
-            // What friends still owe on split bills. All-time, so the Year view
-            // keeps it.
+            // What friends still owe and what the user owes them. All-time, so
+            // the Year view keeps it.
             AnimatedPresence(
               key: const ValueKey('presence-owed'),
-              visible: finance.totalOwed > 0,
-              child: finance.totalOwed > 0
+              visible: finance.totalOwed > 0 || finance.totalYouOwe > 0,
+              child: finance.totalOwed > 0 || finance.totalYouOwe > 0
                   ? _OwedCard(finance: finance)
                   : const SizedBox.shrink(),
             ),
@@ -2881,27 +2882,64 @@ class _WeekRow extends StatelessWidget {
   }
 }
 
-/// "Who owes you": under its label, the first person still owing on split
-/// bills and how many more, and the total, opening the People page.
+/// "Who owes who": under its label, a line for what people owe the user and
+/// one for what the user owes, each with the first name, how many more and
+/// the total, opening the People page. A side nobody is on has no line.
 class _OwedCard extends StatelessWidget {
   final FinanceProvider finance;
   const _OwedCard({required this.finance});
 
-  @override
-  Widget build(BuildContext context) {
+  /// One side: [label] says which way, over the names; the total beside.
+  Widget _side(
+    BuildContext context,
+    String label,
+    Iterable<PersonBalance> people,
+    double total,
+  ) {
     final text = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
-    final owing = [
-      for (final b in finance.peopleBalances)
-        if (b.owed > 0) b,
-    ];
     // One name and a count: two names with their amounts were cut short
     // on one line.
-    final line = owing.isEmpty
-        ? ''
-        : owing.length == 1
-        ? owing.first.name
-        : '${owing.first.name} and ${owing.length - 1} more';
+    final more = people.length - 1;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: text.bodyMedium),
+              Text(
+                '${people.first.name}${more > 0 ? ' and $more more' : ''}',
+                maxLines: isLargeTextScale(context) ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        // A cap, not Flexible: a loose flex child capped the total
+        // at half the row and left a gap before the chevron.
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 180),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              fmtMoneyWhole(total),
+              style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final owing = finance.peopleBalances.where((b) => b.owed > 0);
+    final owed = finance.peopleBalances.where((b) => b.credit > 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2918,28 +2956,19 @@ class _OwedCard extends StatelessWidget {
                   Icon(Icons.group, size: 20, color: scheme.primary),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      line,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // A cap, not Flexible: a loose flex child capped the total
-                  // at half the row and left a gap before the chevron.
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 180),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        fmtMoneyWhole(finance.totalOwed),
-                        style: text.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                    child: Column(
+                      spacing: 12,
+                      children: [
+                        if (owing.isNotEmpty)
+                          _side(
+                            context,
+                            "You're owed",
+                            owing,
+                            finance.totalOwed,
+                          ),
+                        if (owed.isNotEmpty)
+                          _side(context, 'You owe', owed, finance.totalYouOwe),
+                      ],
                     ),
                   ),
                   Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),

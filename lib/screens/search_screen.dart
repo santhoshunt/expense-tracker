@@ -8,7 +8,6 @@ import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/recurring_detector.dart';
-import '../utils/app_theme.dart';
 import '../utils/fiscal_year.dart';
 import '../utils/format.dart';
 import '../utils/money_colors.dart';
@@ -610,7 +609,6 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _peopleList(BuildContext context, List<PersonBalance> people) {
-    final green = AppColors.of(context).green;
     return _list(context, [
       const SizedBox(height: 8),
       ..._grouped([
@@ -622,11 +620,18 @@ class _SearchScreenState extends State<SearchScreen> {
               p.owed > 0
                   ? 'Owes you'
                   : p.credit > 0
-                  ? 'Paid you extra'
+                  ? 'You owe'
+                  : p.open.isNotEmpty
+                  ? 'Even'
                   : 'Settled',
             ),
-            trailing: p.owed > 0
-                ? _figure(context, fmtMoneyWhole(p.owed), green)
+            trailing: p.owed > 0 || p.credit > 0
+                ? _figure(
+                    context,
+                    // One of the two is always 0.
+                    fmtMoneyWhole(p.owed + p.credit),
+                    signedMoneyColor(context, p.owed - p.credit),
+                  )
                 : null,
             onTap: () {
               _remember();

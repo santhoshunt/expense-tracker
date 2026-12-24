@@ -713,8 +713,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             : v.groups.contains(kUngroupedFilterKey) &&
                   finance.isGroupable(t.category) &&
                   !t.category.isTransfer;
-        // Group totals leave uncounted wallet rows out; so does the list.
-        if (!matches || !finance.countsInTotals(t)) return false;
+        // Group totals leave uncounted wallet rows and money lent out; so
+        // does the list.
+        if (!matches || t.isMoneyToPerson || !finance.countsInTotals(t)) {
+          return false;
+        }
       }
       if (budgetFilterList.isNotEmpty &&
           !budgetFilterList.any((b) => finance.countsTowardBudget(t, b))) {
@@ -1651,6 +1654,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
     final picked = result?.value;
     if (picked == null || !mounted) return;
+    // Said, not skipped: the selection stays to take that row out.
+    if (selectedTxs.any((t) => finance.refundStopsMove(t, picked))) {
+      showAppToast(context, kRefundStopsPaidBack);
+      return;
+    }
     // No confirm: the toast's Undo puts every row back.
     final snapshot = _selectedSnapshotWithPartners(finance);
     final changed = await finance.setCategoryForMany(Set.of(_selected), picked);
@@ -2079,6 +2087,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               purchase.categoryId == kPaidForOthersCategoryId
         ? 'A group split can\'t take a refund: its friends\' part is '
               'money owed back.'
+        : purchase.isPersonMoney
+        ? 'Money paid back to someone can\'t take a refund.'
+        : refund.categoryId == kBorrowedCategoryId
+        ? 'Borrowed money goes back to who lent it, so it can\'t be a '
+              'refund.'
         : refund.categoryId == kRepaidToMeCategoryId
         ? 'A friend\'s repayment settles a split bill, so it can\'t be '
               'a refund.'

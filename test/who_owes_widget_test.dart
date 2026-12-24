@@ -343,13 +343,13 @@ void main() {
         categoryIds: {'food'},
       );
       await pumpDashboard(tester, p);
-      expect(find.text('Who owes you'), findsNothing);
+      expect(find.text('Who owes who'), findsNothing);
 
       await dinner(p);
       await tester.pumpAndSettle();
       // Last on the page, after Budgets, under its own label.
       await tester.scrollUntilVisible(
-        find.text('Who owes you'),
+        find.text('Who owes who'),
         300,
         scrollable: verticalScrollable(),
       );
@@ -360,11 +360,11 @@ void main() {
       expect(total, findsOneWidget);
       expect(
         tester.getTopLeft(find.text('Budgets')).dy,
-        lessThan(tester.getTopLeft(find.text('Who owes you')).dy),
+        lessThan(tester.getTopLeft(find.text('Who owes who')).dy),
       );
 
       await tapVisible(tester, total);
-      expect(find.text('Who owes you'), findsOneWidget);
+      expect(find.text('Who owes who'), findsOneWidget);
       expect(find.text('Arun'), findsOneWidget);
       expect(find.text('Priya'), findsOneWidget);
     });
@@ -375,17 +375,15 @@ void main() {
       final p = await loaded();
       await tester.pumpWidget(withProviders(p, const PeopleScreen()));
       await tester.pumpAndSettle();
-      expect(find.text('Nobody owes you anything right now.'), findsOneWidget);
+      expect(find.text('Nobody owes anything right now.'), findsOneWidget);
       expect(
-        find.text(
-          'Tick Group split payment on an expense and add who owes what.',
-        ),
+        find.textContaining('tick Group split payment on the expense'),
         findsOneWidget,
       );
 
       await dinner(p);
       await tester.pumpAndSettle();
-      expect(find.text('2 people owe you'), findsOneWidget);
+      expect(find.text("You're owed"), findsOneWidget);
       final total = find.text(fmtMoney(2000));
       expect(total, findsOneWidget);
       final style = tester.widget<Text>(total).style!;
@@ -491,7 +489,7 @@ void main() {
       // The bills lead the sheet, above the ways to record a repayment,
       // and each has its own button instead of a long-press hint.
       expect(
-        tester.getTopLeft(find.text('Open bills')).dy,
+        tester.getTopLeft(find.text('They owe you')).dy,
         lessThan(tester.getTopLeft(find.text('Record repayment')).dy),
       );
       expect(find.textContaining('Long-press a bill'), findsNothing);
@@ -525,7 +523,7 @@ void main() {
 
       // Arun sits in the folded Settled list.
       // The hero line says so; no second "settled up" message.
-      expect(find.text('Nobody owes you anything right now.'), findsOneWidget);
+      expect(find.text('Nobody owes anything right now.'), findsOneWidget);
       expect(find.text('Settled (1)'), findsOneWidget);
       AnimatedFold fold() => tester.widget<AnimatedFold>(
         find.ancestor(

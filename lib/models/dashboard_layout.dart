@@ -18,7 +18,7 @@ enum DashboardSection {
   monthlyBudget(DashboardPage.overview, 'Monthly budget', true),
   recap(DashboardPage.overview, "Last month's recap", true),
   budgets(DashboardPage.overview, 'Budgets', true),
-  owed(DashboardPage.overview, 'Who owes you', true),
+  owed(DashboardPage.overview, 'Who owes who', true),
   // Ahead
   // The 31-day expected balance: open, so the page leads with it.
   projection(DashboardPage.ahead, 'Expected balance', true),

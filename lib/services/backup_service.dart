@@ -246,6 +246,8 @@ class BackupService {
     // The card EMI plan a charges row records (Tx.emiPlanId); usually
     // empty.
     'emiPlanId',
+    // Who money was borrowed from (Tx.owedTo), written as 'people' is.
+    'owedTo',
   ];
 
   /// A split's people as one CSV cell:
@@ -467,6 +469,7 @@ class BackupService {
           ),
           t.receivedAt?.millisecondsSinceEpoch.toString() ?? '',
           _csvEscape(t.emiPlanId ?? ''),
+          _csvEscape(_peopleCell([?t.owedTo])),
         ].join(','),
       );
     }
@@ -654,6 +657,8 @@ class BackupService {
     final receivedMsCol = col('receivedms');
     // Older files lack it; no row of theirs is a card EMI's charges.
     final emiPlanIdCol = col('emiplanid');
+    // Older files lack it; no row of theirs is money borrowed.
+    final owedToCol = col('owedto');
     final kinds = <String, String>{};
 
     String cell(List<String> r, int? c) {
@@ -744,6 +749,7 @@ class BackupService {
           '' => null,
           final p => p,
         },
+        owedTo: _parsePeopleCell(cell(r, owedToCol)).firstOrNull,
         countIn: Tx.normalizeCountIn(
           DateTime.tryParse(cell(r, countInCol)),
           date,

@@ -112,7 +112,7 @@ void main() {
       expect(find.byTooltip('Settings'), findsOneWidget);
     });
 
-    testWidgets('⋯ holds the page entries, then Cockpit and Who owes you', (
+    testWidgets('⋯ holds the page entries, then Cockpit and Who owes who', (
       tester,
     ) async {
       await pumpHome(tester);
@@ -124,7 +124,7 @@ void main() {
         'Customise page',
         'App',
         'Cockpit',
-        'Who owes you',
+        'Who owes who',
       ]) {
         expect(find.text(label), findsWidgets, reason: label);
       }

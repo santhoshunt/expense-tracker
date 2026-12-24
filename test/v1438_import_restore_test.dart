@@ -309,7 +309,7 @@ void main() {
         csv.split('\r\n').first,
         endsWith(
           ',acctKind,smsAt,splitId,guessed,noCashback,smsMerchant,'
-          'rewardGroup,rewardPickedAt,receivedMs,emiPlanId',
+          'rewardGroup,rewardPickedAt,receivedMs,emiPlanId,owedTo',
         ),
       );
       final (txs, kinds) = BackupService.csvImportOf(csv);

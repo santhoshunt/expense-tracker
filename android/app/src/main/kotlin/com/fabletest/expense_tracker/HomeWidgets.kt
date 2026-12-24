@@ -2560,10 +2560,12 @@ object HomeWidgets {
         OwedRow(R.id.hw_row4, R.id.hw_name4, R.id.hw_amt4),
     )
 
-    /** Everything still owed back on split bills, then the people who owe
-     * the most, each a name and an amount, and "+N more" for the rest. The
-     * figure always shows; then the title; then as many people as the
-     * height holds, costing the "+N more" line at its own 11sp height. */
+    /** What people owe the user, the people who owe the most, each a name
+     * and an amount, "+N more" for the rest, and last "You owe ₹Y" when the
+     * user owes someone. Room goes to the figure, which always shows; then
+     * the title; then the "You owe" line; then as many people as the height
+     * holds, costing the "+N more" line at its own 11sp height. A snapshot
+     * from before v2.9.0 has no `youOwe` and draws as it always did. */
     private fun owed(
         context: Context,
         widthDp: Int,
@@ -2582,8 +2584,16 @@ object HomeWidgets {
             return views
         }
         val count = block.optInt("count", 0)
+        val youOwe = block.optDouble("youOwe", 0.0)
         if (count == 0) {
-            showEmpty(views, context.getString(R.string.home_widget_owed_none))
+            showEmpty(
+                views,
+                if (youOwe > 0) {
+                    context.getString(R.string.home_widget_owed_only_you, WidgetKit.rupees(youOwe))
+                } else {
+                    context.getString(R.string.home_widget_owed_none)
+                }
+            )
             return views
         }
         showBody(views)
@@ -2604,7 +2614,16 @@ object HomeWidgets {
         val showTitle = WidgetKit.lineDp(context, 12f) <= room &&
             WidgetKit.textWidthDp(context, title, 12f) <= widthDp - 24f
         views.setViewVisibility(R.id.hw_title, if (showTitle) View.VISIBLE else View.GONE)
-        val left = room - (if (showTitle) WidgetKit.lineDp(context, 12f) else 0f)
+        val underTitle = room - (if (showTitle) WidgetKit.lineDp(context, 12f) else 0f)
+        // Dropped rather than cut: "You owe ₹1,…" would misstate the sum.
+        val owe = context.getString(R.string.home_widget_owed_you_owe, WidgetKit.rupees(youOwe))
+        val oweDp = 2 + WidgetKit.lineDp(context, 13f)
+        val showOwe = youOwe > 0 && oweDp <= underTitle &&
+            WidgetKit.textWidthDp(context, owe, 13f) <= widthDp - 24f
+        views.setViewVisibility(R.id.hw_owe, if (showOwe) View.VISIBLE else View.GONE)
+        views.setTextViewText(R.id.hw_owe, owe)
+        views.setTextColor(R.id.hw_owe, theme.text)
+        val left = underTitle - (if (showOwe) oweDp else 0f)
         val rowDp = 2 + WidgetKit.lineDp(context, 13f)
         val moreDp = 2 + WidgetKit.lineDp(context, 11f)
         val people = block.optJSONArray("people")
@@ -3197,7 +3216,8 @@ class CashInHandWidgetProvider : HomeWidgetProviderBase()
 /** Subscriptions (4x2): the monthly cost and the next three renewals. */
 class SubscriptionsWidgetProvider : HomeWidgetProviderBase()
 
-/** Who owes you (2x2): the total owed back and the people who owe most. */
+/** Who owes you (2x2): the total owed back, what the user owes and the people
+ * who owe most. */
 class WhoOwesYouWidgetProvider : HomeWidgetProviderBase()
 
 /** Cashbacks (4x2): what each credit card with rewards earned this cycle,

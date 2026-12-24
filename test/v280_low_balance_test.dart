@@ -288,7 +288,7 @@ void main() {
   });
 
   group('the settings', () {
-    test('survive a restart and a backup, which is version 40', () async {
+    test('survive a restart and a backup', () async {
       final p = await low(at: null);
       await p.setLowBalanceAlert('b1', 2500.5);
       await p.setGapCheck('b1', on: false);
@@ -299,7 +299,7 @@ void main() {
 
       final file =
           jsonDecode(jsonEncode(p.exportData())) as Map<String, dynamic>;
-      expect(file['version'], 40);
+      expect(file['version'], FinanceProvider.backupVersion);
       final q = await ledger(const [], accounts: const []);
       await q.importData(file, replace: true);
       expect(q.accounts.single.lowBalanceAt, 2500.5);

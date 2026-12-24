@@ -19,7 +19,7 @@ import 'package:expense_tracker/widgets/glossy.dart';
 import 'package:expense_tracker/widgets/lock_gate.dart';
 
 /// v1.38.1: the ⋮ menu has the same two sections on every tab, "This page"
-/// (what the tab publishes) and then "App" (Cockpit, Who owes you; Settings
+/// (what the tab publishes) and then "App" (Cockpit, Who owes who; Settings
 /// moved to its own bar button in v1.42.0);
 /// import toasts give the counted and waiting figures. Names and amounts
 /// are made up.
@@ -107,7 +107,7 @@ void main() {
         'Month report (PDF)',
         'Customise page',
         'Cockpit',
-        'Who owes you',
+        'Who owes who',
       ]) {
         expect(tile(label), findsOneWidget, reason: label);
       }
@@ -214,13 +214,13 @@ void main() {
       expect(find.text('This page'), findsNothing);
       expect(find.byType(PopupMenuDivider), findsNothing);
       expect(find.text('App'), findsOneWidget);
-      expect(tile('Who owes you'), findsOneWidget);
+      expect(tile('Who owes who'), findsOneWidget);
     });
 
-    testWidgets('Who owes you opens the People page', (tester) async {
+    testWidgets('Who owes who opens the People page', (tester) async {
       await pumpMenu(tester, kHomeTabDashboard);
       await openMenu(tester);
-      await tester.tap(tile('Who owes you'));
+      await tester.tap(tile('Who owes who'));
       await settle(tester);
       expect(find.byType(PeopleScreen), findsOneWidget);
     });

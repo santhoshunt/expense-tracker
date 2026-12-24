@@ -153,7 +153,7 @@ void main() {
         csv.split('\r\n').first,
         endsWith(
           ',payee,acctKind,smsAt,splitId,guessed,noCashback,smsMerchant,'
-          'rewardGroup,rewardPickedAt,receivedMs,emiPlanId',
+          'rewardGroup,rewardPickedAt,receivedMs,emiPlanId,owedTo',
         ),
       );
       expect(BackupService.txsFromCsv(csv).single.payee, 'Kappa Cafe');

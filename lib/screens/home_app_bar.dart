@@ -142,7 +142,7 @@ class SearchButton extends StatelessWidget {
 
 /// The app bar's ⋮, the same two sections on every tab: "This page", the
 /// entries the shown [tab] publishes through [AppNav.pageMenu], then "App":
-/// Cockpit and Who owes you. A tab with no entries shows App alone. Settings is
+/// Cockpit and Who owes who. A tab with no entries shows App alone. Settings is
 /// its own button beside it ([SettingsButton]).
 class HomeMenu extends StatelessWidget {
   /// The shown home tab (a kHomeTab* index).
@@ -211,7 +211,7 @@ class HomeMenu extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const ClassifiersScreen()),
             ),
           ),
-          _item(Icons.people_outline, 'Who owes you', () => goPeople(context)),
+          _item(Icons.people_outline, 'Who owes who', () => goPeople(context)),
         ];
       },
     );

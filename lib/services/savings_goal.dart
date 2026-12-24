@@ -17,12 +17,16 @@ import '../utils/dates.dart';
 ///
 /// A PAIRED leg is exempt: its own bank alert ("credited to RD") already
 /// carries the savings-side direction, so inverting it would turn the
-/// deposit into a withdrawal.
+/// deposit into a withdrawal. So is money lent, borrowed or paid back: it
+/// moves between this account and a person, not another account.
 double signedOn(AccountType type, Tx t) {
   final v = t.type == TxType.income ? t.amount : -t.amount;
   return type == AccountType.savings &&
           t.pairId == null &&
-          isTransferCategory(t.categoryId)
+          isTransferCategory(t.categoryId) &&
+          // A repayment has always been read as the other transfers are, and
+          // balances already on phones rest on it.
+          (!t.isPersonMoney || t.categoryId == kRepaidToMeCategoryId)
       ? -v
       : v;
 }

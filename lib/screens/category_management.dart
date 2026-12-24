@@ -728,7 +728,11 @@ Future<void> showCategoryDialog(
   final isBuiltIn = existing != null && finance.isBuiltinCategory(existing.id);
   final isFallback =
       existing != null && FinanceProvider.hasLockedStructure(existing.id);
-  final isRepaid = existing?.id == kRepaidToMeCategoryId;
+  final isPersonMoney =
+      kPersonCategoryIds.contains(existing?.id) ||
+      existing?.id == kPaidForOthersCategoryId;
+  // Borrowed and Paid back count in no group.
+  final neverGrouped = isPersonMoney && !finance.isGroupable(existing!);
   final labelCtrl = TextEditingController(text: existing?.label ?? '');
   final initialType = existing?.type ?? TxType.expense;
   final initialTransfer = existing?.isTransfer ?? false;
@@ -819,6 +823,9 @@ Future<void> showCategoryDialog(
     if (saving) return null;
     final name = labelCtrl.text.trim().toLowerCase();
     if (name.isEmpty) return 'Enter a name';
+    // Its own name is not a new duplicate: a built-in added by an update
+    // can share one the user had already given a category.
+    if (name == existing?.label.trim().toLowerCase()) return null;
     final duplicate = allCategories.any(
       (c) => c.id != existing?.id && c.label.trim().toLowerCase() == name,
     );
@@ -847,7 +854,8 @@ Future<void> showCategoryDialog(
     final navigator = Navigator.of(ctx);
     final route = ModalRoute.of(ctx);
     try {
-      final effectiveGroupable = type == TxType.expense || isTransfer;
+      final effectiveGroupable =
+          !neverGrouped && (type == TxType.expense || isTransfer);
       final chosenGroup = effectiveGroupable ? groupId : null;
       if (existing == null) {
         final id = await finance.addCategory(
@@ -957,7 +965,8 @@ Future<void> showCategoryDialog(
           final theme = Theme.of(ctx);
           final scheme = theme.colorScheme;
           // Live groupability: flipping to plain income hides the group row.
-          final groupable = type == TxType.expense || isTransfer;
+          final groupable =
+              !neverGrouped && (type == TxType.expense || isTransfer);
           final reason = reasonOf();
           return EditorSheetBody(
             title: existing == null ? 'New category' : 'Edit category',
@@ -1110,17 +1119,20 @@ Future<void> showCategoryDialog(
               const SizedBox(height: 16),
               // Direction and transfer-ness are editable for everything
               // except two kinds. The fallback "Other" categories are
-              // the app's hard-coded remap targets. Repaid to me
-              // must stay a money-in transfer so repayments never count
-              // as income.
+              // the app's hard-coded remap targets. The categories for
+              // money between the user and someone must stay transfers in
+              // their direction, so none of it counts as income or
+              // spending.
               if (isFallback)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
-                    isRepaid
-                        ? 'Repaid to me always stays a money-in '
-                              'transfer, so repayments never count as '
-                              'income.'
+                    isPersonMoney
+                        ? type == TxType.income
+                              ? '${existing.label} always stays a money-in '
+                                    'transfer, so it never counts as income.'
+                              : '${existing.label} always stays a money-out '
+                                    'transfer, so it never counts as spending.'
                         : 'Direction is fixed for the fallback "Other" '
                               'categories.',
                     style: Theme.of(ctx).textTheme.bodySmall,

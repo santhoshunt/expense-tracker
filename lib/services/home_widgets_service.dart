@@ -574,7 +574,8 @@ Map<String, dynamic> _subscriptionsBlock(SubscriptionSummary s) => {
 
 /// The Who owes you widget's block: everything still owed back, how many
 /// people owe it, and the first [kOwedWidgetRows] of them, largest first
-/// ([FinanceProvider.peopleBalances]' order).
+/// ([FinanceProvider.peopleBalances]' order), and what the user owes
+/// others (`youOwe`, since v2.9.0). Every figure is net per person.
 Map<String, dynamic> _owedBlock(FinanceProvider finance) {
   final owing = [
     for (final b in finance.peopleBalances)
@@ -582,6 +583,7 @@ Map<String, dynamic> _owedBlock(FinanceProvider finance) {
   ];
   return {
     'total': finance.totalOwed,
+    'youOwe': finance.totalYouOwe,
     'count': owing.length,
     'people': [
       for (final b in owing.take(kOwedWidgetRows))

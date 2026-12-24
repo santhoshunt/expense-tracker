@@ -258,7 +258,7 @@ void main() {
         csv.split('\r\n').first,
         endsWith(
           ',unseen,refundOf,payee,acctKind,smsAt,splitId,guessed,noCashback,'
-          'smsMerchant,rewardGroup,rewardPickedAt,receivedMs,emiPlanId',
+          'smsMerchant,rewardGroup,rewardPickedAt,receivedMs,emiPlanId,owedTo',
         ),
       );
       final back = {for (final t in BackupService.txsFromCsv(csv)) t.id: t};
@@ -268,19 +268,19 @@ void main() {
 
     test('an older file without the column still imports', () {
       final csv = BackupService.buildCsvOf([refund()]);
-      // Drops the last twelve columns: refundOf and the later payee,
+      // Drops the last thirteen columns: refundOf and the later payee,
       // acctKind, smsAt, splitId, guessed, noCashback, smsMerchant,
-      // rewardGroup, rewardPickedAt, receivedMs and emiPlanId.
-      String dropLast12(String line) {
+      // rewardGroup, rewardPickedAt, receivedMs, emiPlanId and owedTo.
+      String dropLast13(String line) {
         var end = line.length;
-        for (var i = 0; i < 12; i++) {
+        for (var i = 0; i < 13; i++) {
           end = line.lastIndexOf(',', end - 1);
         }
         return line.substring(0, end);
       }
 
       final old = [
-        for (final line in csv.split('\r\n')) dropLast12(line),
+        for (final line in csv.split('\r\n')) dropLast13(line),
       ].join('\r\n');
       expect(old.split('\r\n').first, endsWith(',unseen'));
       final t = BackupService.txsFromCsv(old).single;

@@ -61,7 +61,7 @@ void main() {
         endsWith(
           ',walletCounted,unseen,refundOf,payee,acctKind,smsAt,splitId,'
           'guessed,noCashback,smsMerchant,rewardGroup,rewardPickedAt,'
-          'receivedMs,emiPlanId',
+          'receivedMs,emiPlanId,owedTo',
         ),
       );
       final back = {for (final t in BackupService.txsFromCsv(csv)) t.id: t};
@@ -75,18 +75,18 @@ void main() {
       final csv = BackupService.buildCsvOf([row('a', unseen: true)]);
       // The same file as an older build wrote it: no trailing unseen,
       // refundOf, payee, acctKind, smsAt, splitId, guessed, noCashback,
-      // smsMerchant, rewardGroup, rewardPickedAt, receivedMs or emiPlanId
-      // cell.
-      String dropLast13(String line) {
+      // smsMerchant, rewardGroup, rewardPickedAt, receivedMs, emiPlanId or
+      // owedTo cell.
+      String dropLast14(String line) {
         var end = line.length;
-        for (var i = 0; i < 13; i++) {
+        for (var i = 0; i < 14; i++) {
           end = line.lastIndexOf(',', end - 1);
         }
         return line.substring(0, end);
       }
 
       final old = [
-        for (final line in csv.split('\r\n')) dropLast13(line),
+        for (final line in csv.split('\r\n')) dropLast14(line),
       ].join('\r\n');
       expect(old.split('\r\n').first, endsWith(',walletCounted'));
       expect(BackupService.txsFromCsv(old).single.unseen, isFalse);

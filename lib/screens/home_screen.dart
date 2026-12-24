@@ -1515,7 +1515,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               // Global search; the Transactions tab keeps its own field.
               if (_index != kHomeTabTransactions) const SearchButton(),
               const SettingsButton(),
-              // The shown tab's own entries, then Cockpit and Who owes you.
+              // The shown tab's own entries, then Cockpit and Who owes who.
               HomeMenu(tab: _index),
             ],
           ),

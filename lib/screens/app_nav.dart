@@ -457,7 +457,7 @@ void goNotificationSettings(BuildContext c) => Navigator.of(
   c,
 ).push(MaterialPageRoute<void>(builder: (_) => const NotificationsPage()));
 
-/// Who owes you, pushed over whatever is open.
+/// Who owes who, pushed over whatever is open.
 void goPeople(BuildContext c) => Navigator.of(
   c,
 ).push(MaterialPageRoute<void>(builder: (_) => const PeopleScreen()));

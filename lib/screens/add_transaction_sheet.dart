@@ -45,8 +45,14 @@ class TxPrefill {
   /// In ₹, on a points wallet too.
   final double? amount;
 
-  /// The payer, on a Repaid to me entry.
+  /// Who it was from or went to, on money lent, borrowed, repaid or paid
+  /// back.
   final String? person;
+
+  /// The sheet's title in place of "Add transaction" while the category
+  /// stays, on an entry opened as money lent, borrowed or paid back. Money
+  /// lent then needs a name too, or it would count toward nobody.
+  final String? title;
 
   /// The day it lands on, at the current time of day.
   final DateTime? date;
@@ -68,6 +74,7 @@ class TxPrefill {
     this.categoryId,
     this.amount,
     this.person,
+    this.title,
     this.date,
     this.exactDate,
     this.payee = '',
@@ -118,13 +125,28 @@ class TxPrefill {
 }
 
 /// Whether [t] can be added again or saved as a favourite: not a row in
-/// review, one still to sort, a leg of a paired transfer, or a friend's
-/// repayment.
+/// review, one still to sort, a leg of a paired transfer, or money lent,
+/// borrowed, repaid or paid back, whose person a copy would leave out.
 bool canAddAgain(Tx t) =>
     !t.pending &&
     t.pairId == null &&
-    t.categoryId != kRepaidToMeCategoryId &&
+    !t.isPersonMoney &&
     !isToSortCategory(t.categoryId);
+
+/// Why a purchase can't become money paid back or lent to someone
+/// ([FinanceProvider.refundStopsMove]).
+const String kRefundStopsPaidBack =
+    'This payment has a refund linked. Unlink the refund first.';
+
+/// What a new entry's toast says: who money was lent to or borrowed from,
+/// or the category.
+String addedMessage(Tx t) => switch (t) {
+  Tx(isLent: true, :final person?) =>
+    'Added money lent to $person · ${fmtMoneyTidy(t.amount)}',
+  Tx(categoryId: kBorrowedCategoryId, :final person?) =>
+    'Added money borrowed from $person · ${fmtMoneyTidy(t.amount)}',
+  _ => 'Added ${t.category.label} · ${fmtMoney(t.amount)}',
+};
 
 /// A host sheet's way to show the edit sheet's Undo offer itself, with the
 /// arguments [showUndoSnackBarOn] takes. The host gives a removal its thud.
@@ -342,8 +364,28 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// and nobody's balance is tracked.
   final List<_PersonEntry> _people = [];
 
-  /// The payer, on a Repaid to me entry.
+  /// Who the money was from or went to, on a category that has a
+  /// [_personLabel].
   late final TextEditingController _fromCtrl;
+
+  /// The person field's label, or null on a category without one: money
+  /// lent, borrowed, repaid or paid back. A split part names nobody (a debt
+  /// is a whole payment), nor does a Paid for Others the user made spending
+  /// or money in.
+  String? get _personLabel => switch (_categoryId) {
+    kRepaidToMeCategoryId || kBorrowedCategoryId => 'From',
+    kPaidBackCategoryId => 'To',
+    kPaidForOthersCategoryId when FinanceProvider.canLend && !_inSplit => 'To',
+    _ => null,
+  };
+
+  /// [TxPrefill.title] while the entry is still what it was opened as.
+  String? get _title =>
+      _categoryId == widget.prefill?.categoryId ? widget.prefill?.title : null;
+
+  /// The name in the person field as saved; empty where there is no field.
+  String get _personName =>
+      _personLabel == null ? '' : normalizePersonName(_fromCtrl.text);
 
   /// Tags chosen so far, and the field's not-yet-added text.
   late List<String> _tags;
@@ -428,7 +470,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // on another category are ignored by the save, so by the guard too.
     if (_kind == _EntryKind.expense && _isSplit)
       for (final p in _people) '${p.name.text}:${p.amount.text}',
-    if (_categoryId == kRepaidToMeCategoryId) _fromCtrl.text,
+    if (_personLabel != null) _fromCtrl.text,
     pendingTagsOf(_tags, _tagCtrl).join('|'),
     if (_subscriptionChange() case final s?) 'sub:${s.on}:${s.cycle.name}',
     _accountId ?? '',
@@ -541,11 +583,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     _countIn = e?.countIn;
     final startAmount = e?.amount ?? prefill?.amount;
     _amountCtrl = TextEditingController();
-    _fromCtrl = TextEditingController(text: e?.repaidBy ?? prefill?.person);
-    for (final p in e?.people ?? const <SplitShare>[]) {
-      _people.add(
-        _PersonEntry(name: p.name, amount: p.amount.toStringAsFixed(2)),
-      );
+    _fromCtrl = TextEditingController(text: e?.person ?? prefill?.person);
+    // Who money was lent to is in the person field, not on a split.
+    if (e != null && !e.isLent) {
+      for (final p in e.people) {
+        _people.add(
+          _PersonEntry(name: p.name, amount: p.amount.toStringAsFixed(2)),
+        );
+      }
     }
     _noteCtrl = TextEditingController(text: e?.note ?? prefill?.note);
     _payeeCtrl = TextEditingController(text: e?.payee ?? prefill?.payee);
@@ -845,10 +890,23 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           );
 
   /// The key a Subscription mark would use, or null when the switch has
-  /// nothing to mark. An income row, a Card bill or an incoming transfer has
-  /// nothing to mark.
-  String? _subscriptionKey() =>
-      _kind == _EntryKind.income ? null : subscriptionKeyOf(_draft());
+  /// nothing to mark. An income row, a Card bill, an incoming transfer or
+  /// money lent or paid back has nothing to mark.
+  String? _subscriptionKey() => _kind == _EntryKind.income || _paysPerson
+      ? null
+      : subscriptionKeyOf(_draft());
+
+  /// Whether the entry is money lent or paid back ([Tx.isMoneyToPerson]).
+  bool get _paysPerson =>
+      _categoryId == kPaidBackCategoryId ||
+      (_categoryId == kPaidForOthersCategoryId && _personName.isNotEmpty);
+
+  /// Whether a refund linked to the edited purchase keeps it from becoming
+  /// that: neither takes one, so the refund would count as income again.
+  bool get _refundStops =>
+      isEditing &&
+      _paysPerson &&
+      context.read<FinanceProvider>().refundedFor(widget.existing!) > 0;
 
   Set<String> _hiddenUpcoming() {
     try {
@@ -901,7 +959,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final theme = Theme.of(context);
     final key = _subscriptionKey();
     if (key == null) {
-      if (_type != TxType.expense || _categoryId == kCardBillCategoryId) {
+      if (_type != TxType.expense ||
+          _categoryId == kCardBillCategoryId ||
+          _paysPerson) {
         return const [];
       }
       return [
@@ -1185,33 +1245,48 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // on a points wallet is entered in ₹: see [_perPoint].)
     final split = _kind == _EntryKind.expense && _isSplit;
     final tracked = split && _people.isNotEmpty;
+    final person = _personName;
+    final borrowed = _categoryId == kBorrowedCategoryId;
+    // What the row owes someone, or what was let go of a repayment: both
+    // mean something only in the category they were saved in.
+    final owedBefore = widget.existing?.categoryId == _categoryId
+        ? widget.existing?.owedTo
+        : null;
     // A share settled by hand stays settled through the edit, and keeps
     // what repayments had paid of it, or they would pay the next bill.
     final settledPaid = {
-      for (final p in widget.existing?.people ?? const <SplitShare>[])
+      for (final p
+          in borrowed
+              ? [?owedBefore]
+              : widget.existing?.people ?? const <SplitShare>[])
         if (p.settled) personKey(p.name): p.paid,
     };
+    SplitShare shareOf(String name, double amount) => SplitShare(
+      name: name,
+      amount: amount,
+      settled: settledPaid.containsKey(personKey(name)),
+      // Never more than the new amount: the provider caps it.
+      paid: settledPaid[personKey(name)] ?? 0,
+    );
     final people = [
       if (tracked)
         for (final p in _people)
-          SplitShare(
-            name: normalizePersonName(p.name.text),
-            amount: parseSum(p.amount.text)!,
-            settled: settledPaid.containsKey(
-              personKey(normalizePersonName(p.name.text)),
-            ),
-            // Never more than the new amount: the provider caps it.
-            paid: settledPaid[personKey(normalizePersonName(p.name.text))] ?? 0,
-          ),
+          shareOf(normalizePersonName(p.name.text), parseSum(p.amount.text)!)
+      else if (_categoryId == kPaidForOthersCategoryId && person.isNotEmpty)
+        shareOf(person, amount),
     ];
+    // The provider drops what was let go once the row names someone else,
+    // and caps it at the new amount.
+    final owedTo = borrowed && person.isNotEmpty
+        ? shareOf(person, amount)
+        : owedBefore;
     final myShare = !split
         ? null
         : tracked
         ? _paise(amount - _peopleTotal())
         : parseSum(_shareCtrl.text);
-    final from = _categoryId == kRepaidToMeCategoryId
-        ? normalizePersonName(_fromCtrl.text)
-        : '';
+    // The provider keeps it only on Repaid to me and Paid back.
+    final from = !borrowed && people.isEmpty ? person : '';
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context);
     final outer = _outerMessenger();
@@ -1332,6 +1407,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
             people: people,
             repaidBy: from.isEmpty ? null : from,
             clearRepaidBy: from.isEmpty,
+            owedTo: owedTo,
+            clearOwedTo: owedTo == null,
             countIn: _countIn,
             clearCountIn: _countIn == null,
             // "Unassigned" leaves the row where it is (no unassign on
@@ -1362,6 +1439,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           tags: tags,
           people: people,
           repaidBy: from.isEmpty ? null : from,
+          owedTo: owedTo,
           countIn: _countIn,
           walletCounted: onWallet && _walletCounted,
           cashbackOff: earnsShown && !_earns,
@@ -1414,8 +1492,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     if (newId != null && widget.announceAdd) {
       final id = newId;
       _offerUndo(
-        'Added ${categoryById(_categoryId, fallbackType: _type).label} · '
-        '${fmtMoney(amount)}',
+        addedMessage(finance.transactions.firstWhere((t) => t.id == id)),
         () => finance.deleteTransaction(id),
         icon: Icons.add,
         tone: AppToastTone.success,
@@ -2118,9 +2195,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         ),
       ];
     }
-    // A repayment from a friend is not a refund, and a split credit stays
-    // unlinked.
-    if (tx.categoryId == kRepaidToMeCategoryId || tx.splitId != null) {
+    // A repayment from a friend or money borrowed is not a refund, and a
+    // split credit stays unlinked.
+    if (tx.isPersonMoney || tx.splitId != null) {
       return const [];
     }
     // A copy held in review by its bank reference: a link would count it.
@@ -2226,6 +2303,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
             p.type == TxType.expense &&
             p.pairId == null &&
             p.categoryId != kPaidForOthersCategoryId &&
+            !p.isPersonMoney &&
             p.myShare == null &&
             finance.countsInTotals(p) &&
             inWindow(p) &&
@@ -3239,7 +3317,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           ),
         );
     return EditorSheetBody(
-      title: isEditing ? 'Edit transaction' : 'Add transaction',
+      title: isEditing ? 'Edit transaction' : _title ?? 'Add transaction',
       menu: !isEditing
           ? null
           : [
@@ -3392,7 +3470,15 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                   () => _pickKind(
                     context.read<FinanceProvider>(),
                     s.first,
-                    _categoriesFor(s.first).first.id,
+                    // Borrowed and Paid back are picked, never assumed:
+                    // they need a name.
+                    _categoriesFor(s.first)
+                        .firstWhere(
+                          (c) =>
+                              c.id != kBorrowedCategoryId &&
+                              c.id != kPaidBackCategoryId,
+                        )
+                        .id,
                   ),
                 ),
               ),
@@ -3444,15 +3530,38 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                       ),
                       const SizedBox(height: 16),
                       ..._payeeField(context),
-                      if (_categoryId == kRepaidToMeCategoryId) ...[
+                      if (_personLabel case final label?) ...[
                         TextFormField(
                           controller: _fromCtrl,
                           textCapitalization: TextCapitalization.words,
-                          decoration: const InputDecoration(
-                            labelText: 'From',
-                            helperText: 'Name them to pay down what they owe',
-                            prefixIcon: Icon(Icons.person_outline),
+                          decoration: InputDecoration(
+                            labelText: label,
+                            helperText: switch (_categoryId) {
+                              kBorrowedCategoryId =>
+                                'You owe them this. It is not income.',
+                              kPaidBackCategoryId =>
+                                'Pays down what you owe them. It is not '
+                                    'spending.',
+                              kPaidForOthersCategoryId =>
+                                _title == null
+                                    ? 'Name them if they owe you this'
+                                    : 'They owe you this. It is not spending.',
+                              _ => 'Name them to pay down what they owe',
+                            },
+                            helperMaxLines: 3,
+                            errorMaxLines: 4,
+                            prefixIcon: const Icon(Icons.person_outline),
                           ),
+                          // A debt with nobody on it would count nowhere.
+                          validator: (_) => switch (_categoryId) {
+                            _ when _refundStops => kRefundStopsPaidBack,
+                            _ when _personName.isNotEmpty => null,
+                            kBorrowedCategoryId => 'Enter who lent it to you',
+                            kPaidBackCategoryId => 'Enter who you paid back',
+                            kPaidForOthersCategoryId when _title != null =>
+                              'Enter who you lent it to',
+                            _ => null,
+                          },
                           onChanged: (_) => setState(() {}),
                         ),
                         ..._peopleSuggestions(

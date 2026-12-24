@@ -448,7 +448,7 @@ void main() {
         endsWith(
           ',countIn,walletCounted,unseen,refundOf,payee,acctKind,smsAt,'
           'splitId,guessed,noCashback,smsMerchant,rewardGroup,rewardPickedAt,'
-          'receivedMs,emiPlanId',
+          'receivedMs,emiPlanId,owedTo',
         ),
       );
       expect(BackupService.txsFromCsv(csv).single.walletCounted, isTrue);

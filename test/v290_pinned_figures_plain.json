@@ -1,0 +1,270 @@
+{
+ "balance": 74949.83,
+ "netWorth": 34799.5,
+ "totalOwed": 2250.17,
+ "accounts": {
+  "bank": 32799.5,
+  "bank2": 2000.0,
+  "rd": 3860.0,
+  "card": -8000.0,
+  "bank owed": 47200.5
+ },
+ "months": {
+  "8": {
+   "in": 90000.0,
+   "out": 1300.17,
+   "saved": 0.0,
+   "transferIn": 1150.0,
+   "transferOut": 3050.33,
+   "categories": {
+    "food": 1000.0,
+    "transport": 300.17
+   },
+   "transfers": {
+    "paid_for_others": 3050.33,
+    "repaid_to_me": 1150.0
+   },
+   "groups": {
+    "g1": 1450.0,
+    "-": 300.17
+   },
+   "tags": {
+    "Hills trip": 1750.17
+   },
+   "days": {
+    "3": 1000.0,
+    "4": 300.17
+   },
+   "budgets": {
+    "include": {
+     "food": 1000.0,
+     "paid_for_others": 450.0
+    },
+    "exclude": {
+     "transport": 300.17
+    },
+    "trip": {
+     "food": 1000.0,
+     "paid_for_others": 450.0,
+     "transport": 300.17
+    }
+   }
+  },
+  "9": {
+   "in": 0.0,
+   "out": 5850.0,
+   "saved": 5000.0,
+   "transferIn": 5050.16,
+   "transferOut": 13085.25,
+   "categories": {
+    "shopping": 5000.0,
+    "food": 450.0,
+    "entertainment": 400.0
+   },
+   "transfers": {
+    "paid_for_others": 6085.25,
+    "savings_out": 5000.0,
+    "repaid_to_me": 3050.16,
+    "transfer_out": 2000.0,
+    "transfer_in": 2000.0
+   },
+   "groups": {
+    "g2": 5400.0,
+    "-": 5000.0,
+    "g1": 885.25
+   },
+   "tags": {
+    "Office": 5325.25
+   },
+   "days": {
+    "5": 5000.0,
+    "9": 400.0,
+    "10": 0.0,
+    "11": 200.0,
+    "12": 250.0
+   },
+   "budgets": {
+    "include": {
+     "food": 450.0,
+     "paid_for_others": 435.25
+    },
+    "exclude": {
+     "shopping": 5000.0,
+     "entertainment": 400.0
+    },
+    "trip": {
+     "food": 1000.0,
+     "paid_for_others": 450.0,
+     "transport": 300.17
+    }
+   }
+  },
+  "10": {
+   "in": 0.0,
+   "out": 2900.0,
+   "saved": 0.0,
+   "transferIn": 75.0,
+   "transferOut": 900.0,
+   "categories": {
+    "shopping": 2000.0,
+    "bills": 900.0
+   },
+   "transfers": {
+    "paid_for_others": 900.0,
+    "repaid_to_me": 75.0
+   },
+   "groups": {
+    "-": 2900.0
+   },
+   "tags": {
+    "Office": 2000.0
+   },
+   "days": {
+    "1": 900.0,
+    "2": 2000.0
+   },
+   "budgets": {
+    "include": {},
+    "exclude": {
+     "shopping": 2000.0,
+     "bills": 900.0
+    },
+    "trip": {
+     "food": 1000.0,
+     "paid_for_others": 450.0,
+     "transport": 300.17
+    }
+   }
+  }
+ },
+ "budgetDays": {
+  "trip": [
+   0.0,
+   1000.0,
+   300.17,
+   450.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "budgetRows": {
+  "include": [
+   "dinner",
+   "for-others",
+   "for-others-2",
+   "for-others-savings",
+   "group",
+   "lunch"
+  ],
+  "exclude": [
+   "cab",
+   "gift-for",
+   "hotel",
+   "late",
+   "movie",
+   "shoes"
+  ],
+  "trip": [
+   "cab",
+   "dinner",
+   "for-others"
+  ]
+ },
+ "tags": {
+  "Office": "7325.25/3",
+  "Hills trip": "1750.17/4"
+ },
+ "people": {
+  "Arun": {
+   "owed": 1050.17,
+   "credit": 0.0,
+   "open": [
+    "cab 150.17/300.17",
+    "late 900.0/900.0"
+   ],
+   "settled": [
+    "dinner 1000.0"
+   ],
+   "repayments": [
+    "arun-part"
+   ]
+  },
+  "Zoya": {
+   "owed": 700.0,
+   "credit": 0.0,
+   "open": [
+    "gift-for 700.0/700.0"
+   ],
+   "settled": [],
+   "repayments": []
+  },
+  "Kabir": {
+   "owed": 500.0,
+   "credit": 0.0,
+   "open": [
+    "movie 500.0/800.0"
+   ],
+   "settled": [
+    "hotel 3000.0"
+   ],
+   "repayments": [
+    "kabir-part"
+   ]
+  },
+  "Ishaan": {
+   "owed": 0.0,
+   "credit": 0.0,
+   "open": [],
+   "settled": [
+    "lunch 400.0"
+   ],
+   "repayments": []
+  },
+  "Priya": {
+   "owed": 0.0,
+   "credit": 250.0,
+   "open": [],
+   "settled": [
+    "dinner 1000.0"
+   ],
+   "repayments": [
+    "priya-over"
+   ]
+  },
+  "Meena": {
+   "owed": 0.0,
+   "credit": 0.0,
+   "open": [],
+   "settled": [
+    "cab 300.16"
+   ],
+   "repayments": [
+    "meena-full"
+   ]
+  }
+ },
+ "billOwed": {
+  "cab": 150.17,
+  "gift-for": 700.0,
+  "late": 900.0,
+  "movie": 500.0
+ }
+}

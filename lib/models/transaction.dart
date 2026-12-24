@@ -258,6 +258,16 @@ const List<TxCategory> kCategories = [
     type: TxType.expense,
     isTransfer: true,
   ),
+  // Money returned to someone the user owed ([Tx.repaidBy] names them): a
+  // transfer, since borrowing it was never income.
+  TxCategory(
+    id: kPaidBackCategoryId,
+    label: 'Paid back',
+    icon: Icons.group,
+    color: FigmaPalette.orange,
+    type: TxType.expense,
+    isTransfer: true,
+  ),
   TxCategory(
     id: 'other_expense',
     label: 'Other',
@@ -329,6 +339,16 @@ const List<TxCategory> kCategories = [
     label: 'Repaid to me',
     icon: Icons.group,
     color: FigmaPalette.purple,
+    type: TxType.income,
+    isTransfer: true,
+  ),
+  // Money someone lent the user ([Tx.owedTo]): a transfer, never income,
+  // since it goes back.
+  TxCategory(
+    id: kBorrowedCategoryId,
+    label: 'Borrowed',
+    icon: Icons.group,
+    color: FigmaPalette.orange,
     type: TxType.income,
     isTransfer: true,
   ),
@@ -497,12 +517,21 @@ class Tx {
 
   /// Who else was in a group split and what each owes, summing to
   /// [frontedAmount]. Empty for plain rows and for splits entered without
-  /// names, which count toward nobody's balance.
+  /// names, which count toward nobody's balance. On a
+  /// [kPaidForOthersCategoryId] row: the one person the whole [amount] was
+  /// lent to ([isLent]).
   final List<SplitShare> people;
 
-  /// On a [kRepaidToMeCategoryId] row: the person paying back. Null
-  /// everywhere else.
+  /// Who the money that settles a debt came from or went to: the person
+  /// paying back on a [kRepaidToMeCategoryId] row, the person paid back on
+  /// a [kPaidBackCategoryId] one. Null everywhere else.
   final String? repaidBy;
+
+  /// What the user owes someone because of this row: on a
+  /// [kBorrowedCategoryId] row, the lender and the whole [amount]. On a row
+  /// with a [repaidBy], always settled: the part of it paid beyond every
+  /// debt that was let go ([letGo]). Null everywhere else.
+  final SplitShare? owedTo;
 
   /// The moment period figures (month totals, budgets, the recap, Trends,
   /// Breakdown) count this row in, when the user moved it: a salary paid on
@@ -608,6 +637,7 @@ class Tx {
     this.tags = const [],
     this.people = const [],
     this.repaidBy,
+    this.owedTo,
     this.countIn,
     this.walletCounted = false,
     this.unseen = false,
@@ -660,6 +690,51 @@ class Tx {
   /// for non-split rows.
   double get frontedAmount => myShare == null ? 0 : amount - myShare!;
 
+  /// Whether this row is money lent: a Paid for Others row naming who it
+  /// was lent to. A split bill names people too, but holds a [myShare].
+  bool get isLent => myShare == null && people.isNotEmpty;
+
+  /// The one person this row's money moved to or from: lent to, borrowed
+  /// from, repaid by or paid back to. Null on a split bill and on every row
+  /// that names nobody.
+  String? get person =>
+      repaidBy ?? owedTo?.name ?? (isLent ? people.first.name : null);
+
+  /// How much of a repayment was let go: paid beyond the debts and settled
+  /// by hand, so it pays no debt and is owed back by nobody.
+  double get letGo => repaidBy == null ? 0 : owedTo?.amount ?? 0;
+
+  /// This row filed under [c], as picking [c] in its edit sheet files it: its
+  /// [person] stays named where [c] has a place for them, for the whole
+  /// amount, and goes otherwise, so money lent moved to a spending category
+  /// counts in full. For FinanceProvider, which clears what [c] can't hold.
+  Tx movedTo(TxCategory c) {
+    final name = splitId == null ? person : null;
+    final whole = name == null ? null : SplitShare(name: name, amount: amount);
+    final borrowed = c.id == kBorrowedCategoryId;
+    final lent = c.id == kPaidForOthersCategoryId && c.isTransfer;
+    return copyWith(
+      type: c.type,
+      categoryId: c.id,
+      people: whole == null ? null : [if (lent) whole],
+      repaidBy: name,
+      owedTo: borrowed ? whole : null,
+      clearOwedTo: !borrowed,
+    );
+  }
+
+  /// Whether this row is a debt made or paid off with one person, never an
+  /// own-account move, a refund or a purchase: every row of
+  /// [kPersonCategoryIds], named or not, and money lent.
+  bool get isPersonMoney => kPersonCategoryIds.contains(categoryId) || isLent;
+
+  /// Money lent or paid back. Unlike any other money-out transfer it counts
+  /// in no tag, trip, group or budget figure: lent money comes back, and
+  /// what a pay back settles was borrowed. Never a Repaid to me row, whose
+  /// figures are what they were before there was a Paid back.
+  bool get isMoneyToPerson =>
+      type == TxType.expense && (categoryId == kPaidBackCategoryId || isLent);
+
   /// The SMS text behind this row — [smsBody], falling back to [note] for
   /// rows persisted before smsBody existed or ingested un-normalized.
   String get smsText => smsBody.isNotEmpty ? smsBody : note;
@@ -692,6 +767,7 @@ class Tx {
       tags: tags,
       people: people,
       repaidBy: repaidBy,
+      owedTo: owedTo,
       countIn: countIn,
       walletCounted: walletCounted,
       unseen: unseen,
@@ -736,6 +812,8 @@ class Tx {
     List<SplitShare>? people,
     String? repaidBy,
     bool clearRepaidBy = false,
+    SplitShare? owedTo,
+    bool clearOwedTo = false,
     DateTime? countIn,
     bool clearCountIn = false,
     bool? walletCounted,
@@ -775,6 +853,7 @@ class Tx {
     tags: tags == null ? this.tags : normalizeTags(tags),
     people: people == null ? this.people : List.unmodifiable(people),
     repaidBy: clearRepaidBy ? null : (repaidBy ?? this.repaidBy),
+    owedTo: clearOwedTo ? null : (owedTo ?? this.owedTo),
     // Re-dating a row onto its count-in moment drops the key.
     countIn: clearCountIn
         ? null
@@ -821,6 +900,7 @@ class Tx {
     if (tags.isNotEmpty) 'tags': tags,
     if (people.isNotEmpty) 'people': [for (final p in people) p.toJson()],
     if (repaidBy != null) 'repaidBy': repaidBy,
+    if (owedTo != null) 'owedTo': owedTo!.toJson(),
     if (countIn != null) 'countIn': countIn!.toIso8601String(),
     if (walletCounted) 'walletCounted': true,
     if (unseen) 'unseen': true,
@@ -871,6 +951,7 @@ class Tx {
         _ => const [],
       },
       repaidBy: json['repaidBy'] is String ? json['repaidBy'] as String : null,
+      owedTo: SplitShare.tryFromJson(json['owedTo']),
       countIn: normalizeCountIn(switch (json['countIn']) {
         final String s => DateTime.tryParse(s),
         _ => null,
@@ -914,7 +995,8 @@ class Tx {
   }
 }
 
-/// One person's part of a group split ([Tx.people]).
+/// One person's part of a group split or money lent to them ([Tx.people]),
+/// or what the user owes them ([Tx.owedTo]).
 class SplitShare {
   final String name;
   final double amount;
@@ -923,10 +1005,14 @@ class SplitShare {
   /// the person's balance.
   final bool settled;
 
-  /// On a settled share: how much of it their repayments had already paid
-  /// when it was settled. Those repayments stay spent on it, so settling a
+  /// On a settled share: how much of it repayments had already paid when it
+  /// was settled. Those repayments stay spent on it, so settling a
   /// part-paid bill never frees them to pay the next one.
   final double paid;
+
+  /// What repayments pay of it: all of it, or once settled only what they
+  /// had paid by then.
+  double get due => settled ? paid : amount;
 
   const SplitShare({
     required this.name,
@@ -1080,6 +1166,21 @@ const String kPaidForOthersCategoryId = 'paid_for_others';
 /// A transfer, never income: the fronted part it returns was never spend.
 const String kRepaidToMeCategoryId = 'repaid_to_me';
 
+/// Money in that someone lent the user ([Tx.owedTo]).
+const String kBorrowedCategoryId = 'borrowed';
+
+/// Money out that pays back what the user owes ([Tx.repaidBy]).
+const String kPaidBackCategoryId = 'paid_back';
+
+/// The categories that say what happened between the user and one person. A
+/// row filed here with no name (a bulk Category change, a rule, a CSV) is a
+/// plain transfer that counts toward nobody until one is added.
+const Set<String> kPersonCategoryIds = {
+  kRepaidToMeCategoryId,
+  kBorrowedCategoryId,
+  kPaidBackCategoryId,
+};
+
 /// Built-in categories that move money between the user's own accounts. They
 /// stay in the ledger for auditing (and per-account balances), but are
 /// excluded from every income/expense aggregate — counting them would inflate
@@ -1091,7 +1192,7 @@ const Set<String> kTransferCategoryIds = {
   kTransferInCategoryId,
   kSavingsTransferCategoryId,
   kPaidForOthersCategoryId,
-  kRepaidToMeCategoryId,
+  ...kPersonCategoryIds,
 };
 
 /// Effective transfer ids (override-applied built-ins + flagged customs),
@@ -1120,12 +1221,13 @@ bool isMoneyOutCategory(TxCategory c) =>
 
 /// A category one part of a category split may take in the split's
 /// direction: money out as isMoneyOutCategory allows, or money in, income
-/// and transfers in alike, except To sort and Repaid to me.
-bool isSplitPartCategory(TxCategory c, TxType type) => type == TxType.expense
-    ? isMoneyOutCategory(c)
-    : c.type == TxType.income &&
-          !isToSortCategory(c.id) &&
-          c.id != kRepaidToMeCategoryId;
+/// and transfers in alike, except To sort. Never one of
+/// [kPersonCategoryIds]: a debt is a whole payment.
+bool isSplitPartCategory(TxCategory c, TxType type) =>
+    !kPersonCategoryIds.contains(c.id) &&
+    (type == TxType.expense
+        ? isMoneyOutCategory(c)
+        : c.type == TxType.income && !isToSortCategory(c.id));
 
 /// User-defined categorisation rule: when an SMS body contains [pattern]
 /// (case-insensitive), the imported transaction gets [categoryId] — or is

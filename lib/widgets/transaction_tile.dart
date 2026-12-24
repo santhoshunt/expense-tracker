@@ -75,29 +75,39 @@ class TransactionTile extends StatelessWidget {
   });
 
   /// "₹2,200 to get back · Arun, Priya" (or "Settled · …") on a split that
-  /// names its people; "from Arun" on a repayment; null otherwise.
+  /// names its people and on money lent; "You owe ₹500 · Arun" on money
+  /// borrowed; "from Arun" on a repayment and "to Arun" on a pay back. On a
+  /// loan or pay back with no name, that it counts toward nobody. Null
+  /// otherwise.
   String? _peopleLine(BuildContext context) {
-    if (tx.categoryId == kRepaidToMeCategoryId && tx.repaidBy != null) {
-      return 'from ${tx.repaidBy}';
+    final borrowed = tx.categoryId == kBorrowedCategoryId;
+    final paidBack = tx.categoryId == kPaidBackCategoryId;
+    if (tx.repaidBy case final name?) {
+      return '${paidBack ? 'to' : 'from'} $name';
     }
+    if (paidBack || (borrowed && tx.owedTo == null)) return 'No person named';
     // Only a bill's people count: a row moved to income or a transfer by a
     // path that hasn't cleaned it yet shows nothing.
-    if (!tx.tracksPeople ||
-        tx.type != TxType.expense ||
-        isTransferCategory(tx.categoryId)) {
+    if (!borrowed &&
+        !tx.isLent &&
+        (!tx.tracksPeople ||
+            tx.type != TxType.expense ||
+            isTransferCategory(tx.categoryId))) {
       return null;
     }
     // The figure leads, so a long list of names cuts off first.
-    final names = tx.people.map((p) => p.name).join(', ');
+    final names = tx.person ?? tx.people.map((p) => p.name).join(', ');
     // Balances cover confirmed rows only; a pending bill shows its full
     // friends' part until it is confirmed.
-    if (tx.pending) return '${fmtMoney(tx.frontedAmount)} to get back · $names';
-    final owed = context.select<FinanceProvider, double>(
-      (f) => f.billOwed(tx.id),
-    );
-    return owed > 0
-        ? '${fmtMoney(owed)} to get back · $names'
-        : 'Settled · $names';
+    final owed = tx.pending
+        ? (tx.isSplit ? tx.frontedAmount : tx.amount)
+        : context.select<FinanceProvider, double>((f) => f.billOwed(tx.id));
+    if (owed <= 0) return 'Settled · $names';
+    // A loan is one name, so it drops the ".00" to show more of it.
+    return borrowed
+        ? 'You owe ${fmtMoneyTidy(owed)} · $names'
+        : '${tx.isLent ? fmtMoneyTidy(owed) : fmtMoney(owed)} to get back · '
+              '$names';
   }
 
   /// Line two's text: [base] (the category and any note the title did not
@@ -594,7 +604,9 @@ class TransactionTile extends StatelessWidget {
                     if (_peopleLine(context) case final line?)
                       Text(
                         line,
-                        maxLines: 1,
+                        // One name wraps, so neither it nor the figure is
+                        // cut; a bill's list of names keeps to a line.
+                        maxLines: tx.person == null ? 1 : 2,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,

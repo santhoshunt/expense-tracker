@@ -86,7 +86,7 @@ void main() {
 
   testWidgets('a switch hides a section', (tester) async {
     final s = await pump(tester, kCockpitTabDashOverview);
-    await tester.tap(find.bySemanticsLabel('Show Who owes you'));
+    await tester.tap(find.bySemanticsLabel('Show Who owes who'));
     await tester.pumpAndSettle();
     expect(s.dashboardLayout(DashboardPage.overview).hidden, {
       DashboardSection.owed,

@@ -429,20 +429,32 @@ class _RefundLinks {
   const _RefundLinks(this.purchaseOf, this.refunded, this.refundsOf);
 }
 
-/// One person's share on one split bill, and how much of it is still to
-/// come back after their repayments.
+/// One debt between the user and a person, and how much of it is still to
+/// pay after the repayments: their share of a split bill or money lent to
+/// them, or, where [bill] holds a [Tx.owedTo], money the user owes them.
 typedef ShareLeft = ({Tx bill, double share, double left});
 
-/// A person's running balance over confirmed rows. Repayments pay off
-/// their oldest open shares first; [credit] is what they paid beyond
-/// everything they owe.
+/// A person's running balance over confirmed rows, one net figure: [owed]
+/// while they owe the user, [credit] while the user owes them, and neither
+/// once it is even. What they repaid pays off their oldest open debts
+/// first, and what the user paid back the user's own.
 typedef PersonBalance = ({
   String name,
   String key,
   double owed,
   double credit,
+
+  /// Their open debts, then the user's.
   List<ShareLeft> open,
+  List<ShareLeft> mine,
+
+  /// What they repaid beyond their debts, which the user owes them, and
+  /// what the user paid back beyond the user's, which they owe.
+  double paidExtra,
+  double paidExtraToThem,
   List<ShareLeft> settled,
+
+  /// Repaid to me and Paid back rows, newest first.
   List<Tx> repayments,
   DateTime last,
 });
@@ -1095,9 +1107,11 @@ class FinanceProvider extends ChangeNotifier {
         } else {
           transferOut += moved;
           // Row-direction bucket for budget/group math — must agree with
-          // countsTowardBudget's per-row type check.
-          transfersOutBy[t.categoryId] =
-              (transfersOutBy[t.categoryId] ?? 0) + moved;
+          // countsTowardBudget's per-row checks.
+          if (!t.isMoneyToPerson) {
+            transfersOutBy[t.categoryId] =
+                (transfersOutBy[t.categoryId] ?? 0) + moved;
+          }
         }
         transfersBy[t.categoryId] = (transfersBy[t.categoryId] ?? 0) + moved;
         continue; // byCategory stays transfer-free — income/expense untouched
@@ -1426,8 +1440,11 @@ class FinanceProvider extends ChangeNotifier {
   /// [budgetSpentFor]; the two must stay in agreement.
   /// A tag budget counts every money-out row carrying its tag, in any
   /// category and money-out transfers too, on the days its dates cover.
+  /// Money lent or paid back counts toward none ([Tx.isMoneyToPerson]).
   bool countsTowardBudget(Tx t, SpendBudget b) {
-    if (t.type != TxType.expense || !countsInTotals(t)) return false;
+    if (t.type != TxType.expense || t.isMoneyToPerson || !countsInTotals(t)) {
+      return false;
+    }
     if (b.tag case final tag?) {
       return b.coversDay(t.effectiveDate) &&
           t.tags.any((x) => tagKey(x) == tagKey(tag));
@@ -3128,6 +3145,7 @@ class FinanceProvider extends ChangeNotifier {
     List<String> tags = const [],
     List<SplitShare> people = const [],
     String? repaidBy,
+    SplitShare? owedTo,
     DateTime? countIn,
     bool walletCounted = false,
     String payee = '',
@@ -3150,6 +3168,7 @@ class FinanceProvider extends ChangeNotifier {
           tags: normalizeTags(tags),
           people: people,
           repaidBy: repaidBy,
+          owedTo: owedTo,
           countIn: Tx.normalizeCountIn(countIn, date),
           walletCounted: walletCounted,
           payee: normalizePayee(payee),
@@ -3173,8 +3192,24 @@ class FinanceProvider extends ChangeNotifier {
     final i = _transactions.indexWhere((t) => t.id == updated.id);
     if (i == -1) return;
     final old = _transactions[i];
-    // A hand-picked category is a correction rules must never undo.
-    final categoryChanged = old.categoryId != updated.categoryId;
+    // A repayment corrected downwards loses what was let go of it first:
+    // that part was never needed for a debt.
+    if (updated.letGo > 0 && updated.owedTo == old.owedTo) {
+      final kept = _paise(old.letGo - math.max(0, old.amount - updated.amount));
+      updated = updated.copyWith(
+        owedTo: updated.owedTo!.copyWith(amount: kept),
+        clearOwedTo: kept <= 0,
+      );
+    }
+    final clean = _sanitizeSplit(updated);
+    // A hand-picked category is a correction rules must never undo. So is a
+    // person named on a loan or pay back a rule filed: a rule moving it on
+    // would drop them, and the debt with them.
+    final categoryChanged =
+        old.categoryId != updated.categoryId ||
+        (old.person == null &&
+            clean.person != null &&
+            clean.categoryId != kRepaidToMeCategoryId);
     // A stated "Avl Bal" is the truth at the moment its SMS arrived; moving
     // the row to another DAY makes the anchor lie about when that truth
     // held — a salary re-dated to the 1st of next month otherwise anchors
@@ -3186,12 +3221,10 @@ class FinanceProvider extends ChangeNotifier {
         old.date.year != updated.date.year ||
         old.date.month != updated.date.month ||
         old.date.day != updated.date.day;
-    _transactions[i] = _sanitizeSplit(
-      updated.copyWith(
-        userCategorized: categoryChanged ? true : null,
-        categoryGuessed: categoryChanged ? false : null,
-        clearBalanceAfter: dayChanged && updated.balanceAfter != null,
-      ),
+    _transactions[i] = clean.copyWith(
+      userCategorized: categoryChanged ? true : null,
+      categoryGuessed: categoryChanged ? false : null,
+      clearBalanceAfter: dayChanged && updated.balanceAfter != null,
     );
     // A pair whose leg left the transfer categories is no longer a transfer.
     if (updated.pairId != null) _clearOrphanPairs();
@@ -3419,10 +3452,10 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Whether [t] can be split by category ([splitTransaction]): confirmed
   /// money out or money in, not a transfer leg, not a refund or refunded,
-  /// with no group split share, and not a friend's repayment or a
-  /// refund-worded credit. A row already split is judged by its whole
-  /// payment: a re-split may drop a part, and a part's group split would go
-  /// with it.
+  /// with no group split share, and not money lent, borrowed or paid back,
+  /// a friend's repayment or a refund-worded credit. A row already split is
+  /// judged by its whole payment: a re-split may drop a part, and a part's
+  /// group split would go with it.
   bool canSplit(Tx t) {
     if (t.splitId != null) {
       return splitPartsOf(t).every(
@@ -3438,10 +3471,9 @@ class FinanceProvider extends ChangeNotifier {
         t.myShare == null &&
         t.refundOf == null &&
         refundedFor(t) == 0 &&
-        // A friend's repayment or a refund links to the whole credit.
-        !(t.type == TxType.income &&
-            ((t.categoryId == kRepaidToMeCategoryId && t.repaidBy != null) ||
-                isRefundWorded(t.smsText)));
+        // A debt or its repayment is the whole payment, and so is a refund.
+        t.person == null &&
+        !(t.type == TxType.income && isRefundWorded(t.smsText));
   }
 
   /// Divides payment or credit [id] into rows of several categories of its
@@ -3928,25 +3960,26 @@ class FinanceProvider extends ChangeNotifier {
   /// category, transfers too: a refund pair is money that went out and came
   /// back, neither income nor spend, whatever each row is filed as. Not a
   /// transfer pair's leg, not a friend's repayment, which settles a split
-  /// bill instead, and not a part of a category split, which stays
-  /// unlinked.
+  /// bill instead, not money borrowed, and not a part of a category split,
+  /// which stays unlinked.
   bool _isRefundRow(Tx t) =>
       t.type == TxType.income &&
       t.splitId == null &&
       !t.pending &&
       t.pairId == null &&
-      t.categoryId != kRepaidToMeCategoryId &&
+      !t.isPersonMoney &&
       countsInTotals(t);
 
   /// The purchase side: confirmed money out that counts, in any category,
   /// transfers too. Not a split or the friends' part of one, which carry
-  /// money owed back, and not a transfer pair's leg.
+  /// money owed back, not a debt paid back, and not a transfer pair's leg.
   bool _isRefundablePurchase(Tx p) =>
       p.type == TxType.expense &&
       !p.pending &&
       p.myShare == null &&
       p.pairId == null &&
       p.categoryId != kPaidForOthersCategoryId &&
+      p.categoryId != kPaidBackCategoryId &&
       countsInTotals(p);
 
   /// Whether [t] is a refund whose link holds: it is out of income, and
@@ -4964,10 +4997,18 @@ class FinanceProvider extends ChangeNotifier {
           if (f.categoryId == id) f,
       ],
     );
+    // A purchase with a refund goes to Other instead of a category that
+    // takes none, or its refund would count as income.
+    final refunded = {
+      if (target?.id == kPaidBackCategoryId ||
+          target?.id == kPaidForOthersCategoryId)
+        for (final t in snapshot.movedRows)
+          if (refundedFor(t) > 0) t.id,
+    };
     for (var i = 0; i < _transactions.length; i++) {
       final t = _transactions[i];
       if (t.categoryId != id) continue;
-      _transactions[i] = target == null
+      _transactions[i] = target == null || refunded.contains(t.id)
           ? t.copyWith(
               categoryId: t.type == TxType.expense
                   ? 'other_expense'
@@ -4992,7 +5033,9 @@ class FinanceProvider extends ChangeNotifier {
         target != null &&
             (wasIncome
                 ? target.type == TxType.income && !isTransferCategory(target.id)
-                : target.type == TxType.expense)
+                // No payment to a person ever pays a reminder.
+                : target.type == TxType.expense &&
+                      target.id != kPaidBackCategoryId)
         ? target.id
         : (wasIncome ? 'other_income' : 'other_expense');
     var remindersChanged = false;
@@ -5110,13 +5153,24 @@ class FinanceProvider extends ChangeNotifier {
       id == 'other_expense' || id == 'other_income';
 
   /// Built-ins whose direction and transfer flag can't be edited: the two
-  /// fallbacks, the two To sort placeholders imports land in, and Repaid
-  /// to me, which must stay a money-in transfer so a repayment never
-  /// counts as income.
+  /// fallbacks, the two To sort placeholders imports land in, and the
+  /// categories for money between the user and someone, which must stay
+  /// transfers in their direction so none of it counts as income or
+  /// spending. Paid for Others could be changed before v2.9.0: a phone or a
+  /// backup where it was keeps the change, since undoing it would move that
+  /// money in or out of its totals, and may still edit or reset it.
   static bool hasLockedStructure(String id) =>
       isFallbackCategory(id) ||
       isToSortCategory(id) ||
-      id == kRepaidToMeCategoryId;
+      kPersonCategoryIds.contains(id) ||
+      (id == kPaidForOthersCategoryId && canLend);
+
+  /// Whether Paid for Others is money out that is not spending, as built:
+  /// what money lent needs.
+  static bool get canLend {
+    final c = categoryById(kPaidForOthersCategoryId);
+    return c.type == TxType.expense && c.isTransfer;
+  }
 
   /// Edits a built-in category — fully: name, icon, colour, AND direction /
   /// transfer-ness (except the two fallback "Other" ids, whose structure is
@@ -5193,7 +5247,11 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Groups exist for spend analytics: expense categories and transfer
   /// categories (either direction) can be grouped; plain income cannot.
-  bool isGroupable(TxCategory c) => c.type == TxType.expense || c.isTransfer;
+  /// Nor can Borrowed and Paid back, which count in no group or budget.
+  bool isGroupable(TxCategory c) =>
+      (c.type == TxType.expense || c.isTransfer) &&
+      c.id != kBorrowedCategoryId &&
+      c.id != kPaidBackCategoryId;
 
   Future<String> addGroup({required String label, required Color color}) async {
     final id = 'grp_${DateTime.now().microsecondsSinceEpoch}_${_idSeq++}';
@@ -5878,7 +5936,9 @@ class FinanceProvider extends ChangeNotifier {
     Map<String, ({Tx anchor, double total})>? splits;
     for (final row in ordered) {
       // A card EMI's charges row pays no reminder: it is the app's own.
+      // Nor does money lent or paid back.
       if (row.type != TxType.expense ||
+          row.isMoneyToPerson ||
           row.suspectedSpam ||
           row.pending ||
           row.emiPlanId != null) {
@@ -8138,9 +8198,10 @@ class FinanceProvider extends ChangeNotifier {
             t.type == TxType.expense &&
             t.pairId == null &&
             !t.suspectedSpam &&
-            // A split bill is a real expense, never a card bill's bank leg:
-            // pairing would wipe its share and people.
+            // A split bill, or money lent or paid back, is never a card
+            // bill's bank leg: pairing would wipe its people, and the debt.
             !t.isSplit &&
+            !t.isPersonMoney &&
             (t.amount * 100).round() == cents &&
             t.date.difference(paidOn).abs() <= kPairDateWindow &&
             switch (accountForKey(t.acctKey)) {
@@ -8498,8 +8559,16 @@ class FinanceProvider extends ChangeNotifier {
 
   // --- Bulk edits -------------------------------------------------------
 
+  /// Whether filing [t] under [categoryId] is refused: a purchase with a
+  /// refund can't become money paid back to someone, which takes no refund,
+  /// so its refund would count as income again ([linkRepayment] leaves such
+  /// a row out too).
+  bool refundStopsMove(Tx t, String categoryId) =>
+      categoryId == kPaidBackCategoryId && refundedFor(t) > 0;
+
   /// Applies [categoryId] to every transaction in [ids] whose type matches
-  /// the category's type — an expense category cannot land on an income row.
+  /// the category's type — an expense category cannot land on an income row —
+  /// and that [refundStopsMove] lets go, each as [Tx.movedTo] files it.
   /// A part of a category split takes only a category [isSplitPartCategory]
   /// allows, so a money-in part never becomes a friend's repayment.
   /// Returns how many rows changed.
@@ -8513,14 +8582,11 @@ class FinanceProvider extends ChangeNotifier {
       if (!ids.contains(t.id) || t.type != catType) continue;
       if (t.categoryId == categoryId) continue;
       if (t.splitId != null && !isSplitPartCategory(cat, t.type)) continue;
+      if (refundStopsMove(t, categoryId)) continue;
       // Without the sanitizer, bulk-moving a split row into "To savings"
       // kept a stale share that resurfaced if the row later moved back.
       _transactions[i] = _sanitizeSplit(
-        t.copyWith(
-          categoryId: categoryId,
-          userCategorized: true,
-          categoryGuessed: false,
-        ),
+        t.movedTo(cat).copyWith(userCategorized: true, categoryGuessed: false),
       );
       changed++;
     }
@@ -8610,8 +8676,10 @@ class FinanceProvider extends ChangeNotifier {
     for (final t in transactions) {
       // By tags' money-out rule: expense rows (only the user's share of a
       // split) plus money-out transfers in full. Income, money-in
-      // transfers and an uncounted wallet row carry the tag at no spend.
-      final spend = t.type == TxType.expense && countsInTotals(t)
+      // transfers, money lent or paid back and an uncounted wallet row
+      // carry the tag at no spend.
+      final spend =
+          t.type == TxType.expense && !t.isMoneyToPerson && countsInTotals(t)
           ? (isTransferCategory(t.categoryId) ? t.amount : netSpendOf(t))
           : 0.0;
       for (final tag in t.tags) {
@@ -8642,7 +8710,8 @@ class FinanceProvider extends ChangeNotifier {
   /// Money out per tag in [month], largest first. A row with two tags
   /// counts under both. Like By group, money-out transfers count too: a
   /// tag used only on "To savings" rows still shows. Income, money-in
-  /// transfers and uncounted wallet rows are left out.
+  /// transfers, money lent or paid back and uncounted wallet rows are left
+  /// out.
   List<TagSpend> expenseByTagInMonth(DateTime month) {
     final key = month.year * 12 + month.month;
     return _d.tagSpendByMonth[key] ??= _tagSpend(_byMonth[key] ?? const <Tx>[]);
@@ -8659,7 +8728,9 @@ class FinanceProvider extends ChangeNotifier {
     final spelling = {for (final u in allTags) tagKey(u.tag): u.tag};
     final spent = <String, double>{};
     for (final t in rows) {
-      if (t.type != TxType.expense || !countsInTotals(t)) continue;
+      if (t.type != TxType.expense || t.isMoneyToPerson || !countsInTotals(t)) {
+        continue;
+      }
       final amount = isTransferCategory(t.categoryId)
           ? t.amount
           : netSpendOf(t);
@@ -9140,17 +9211,18 @@ class FinanceProvider extends ChangeNotifier {
     Iterable<String> keys,
   ) => {for (final k in keys) k: _subscriptionPins[k]};
 
-  // --- Who owes you ---------------------------------------------------------
+  // --- Who owes who ---------------------------------------------------------
 
   static double _paise(double x) => (x * 100).round() / 100;
 
-  /// Everyone named on a confirmed split or repayment, largest balance first
-  /// (then most recent). Splits without names count toward nobody.
+  /// Everyone named on a confirmed split, loan or repayment: who owes the
+  /// user, largest first, then who the user owes, largest first, then the
+  /// rest, most recent first. Splits without names count toward nobody.
   List<PersonBalance> get peopleBalances => _d.people ??= _computePeople();
 
   List<PersonBalance> _computePeople() {
-    final shares = <String, List<(Tx, SplitShare)>>{};
-    final paid = <String, List<Tx>>{};
+    // Each person's debts, and their repayments with no share.
+    final rows = <String, List<(Tx, SplitShare?)>>{};
     final names = <String, String>{};
     final last = <String, DateTime>{};
     // The newest row's spelling names the person.
@@ -9165,67 +9237,144 @@ class FinanceProvider extends ChangeNotifier {
     // Oldest first, so each person's shares queue up in the order
     // repayments pay them off.
     for (final (t, _) in _ordered) {
-      if (t.type == TxType.expense && !isTransferCategory(t.categoryId)) {
+      void add(String name, SplitShare? share) {
+        (rows[personKey(name)] ??= []).add((t, share));
+        seen(name, t.date);
+      }
+
+      if (t.repaidBy case final name?) {
+        add(name, null);
+      } else if (t.owedTo case final p?) {
+        add(p.name, p);
+      } else if (t.isLent ||
+          (t.type == TxType.expense && !isTransferCategory(t.categoryId))) {
         for (final p in t.people) {
-          (shares[personKey(p.name)] ??= []).add((t, p));
-          seen(p.name, t.date);
+          add(p.name, p);
         }
-      } else if (t.categoryId == kRepaidToMeCategoryId && t.repaidBy != null) {
-        (paid[personKey(t.repaidBy!)] ??= []).add(t);
-        seen(t.repaidBy!, t.date);
       }
     }
     final out = <PersonBalance>[];
-    for (final k in names.keys) {
-      final repayments = paid[k] ?? const <Tx>[];
-      var pool = repayments.fold(0.0, (s, t) => s + t.amount);
+    for (final MapEntry(key: k, value: list) in rows.entries) {
+      // What they repaid pays their debts, what the user paid back the
+      // user's: neither pays the other's, so what is left on each debt
+      // never depends on the other side. The net sets one off the other.
+      var theirs = 0.0;
+      var ours = 0.0;
+      // Except that money paid beyond one side's debts gives back what the
+      // other had paid beyond its own by then: both leave the pools, so
+      // neither pays a debt made later. Followed row by row, each side's
+      // payments less its debts, below zero while some are open.
+      var beyondTheirs = 0.0;
+      var beyondOurs = 0.0;
+      var returned = 0.0;
+      // What settled debts hold of each side's payments. Once there is a
+      // loan, a pay back or money let go between them, whatever its date, it
+      // is set aside first, so neither money given back nor an older debt
+      // can take it. With split bills alone the figures stay as they were.
+      final setAside = list.any(
+        (e) => e.$1.isMoneyToPerson || e.$1.owedTo != null,
+      );
+      var heldTheirs = 0.0;
+      var heldOurs = 0.0;
+      for (final (t, s) in list) {
+        final paid = t.amount - t.letGo;
+        if (s == null) {
+          if (t.categoryId == kPaidBackCategoryId) {
+            ours += paid;
+            beyondOurs += paid;
+          } else {
+            theirs += paid;
+            beyondTheirs += paid;
+          }
+        } else if (t.owedTo != null) {
+          beyondOurs -= s.due;
+          if (s.settled) heldOurs += s.paid;
+        } else {
+          beyondTheirs -= s.due;
+          if (s.settled) heldTheirs += s.paid;
+        }
+        final both = math.min(beyondTheirs, beyondOurs);
+        if (both > 0) {
+          beyondTheirs -= both;
+          beyondOurs -= both;
+          returned += both;
+        }
+      }
+      if (setAside) {
+        theirs = math.max(0, theirs - heldTheirs);
+        ours = math.max(0, ours - heldOurs);
+        returned = math.min(returned, math.min(theirs, ours));
+        theirs -= returned;
+        ours -= returned;
+      }
+      final repayments = <Tx>[];
       final open = <ShareLeft>[];
+      final mine = <ShareLeft>[];
       final settled = <ShareLeft>[];
-      for (final (bill, s) in shares[k] ?? const <(Tx, SplitShare)>[]) {
-        if (s.settled) {
-          // It keeps what repayments had paid of it when it was settled.
-          pool -= pool < s.paid ? pool : s.paid;
-          settled.add((bill: bill, share: s.amount, left: 0.0));
+      for (final (bill, s) in list) {
+        if (s == null) {
+          repayments.add(bill);
           continue;
         }
-        final covered = pool < s.amount ? pool : s.amount;
-        pool -= covered;
-        final left = _paise(s.amount - covered);
+        final iOwe = bill.owedTo != null;
+        final pool = iOwe ? ours : theirs;
+        final covered = setAside && s.settled ? 0.0 : math.min(pool, s.due);
+        if (iOwe) {
+          ours -= covered;
+        } else {
+          theirs -= covered;
+        }
+        final left = s.settled ? 0.0 : _paise(s.amount - covered);
         if (left > 0.005) {
-          open.add((bill: bill, share: s.amount, left: left));
+          (iOwe ? mine : open).add((bill: bill, share: s.amount, left: left));
         } else {
           settled.add((bill: bill, share: s.amount, left: 0.0));
         }
       }
+      // Beyond every debt on both sides: one gives back the other.
+      final both = math.min(theirs, ours);
+      theirs -= both;
+      ours -= both;
+      double left(List<ShareLeft> list) => list.fold(0.0, (s, e) => s + e.left);
+      final net = _paise(left(open) + ours - left(mine) - theirs);
       out.add((
         name: names[k]!,
         key: k,
-        owed: _paise(open.fold(0.0, (s, e) => s + e.left)),
-        credit: _paise(pool),
+        owed: net > 0 ? net : 0,
+        credit: net < 0 ? -net : 0,
         open: List.unmodifiable(open),
+        mine: List.unmodifiable(mine),
+        paidExtra: _paise(theirs),
+        paidExtraToThem: _paise(ours),
         settled: List.unmodifiable(settled),
         repayments: List.unmodifiable(repayments.reversed),
         last: last[k]!,
       ));
     }
     out.sort((a, b) {
-      final c = b.owed.compareTo(a.owed);
+      var c = b.owed.compareTo(a.owed);
+      if (c == 0) c = b.credit.compareTo(a.credit);
       return c != 0 ? c : b.last.compareTo(a.last);
     });
     return List.unmodifiable(out);
   }
 
-  /// Everything still owed back, across everyone.
+  /// What people owe the user, net per person, across everyone who does.
   double get totalOwed =>
       _paise(peopleBalances.fold(0.0, (s, b) => s + b.owed));
 
-  /// What is still to come back on split bill [txId], across its people.
-  /// Zero for a bill paid off or settled, and for rows that aren't bills.
+  /// What the user owes, net per person, across everyone they owe.
+  double get totalYouOwe =>
+      _paise(peopleBalances.fold(0.0, (s, b) => s + b.credit));
+
+  /// What is still to pay on row [txId]: to come back on a split bill,
+  /// across its people, or on money lent, or to give back on money
+  /// borrowed. Zero once paid off or settled, and for any other row.
   double billOwed(String txId) =>
       (_d.billOwed ??= () {
         final m = <String, double>{};
         for (final b in peopleBalances) {
-          for (final s in b.open) {
+          for (final s in b.open.followedBy(b.mine)) {
             m[s.bill.id] = _paise((m[s.bill.id] ?? 0) + s.left);
           }
         }
@@ -9233,8 +9382,8 @@ class FinanceProvider extends ChangeNotifier {
       }())[txId] ??
       0;
 
-  /// Names already used on splits and repayments, most recent first: the
-  /// add sheet's suggestions.
+  /// Names already used on splits, loans and repayments, most recent first:
+  /// the add sheet's suggestions.
   List<String> get knownPeople => _d.knownPeople ??= List.unmodifiable(
     (peopleBalances.toList()..sort((a, b) => b.last.compareTo(a.last))).map(
       (b) => b.name,
@@ -9245,7 +9394,13 @@ class FinanceProvider extends ChangeNotifier {
   /// to [near] first (then newest): income outside the transfer categories
   /// plus unpaired "Transfer in" rows. Never a leg of a transfer pair, a
   /// card payment or an existing repayment, so linking can't break a pair.
-  List<Tx> repaymentCandidates({required double near, DateTime? now}) {
+  /// With [out], the mirror for paying someone back: money out, spending or
+  /// an unpaired "Transfer out".
+  List<Tx> repaymentCandidates({
+    required double near,
+    bool out = false,
+    DateTime? now,
+  }) {
     final today = now ?? DateTime.now();
     final from = addCalendarDays(
       DateTime(today.year, today.month, today.day),
@@ -9253,7 +9408,10 @@ class FinanceProvider extends ChangeNotifier {
     );
     final rows = [
       for (final t in _transactions)
-        if (_canBeRepayment(t) && !t.date.isBefore(from)) t,
+        if ((t.type == TxType.expense) == out &&
+            _canBeRepayment(t) &&
+            !t.date.isBefore(from))
+          t,
     ];
     rows.sort((a, b) {
       final c = (a.amount - near).abs().compareTo((b.amount - near).abs());
@@ -9264,17 +9422,22 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Whether [t] may be filed as a repayment: money in outside the transfer
   /// categories, or an unpaired "Transfer in", not flagged as spam, and not
-  /// a part of a category split.
+  /// a part of a category split. The same for money out, except a group
+  /// split, whose people would be dropped, a purchase with a refund, whose
+  /// refund would count as income again, and a card EMI's charges.
   bool _canBeRepayment(Tx t) =>
-      t.type == TxType.income &&
       t.splitId == null &&
       t.pairId == null &&
       !t.suspectedSpam &&
+      (t.type == TxType.income ||
+          (!t.isSplit && t.emiPlanId == null && refundedFor(t) == 0)) &&
       (!isTransferCategory(t.categoryId) ||
-          t.categoryId == kTransferInCategoryId);
+          t.categoryId == kTransferInCategoryId ||
+          t.categoryId == kTransferOutCategoryId);
 
-  /// Files [txId] as a repayment from [person]: moved to Repaid to me,
-  /// confirmed, marked hand-categorized. Returns the row as it was, for
+  /// Files [txId] as a repayment: from [person], moved to Repaid to me, or
+  /// on a money-out row to them, moved to Paid back. Confirmed and marked
+  /// hand-categorized. Returns the row as it was, for
   /// Undo via [restoreEditedTransactions]; null when the row is missing,
   /// can't be a repayment (see [repaymentCandidates]), or the name is blank.
   Future<Tx?> linkRepayment(String txId, String person) async {
@@ -9285,7 +9448,9 @@ class FinanceProvider extends ChangeNotifier {
     if (!_canBeRepayment(before)) return null;
     _transactions[i] = _sanitizeSplit(
       before.copyWith(
-        categoryId: kRepaidToMeCategoryId,
+        categoryId: before.type == TxType.income
+            ? kRepaidToMeCategoryId
+            : kPaidBackCategoryId,
         repaidBy: name,
         userCategorized: true,
         pending: false,
@@ -9296,33 +9461,63 @@ class FinanceProvider extends ChangeNotifier {
     return before;
   }
 
-  /// Marks [person]'s open shares settled by hand: on bill [billId] only,
-  /// or on every bill. Returns the rows as they were, for Undo via
+  /// Marks the open debts between the user and [person] settled by hand, on
+  /// both sides: on row [billId] only, or on every one, and then lets go of
+  /// what either paid beyond them too. With [extraOnly], only that. Returns
+  /// the rows as they were, for Undo via
   /// [restoreEditedTransactions]. A share repayments had paid part of keeps
   /// that part ([SplitShare.paid]), so settling it never frees the payment
   /// to count again against their next bill.
-  Future<List<Tx>> settleShares(String person, {String? billId}) async {
+  Future<List<Tx>> settleShares(
+    String person, {
+    String? billId,
+    bool extraOnly = false,
+  }) async {
     final k = personKey(person);
-    // Bill id → what repayments had paid of this person's share on it.
-    final paidOn = {
-      for (final b in peopleBalances)
-        if (b.key == k)
-          for (final s in b.open)
-            if (billId == null || s.bill.id == billId)
-              s.bill.id: _paise(s.share - s.left),
+    final b = peopleBalances.where((b) => b.key == k).firstOrNull;
+    if (b == null) return const [];
+    final after = <String, Tx>{
+      if (!extraOnly)
+        for (final (:bill, :share, :left) in b.open.followedBy(b.mine))
+          if (billId == null || bill.id == billId)
+            bill.id: bill.copyWith(
+              people: [
+                for (final p in bill.people)
+                  personKey(p.name) == k
+                      ? p.copyWith(settled: true, paid: _paise(share - left))
+                      : p,
+              ],
+              owedTo: bill.owedTo?.copyWith(
+                settled: true,
+                paid: _paise(share - left),
+              ),
+            ),
     };
+    if (billId == null) {
+      // Off the newest repayments, which paid it: at most one side has any.
+      final back = b.paidExtraToThem > 0;
+      var extra = back ? b.paidExtraToThem : b.paidExtra;
+      for (final t in b.repayments) {
+        final take = math.min(extra, t.amount - t.letGo);
+        if ((t.categoryId == kPaidBackCategoryId) != back || take <= 0) {
+          continue;
+        }
+        after[t.id] = t.copyWith(
+          owedTo: SplitShare(
+            name: t.repaidBy!,
+            amount: t.letGo + take,
+            settled: true,
+          ),
+        );
+        extra = _paise(extra - take);
+      }
+    }
     final before = <Tx>[];
     for (var i = 0; i < _transactions.length; i++) {
-      final t = _transactions[i];
-      final paid = paidOn[t.id];
-      if (paid == null) continue;
-      before.add(t);
-      _transactions[i] = t.copyWith(
-        people: [
-          for (final p in t.people)
-            personKey(p.name) == k ? p.copyWith(settled: true, paid: paid) : p,
-        ],
-      );
+      final next = after[_transactions[i].id];
+      if (next == null) continue;
+      before.add(_transactions[i]);
+      _transactions[i] = next;
     }
     if (before.isNotEmpty) {
       notifyListeners();
@@ -9456,9 +9651,11 @@ class FinanceProvider extends ChangeNotifier {
   }
 
   /// Whether a re-sort changes [t]'s category when [rule] wins it: the row
-  /// sits elsewhere, or where a guess put it.
-  static bool _rulePlaces(Tx t, ClassifierRule rule) =>
-      t.categoryId != rule.categoryId || t.categoryGuessed;
+  /// sits elsewhere, or where a guess put it, and no refund keeps it there
+  /// ([refundStopsMove]).
+  bool _rulePlaces(Tx t, ClassifierRule rule) =>
+      (t.categoryId != rule.categoryId || t.categoryGuessed) &&
+      !refundStopsMove(t, rule.categoryId);
 
   /// The past row [t] as a rule save leaves it when [rule] wins it: in the
   /// rule's category, and with the rule's Paid to and tags
@@ -10369,7 +10566,7 @@ class FinanceProvider extends ChangeNotifier {
   /// Whether [a] and [b] could be the two legs of one own-account move, by
   /// the rules [suggestTransferPairs] applies (dates aside): opposite
   /// directions on different account keys, neither linked already, spam, a
-  /// split, a friend's repayment or a refund, and accounts [pairKindFor]
+  /// split, a debt or its repayment, or a refund, and accounts [pairKindFor]
   /// accepts (no wallet, no card sending).
   bool _couldPair(Tx a, Tx b) {
     if (a.type == b.type || a.acctKey == b.acctKey) return false;
@@ -10378,7 +10575,7 @@ class FinanceProvider extends ChangeNotifier {
         t.splitId == null &&
         !t.suspectedSpam &&
         !t.isSplit &&
-        t.categoryId != kRepaidToMeCategoryId &&
+        !t.isPersonMoney &&
         !(t.type == TxType.income &&
             (t.refundOf != null || isRefundWorded(t.smsText)));
     if (!pairable(a) || !pairable(b)) return false;
@@ -10735,34 +10932,80 @@ class FinanceProvider extends ChangeNotifier {
   /// - when people are named they are the record: the share is what they
   ///   leave of the bill. People who no longer fit (the amount was edited
   ///   down below what they owe) are dropped;
-  /// - only a Repaid to me row names a payer.
+  /// - a Paid for Others row, while that category is a money-out transfer,
+  ///   may name the one person its whole amount was lent to ([Tx.isLent]):
+  ///   a bill one person owed in full, moved there, keeps them, and any
+  ///   other people are dropped as on any transfer;
+  /// - only a Repaid to me or Paid back row names who paid or was paid;
+  /// - a Borrowed row is owed to someone, the whole of it; a repayment
+  ///   holds what was let go of it ([Tx.letGo]), settled, never more than
+  ///   its amount and only for the person it names; no other row has either.
   ///
   /// Returns [t] itself when nothing changed.
   Tx _sanitizeSplit(Tx t) {
     var payer = t.repaidBy;
     if (payer != null) {
       final name = normalizePersonName(payer);
-      payer = t.categoryId == kRepaidToMeCategoryId && name.isNotEmpty
+      payer =
+          (t.categoryId == kRepaidToMeCategoryId ||
+                  t.categoryId == kPaidBackCategoryId) &&
+              name.isNotEmpty
           ? name
           : null;
+    }
+    // Null for a share without a name or a positive amount.
+    SplitShare? clean(SplitShare p) {
+      final name = normalizePersonName(p.name);
+      if (name.isEmpty || !p.amount.isFinite || p.amount <= 0) return null;
+      return SplitShare(
+        name: name,
+        amount: p.amount,
+        settled: p.settled,
+        // What repayments had paid only means something on a settled share,
+        // and never more than the share.
+        paid: p.settled && p.paid.isFinite
+            ? p.paid.clamp(0.0, p.amount).toDouble()
+            : 0.0,
+      );
+    }
+
+    SplitShare? owedTo;
+    if (t.owedTo case final o?) {
+      if (t.categoryId == kBorrowedCategoryId) {
+        owedTo = clean(o.copyWith(amount: t.amount));
+      } else if (payer != null &&
+          o.settled &&
+          personKey(o.name) == personKey(payer)) {
+        owedTo = clean(
+          o.copyWith(
+            name: payer,
+            amount: math.min(o.amount, t.amount),
+            paid: 0,
+          ),
+        );
+      }
     }
     final share = t.myShare;
     var newShare = share;
     var people = t.people;
     if (t.type != TxType.expense || isTransferCategory(t.categoryId)) {
       newShare = null;
-      people = const [];
+      final lent =
+          t.type == TxType.expense &&
+              t.categoryId == kPaidForOthersCategoryId &&
+              t.splitId == null &&
+              people.length == 1
+          ? clean(people.single)
+          : null;
+      people = [
+        if (lent != null && _inPaise(lent.amount) == _inPaise(t.amount)) lent,
+      ];
     } else {
       final merged = <String, SplitShare>{};
-      for (final p in t.people) {
-        final name = normalizePersonName(p.name);
-        if (name.isEmpty || !p.amount.isFinite || p.amount <= 0) continue;
-        // What repayments had paid only means something on a settled share,
-        // and never more than the share.
-        final paid = p.settled && p.paid.isFinite
-            ? p.paid.clamp(0.0, p.amount).toDouble()
-            : 0.0;
-        final k = personKey(name);
+      for (final raw in t.people) {
+        final p = clean(raw);
+        if (p == null) continue;
+        final k = personKey(p.name);
         final seen = merged[k];
         if (seen != null) {
           final settled = seen.settled && p.settled;
@@ -10770,15 +11013,10 @@ class FinanceProvider extends ChangeNotifier {
             name: seen.name,
             amount: seen.amount + p.amount,
             settled: settled,
-            paid: settled ? seen.paid + paid : 0,
+            paid: settled ? seen.paid + p.paid : 0,
           );
         } else if (merged.length < kMaxSplitPeople) {
-          merged[k] = SplitShare(
-            name: name,
-            amount: p.amount,
-            settled: p.settled,
-            paid: paid,
-          );
+          merged[k] = p;
         }
       }
       people = List.unmodifiable(merged.values);
@@ -10796,6 +11034,7 @@ class FinanceProvider extends ChangeNotifier {
     }
     if (newShare == share &&
         payer == t.repaidBy &&
+        owedTo == t.owedTo &&
         listEquals(people, t.people)) {
       return t;
     }
@@ -10805,6 +11044,8 @@ class FinanceProvider extends ChangeNotifier {
       people: people,
       repaidBy: payer,
       clearRepaidBy: payer == null,
+      owedTo: owedTo,
+      clearOwedTo: owedTo == null,
     );
   }
 
@@ -11082,6 +11323,10 @@ class FinanceProvider extends ChangeNotifier {
     // v39: 'favourites'.
     // v40: bank accounts may carry 'gapCheckOff' and 'lowBalanceAt'; the
     // settings block may carry 'ignoredGaps'.
+    // v41: transactions may carry 'owedTo' (beside 'repaidBy': the part of
+    // the repayment let go, always settled); rows may sit in the built-in
+    // `borrowed` and `paid_back` categories, the latter with 'repaidBy', and
+    // a `paid_for_others` row may carry one of 'people'.
     'version': backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
@@ -11136,7 +11381,7 @@ class FinanceProvider extends ChangeNotifier {
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
   @visibleForTesting
-  static const int backupVersion = 40;
+  static const int backupVersion = 41;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.
@@ -11295,6 +11540,8 @@ class FinanceProvider extends ChangeNotifier {
         notTooLarge(p.amount, 'transactions[$i].people');
         notTooLarge(p.paid, 'transactions[$i].people');
       }
+      notTooLarge(t.owedTo?.amount, 'transactions[$i].owedTo');
+      notTooLarge(t.owedTo?.paid, 'transactions[$i].owedTo');
     }
     // The first row with an id wins: a second one would reach the ledger
     // as a duplicate, in a merge as well as a replace. Dropped after the
@@ -11458,7 +11705,9 @@ class FinanceProvider extends ChangeNotifier {
         final parsed = TxCategory.fromJson(Map<String, dynamic>.from(e as Map));
         final base = kCategories.where((c) => c.id == parsed.id).firstOrNull;
         if (base == null) continue;
-        final structural = !hasLockedStructure(parsed.id);
+        final structural =
+            parsed.id == kPaidForOthersCategoryId ||
+            !hasLockedStructure(parsed.id);
         importedOverrides[parsed.id] = TxCategory(
           id: parsed.id,
           label: parsed.label,
@@ -12091,6 +12340,53 @@ class FinanceProvider extends ChangeNotifier {
         for (final e in importedOverrides.entries)
           if (!isBuiltinOverridden(e.key)) e.key: e.value,
     };
+    // Not Paid for Others' direction and transfer flag, while a row here
+    // would lose the person it was lent to by them or change direction: only
+    // its look is taken.
+    final fileLent = importedOverrides?[kPaidForOthersCategoryId];
+    if (newOverrides[kPaidForOthersCategoryId] case final look?
+        when _transactions.any(
+          (t) =>
+              t.categoryId == kPaidForOthersCategoryId &&
+              (t.isLent || t.type != look.type),
+        )) {
+      final here = categoryById(kPaidForOthersCategoryId);
+      newOverrides[kPaidForOthersCategoryId] = TxCategory(
+        id: look.id,
+        label: look.label,
+        type: here.type,
+        icon: look.icon,
+        color: look.color,
+        isTransfer: here.isTransfer,
+      );
+    }
+    // The file's own rows in it that this phone's would turn around, or
+    // whose split it would drop where the file counts them as spending, go
+    // to Other of their own direction; to Transfer in or out where the file
+    // counts them as neither, except money lent, which Other keeps the
+    // person of at no spending.
+    String elsewhere(Tx t) {
+      final out = t.type == TxType.expense;
+      final id = out ? kTransferOutCategoryId : kTransferInCategoryId;
+      final move = newOverrides[id] ?? categoryById(id);
+      return (fileLent?.isTransfer ?? true) &&
+              !t.isLent &&
+              move.isTransfer &&
+              move.type == t.type
+          ? id
+          : (out ? 'other_expense' : 'other_income');
+    }
+
+    final lent =
+        newOverrides[kPaidForOthersCategoryId] ??
+        categoryById(kPaidForOthersCategoryId);
+    final splitsGo = lent.isTransfer && fileLent?.isTransfer == false;
+    for (final (i, t) in newTxs.indexed) {
+      if (t.categoryId == lent.id &&
+          (t.type != lent.type || (splitsGo && t.isSplit))) {
+        newTxs[i] = t.copyWith(categoryId: elsewhere(t));
+      }
+    }
     var assignmentsChanged = false;
     _transactions.addAll(newTxs);
     final emiChargesMoved = _moveOldEmiCharges();

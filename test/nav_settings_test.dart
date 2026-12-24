@@ -107,7 +107,7 @@ void main() {
       }
     });
 
-    testWidgets('the ⋮ lists Cockpit and Who owes you, not Settings', (
+    testWidgets('the ⋮ lists Cockpit and Who owes who, not Settings', (
       tester,
     ) async {
       final (finance, settings) = await loaded();
@@ -119,7 +119,7 @@ void main() {
         matching: find.byWidgetPredicate((w) => w is PopupMenuItem),
       );
       expect(row('Cockpit'), findsOneWidget);
-      expect(row('Who owes you'), findsOneWidget);
+      expect(row('Who owes who'), findsOneWidget);
       expect(row('Settings'), findsNothing);
       await tester.tap(row('Cockpit'));
       await settle(tester);

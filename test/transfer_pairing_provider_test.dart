@@ -290,7 +290,7 @@ void main() {
       endsWith(
         ',pairId,tags,people,repaidBy,countIn,walletCounted,unseen,refundOf,'
         'payee,acctKind,smsAt,splitId,guessed,noCashback,smsMerchant,'
-        'rewardGroup,rewardPickedAt,receivedMs,emiPlanId',
+        'rewardGroup,rewardPickedAt,receivedMs,emiPlanId,owedTo',
       ),
     );
     final rows = BackupService.txsFromCsv(csv);

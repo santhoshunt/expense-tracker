@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Who owes you (2x2): everything still owed back on split bills, then
-     the people who owe the most, each a name and an amount, and "+N more"
-     for the rest. Where the height cannot hold every line at the user's
-     font size, HomeWidgets.owed keeps the figure, then the title, then as
-     many people as fit with the "+N more" line. -->
+<!-- Who owes you (2x2): everything still owed back, the people who owe the
+     most, each a name and an amount, "+N more" for the rest, and last
+     "You owe" with what the user owes, under the names so they read as the
+     figure's. Where the height cannot hold every line at the user's font
+     size, HomeWidgets.owed keeps the figure, then the title, then the "You
+     owe" line, then as many people as fit with the "+N more" line. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/hw_root"
     android:layout_width="match_parent"
@@ -181,6 +182,16 @@
                 android:maxLines="1"
                 android:textColor="#B4C0C8"
                 android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/hw_owe"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:maxLines="1"
+                android:textColor="#F2F5F7"
+                android:textSize="13sp"
                 android:visibility="gone" />
         </LinearLayout>
 

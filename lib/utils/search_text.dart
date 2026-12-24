@@ -15,7 +15,7 @@ String normalizeSearchText(String s) =>
 ///
 /// Beyond the note, the payee, SMS body and sender this carries the category
 /// label, the account name, the merchant label (plus any user alias), the tags, the
-/// people on a split or the payer of a repayment, and the amount in
+/// people on a split or the person of a loan or repayment, and the amount in
 /// several spellings: "125000", "125000.00", the formatted "₹1,25,000.00",
 /// the Indian grouping "1,25,000" and the Western "125,000.00", so a typed
 /// "125000", "125,000" or "1,25,000" all land.
@@ -31,7 +31,7 @@ String searchHaystack(Tx t, {String? accountName, String? merchantAlias}) {
     merchantAlias ?? '',
     ...t.tags,
     for (final p in t.people) p.name,
-    t.repaidBy ?? '',
+    t.person ?? '',
     t.amount.toStringAsFixed(2),
     t.amount.round().toString(),
     fmtMoney(t.amount),
@@ -125,7 +125,7 @@ String? searchMatchNote(Tx t, String q, {String? title, String? accountName}) {
     t.note.split('\n').first,
     ...t.tags,
     for (final p in t.people) p.name,
-    t.repaidBy,
+    t.person,
     ..._amountSpellings(t.amount),
   ];
   if (visible.any(has)) return null;

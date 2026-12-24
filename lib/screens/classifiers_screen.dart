@@ -37,6 +37,7 @@ import '../widgets/tag_input.dart';
 import '../widgets/budget_dialog.dart';
 import '../widgets/reminder_editor_dialog.dart';
 import '../widgets/undo_snackbar.dart';
+import 'add_transaction_sheet.dart' show kRefundStopsPaidBack;
 import 'app_nav.dart';
 import 'dashboard_layout_tab.dart';
 import 'category_management.dart';
@@ -1848,12 +1849,14 @@ class _TransactionsTabState extends State<_TransactionsTab> {
     // authoritative, which keeps transfer categories (either direction)
     // consistent with the app-wide `tx.type == category.type` invariant.
     final c = categoryById(categoryId);
+    if (finance.refundStopsMove(before, c.id)) {
+      showAppToast(context, kRefundStopsPaidBack);
+      return;
+    }
     // A transfer leg moved out of the transfer categories unlinks its
     // partner too, so Undo puts both back.
     final partner = finance.pairPartnerOf(before);
-    await finance.updateTransaction(
-      before.copyWith(categoryId: c.id, type: c.type),
-    );
+    await finance.updateTransaction(before.movedTo(c));
     if (!mounted) return;
     setState(() => _ruleOfferId = before.id);
     showUndoSnackBar(context, 'Moved to ${c.label}', () {

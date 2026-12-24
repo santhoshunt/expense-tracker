@@ -135,18 +135,18 @@ void main() {
         smsRow(),
         manualRow('m1', rewardGroup: 'grp_dining'),
       ]);
-      // The three, and receivedMs (v2.3.4) and emiPlanId (v2.3.8) appended
-      // after them.
-      String dropLast5(String line) {
+      // The three, and receivedMs (v2.3.4), emiPlanId (v2.3.8) and owedTo
+      // (v2.9.0) appended after them.
+      String dropLast6(String line) {
         var end = line.length;
-        for (var i = 0; i < 5; i++) {
+        for (var i = 0; i < 6; i++) {
           end = line.lastIndexOf(',', end - 1);
         }
         return line.substring(0, end);
       }
 
       final old = [
-        for (final line in csv.split('\r\n')) dropLast5(line),
+        for (final line in csv.split('\r\n')) dropLast6(line),
       ].join('\r\n');
       expect(old.split('\r\n').first, endsWith(',noCashback'));
       final back = {for (final t in BackupService.txsFromCsv(old)) t.id: t};

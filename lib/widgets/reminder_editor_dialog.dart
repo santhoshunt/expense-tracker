@@ -108,7 +108,10 @@ Future<void> showReminderEditor(
         ),
     const PickerItem.header('Transfers'),
     for (final c in allCategories)
-      if (c.type == TxType.expense && c.isTransfer)
+      // Not Paid back: money to a person never pays a reminder.
+      if (c.type == TxType.expense &&
+          c.isTransfer &&
+          c.id != kPaidBackCategoryId)
         PickerItem(
           value: c.id,
           label: '${c.label} · money out',

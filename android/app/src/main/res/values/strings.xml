@@ -47,7 +47,7 @@
     <string name="home_widget_subs_label">Subscriptions</string>
     <string name="home_widget_subs_description">What your subscriptions cost a month, and the next three renewals.</string>
     <string name="home_widget_owed_label">Who owes you</string>
-    <string name="home_widget_owed_description">What people owe you on split bills, largest first.</string>
+    <string name="home_widget_owed_description">What people owe you, largest first, and what you owe.</string>
     <string name="home_widget_cashbacks_label">Cashbacks</string>
     <string name="home_widget_cashbacks_description">What your credit cards earned this cycle, card by card.</string>
     <string name="home_widget_heatmap_label">Spending heatmap</string>
@@ -80,6 +80,8 @@
     <string name="home_widget_search_hint">Search payments, merchants, people</string>
     <string name="home_widget_cash_count">Count cash</string>
     <string name="home_widget_owed_title">Owed to you</string>
+    <string name="home_widget_owed_you_owe">You owe %1$s</string>
+    <string name="home_widget_owed_only_you">Nobody owes you. You owe %1$s.</string>
     <string name="home_widget_action_expense">− Expense</string>
     <string name="home_widget_action_income">+ Income</string>
     <!-- Launcher long-press shortcuts, the Quick Settings tile and the
