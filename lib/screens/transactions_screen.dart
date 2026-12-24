@@ -1673,10 +1673,21 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   Future<void> _bulkAccount() async {
     if (_selected.isEmpty) return;
     final finance = context.read<FinanceProvider>();
+    final selectedTxs = _selectedSnapshot(finance);
+    // Said, not skipped: the selection stays to take that row out.
+    if (selectedTxs.any((t) => t.isFriendPaid)) {
+      showAppToast(
+        context,
+        'Someone else paid for '
+        '${selectedTxs.length == 1 ? 'this' : 'one of these'}, not one of '
+        'your accounts. If you paid, open it and pick I paid under Split.',
+      );
+      return;
+    }
     // Open accounts only — bulk-assigning rows INTO a closed account is
     // always a mistake; existing history on closed accounts is untouched.
     // No wallets while a transfer leg is selected: it can't go on one.
-    final paired = _selectedSnapshot(finance).any((t) => t.pairId != null);
+    final paired = selectedTxs.any((t) => t.pairId != null);
     final accounts = [
       for (final a in finance.openAccounts)
         if (!paired || !a.isWallet) a,
@@ -1857,7 +1868,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final labels = <String, String>{};
     var skipped = 0;
     for (final t in _selectedSnapshot(finance)) {
-      final key = t.type == TxType.expense ? recurringKeyOf(t) : null;
+      final key = t.type == TxType.expense && !t.isFriendPaid
+          ? recurringKeyOf(t)
+          : null;
       if (key == null) {
         skipped++;
         continue;
@@ -2008,6 +2021,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final before = _selectedSnapshot(finance);
     final pairId = await finance.pairTransactions(ids[0], ids[1]);
     if (!mounted) return;
+    if (pairId == null && before.any((t) => t.isFriendPaid)) {
+      showAppToast(
+        context,
+        'Someone else paid for one of these, so it is not a move between '
+        'your accounts.',
+      );
+      return;
+    }
     if (pairId == null) {
       final onWallet = finance.transactions.any(
         (t) =>
@@ -2087,6 +2108,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               purchase.categoryId == kPaidForOthersCategoryId
         ? 'A group split can\'t take a refund: its friends\' part is '
               'money owed back.'
+        : purchase.isFriendPaid
+        ? 'Someone else paid for this, so it can\'t take a refund.'
         : purchase.isPersonMoney
         ? 'Money paid back to someone can\'t take a refund.'
         : refund.categoryId == kBorrowedCategoryId

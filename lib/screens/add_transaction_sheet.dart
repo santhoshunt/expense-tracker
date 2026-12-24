@@ -46,7 +46,8 @@ class TxPrefill {
   final double? amount;
 
   /// Who it was from or went to, on money lent, borrowed, repaid or paid
-  /// back.
+  /// back. On an expense, who paid it instead of the user, empty when the
+  /// sheet is to ask.
   final String? person;
 
   /// The sheet's title in place of "Add transaction" while the category
@@ -126,7 +127,8 @@ class TxPrefill {
 
 /// Whether [t] can be added again or saved as a favourite: not a row in
 /// review, one still to sort, a leg of a paired transfer, or money lent,
-/// borrowed, repaid or paid back, whose person a copy would leave out.
+/// borrowed, repaid, paid back or paid by someone else, whose person a copy
+/// would leave out.
 bool canAddAgain(Tx t) =>
     !t.pending &&
     t.pairId == null &&
@@ -139,12 +141,14 @@ const String kRefundStopsPaidBack =
     'This payment has a refund linked. Unlink the refund first.';
 
 /// What a new entry's toast says: who money was lent to or borrowed from,
-/// or the category.
+/// who paid it for the user, or the category.
 String addedMessage(Tx t) => switch (t) {
   Tx(isLent: true, :final person?) =>
     'Added money lent to $person · ${fmtMoneyTidy(t.amount)}',
   Tx(categoryId: kBorrowedCategoryId, :final person?) =>
     'Added money borrowed from $person · ${fmtMoneyTidy(t.amount)}',
+  Tx(isFriendPaid: true, :final person?) =>
+    'Added ${t.category.label} · ${fmtMoneyTidy(t.amount)}, paid by $person',
   _ => 'Added ${t.category.label} · ${fmtMoney(t.amount)}',
 };
 
@@ -351,6 +355,23 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   bool _isSplit = false;
   late final TextEditingController _shareCtrl;
 
+  /// Under Group split: the "Someone else paid" choice, and their name. The
+  /// amount is then the user's share alone, on no account
+  /// ([Tx.isFriendPaid]).
+  bool _someonePaid = false;
+  late final TextEditingController _payerCtrl;
+
+  /// The whole bill as typed before the user's share of it took the amount
+  /// field; put back when they say they paid after all.
+  String? _billBefore;
+
+  /// Whether the entry is one someone else paid.
+  bool get _friendPaid =>
+      _kind == _EntryKind.expense && _isSplit && _someonePaid;
+
+  /// The account the entry is saved on: none when someone else paid.
+  String? get _account => _friendPaid ? null : _accountId;
+
   /// Split evenly between: a people count that sets Your share to the bill
   /// divided by it; not saved.
   final _peopleCountCtrl = TextEditingController();
@@ -468,7 +489,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       _peopleCountCtrl.text,
     // Only what a save would keep: rows under an unticked split and a From
     // on another category are ignored by the save, so by the guard too.
-    if (_kind == _EntryKind.expense && _isSplit)
+    if (_friendPaid)
+      'paid by ${_payerCtrl.text}'
+    else if (_kind == _EntryKind.expense && _isSplit)
       for (final p in _people) '${p.name.text}:${p.amount.text}',
     if (_personLabel != null) _fromCtrl.text,
     pendingTagsOf(_tags, _tagCtrl).join('|'),
@@ -485,7 +508,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
   /// The picked account when it is a wallet.
   Account? _wallet(FinanceProvider finance) {
-    final id = _accountId;
+    final id = _account;
     final a = id == null ? null : finance.accountById(id);
     return a != null && a.isWallet ? a : null;
   }
@@ -542,9 +565,41 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   void _divideShare() {
     final n = _peopleCount();
     final total = parseSum(_amountCtrl.text);
-    if (!_isSplit || _people.isNotEmpty || n == null) return;
+    if (!_isSplit || _someonePaid || _people.isNotEmpty || n == null) return;
     if (total == null || total <= 0) return;
     _shareCtrl.text = _paise(total / n).toStringAsFixed(2);
+  }
+
+  /// The user's part of a bill they paid, as typed or as the people leave
+  /// it; null while it does not read.
+  double? _myShare() {
+    if (_people.isEmpty) return parseSum(_shareCtrl.text);
+    final total = parseSum(_amountCtrl.text);
+    return total == null ? null : _paise(total - _peopleTotal());
+  }
+
+  /// Sets who paid the bill. The amount is the whole bill while the user
+  /// did, and their share of it while someone else did: a share already
+  /// worked out moves up into it. "I paid" brings the bill back, divided
+  /// again by a people count; with no count and no people, the share stays
+  /// as last typed.
+  void _pickPayer({required bool someone}) {
+    if (someone == _someonePaid) return;
+    bool isPart(double? share, String bill) =>
+        share != null && share > 0 && share < (parseSum(bill) ?? 0);
+    if (someone) {
+      final bill = _amountCtrl.text;
+      final share = _myShare();
+      if (bill.trim().isNotEmpty) _billBefore = bill;
+      if (isPart(share, bill)) _amountCtrl.text = _twoDecimals(share!);
+    } else if (_billBefore case final bill?) {
+      final share = parseSum(_amountCtrl.text);
+      if (isPart(share, bill)) _shareCtrl.text = _twoDecimals(share!);
+      _amountCtrl.text = bill;
+      _billBefore = null;
+    }
+    _someonePaid = someone;
+    _divideShare();
   }
 
   @override
@@ -596,7 +651,17 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     _payeeCtrl = TextEditingController(text: e?.payee ?? prefill?.payee);
     _senderCtrl = TextEditingController(text: e?.sender ?? '');
     _smsCtrl = TextEditingController(text: e?.smsBody ?? '');
-    _isSplit = e?.myShare != null;
+    _someonePaid =
+        e?.isFriendPaid ??
+        (prefill?.person != null && _kind == _EntryKind.expense);
+    _payerCtrl = TextEditingController(
+      text: _someonePaid ? _fromCtrl.text : '',
+    );
+    if (_someonePaid) {
+      _fromCtrl.clear();
+      if (e == null) _open = _Fold.split;
+    }
+    _isSplit = e?.myShare != null || _someonePaid;
     _tags = [...?e?.tags ?? prefill?.tags];
     _shareCtrl = TextEditingController(
       text: e?.myShare == null ? '' : e!.myShare!.toStringAsFixed(2),
@@ -702,9 +767,13 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       _earns = account == null || !f.cashbackOff;
     }
     if (!_amountTyped || _amountCtrl.text.trim().isEmpty) {
+      // The favourite's amount is the bill, also while someone else paid it.
+      final someone = _someonePaid;
+      _pickPayer(someone: false);
       _fillAmount(finance, f.amount);
       _amountTyped = false;
       _divideShare();
+      _pickPayer(someone: someone);
     }
     _filledFrom = f;
   });
@@ -717,6 +786,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         _kind = kind;
         _categoryId = categoryId;
         if (kind != _EntryKind.expense) {
+          _pickPayer(someone: false);
           _isSplit = false;
           _peopleCountCtrl.clear();
           _shareBeforeCount = null;
@@ -862,6 +932,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     _shareCtrl.dispose();
     _peopleCountCtrl.dispose();
     _fromCtrl.dispose();
+    _payerCtrl.dispose();
     for (final p in _people) {
       p.dispose();
     }
@@ -887,22 +958,26 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
             note: _noteCtrl.text.trim(),
             // As the save writes it: a transfer carries no payee.
             payee: _showsPayee ? normalizePayee(_payeeCtrl.text) : '',
+            // Who paid says nothing of the merchant.
+            clearOwedTo: true,
           );
 
   /// The key a Subscription mark would use, or null when the switch has
-  /// nothing to mark. An income row, a Card bill, an incoming transfer or
-  /// money lent or paid back has nothing to mark.
+  /// nothing to mark. An income row, a Card bill, an incoming transfer,
+  /// money lent or paid back or what someone else paid has nothing to mark.
   String? _subscriptionKey() => _kind == _EntryKind.income || _paysPerson
       ? null
       : subscriptionKeyOf(_draft());
 
-  /// Whether the entry is money lent or paid back ([Tx.isMoneyToPerson]).
+  /// Whether the entry is money lent or paid back ([Tx.isMoneyToPerson]), or
+  /// owed to who paid it.
   bool get _paysPerson =>
+      _friendPaid ||
       _categoryId == kPaidBackCategoryId ||
       (_categoryId == kPaidForOthersCategoryId && _personName.isNotEmpty);
 
   /// Whether a refund linked to the edited purchase keeps it from becoming
-  /// that: neither takes one, so the refund would count as income again.
+  /// that: none takes one, so the refund would count as income again.
   bool get _refundStops =>
       isEditing &&
       _paysPerson &&
@@ -1243,22 +1318,28 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // The share is only meaningful on plain expenses; income and transfer
     // kinds hide the checkbox, so saving them always clears it. (A split
     // on a points wallet is entered in ₹: see [_perPoint].)
-    final split = _kind == _EntryKind.expense && _isSplit;
+    final split = _kind == _EntryKind.expense && _isSplit && !_someonePaid;
     final tracked = split && _people.isNotEmpty;
-    final person = _personName;
-    final borrowed = _categoryId == kBorrowedCategoryId;
+    final person = _friendPaid
+        ? normalizePersonName(_payerCtrl.text)
+        : _personName;
+    final owes = _friendPaid || _categoryId == kBorrowedCategoryId;
     // What the row owes someone, or what was let go of a repayment: both
-    // mean something only in the category they were saved in.
-    final owedBefore = widget.existing?.categoryId == _categoryId
-        ? widget.existing?.owedTo
+    // mean something only in the category they were saved in, except that
+    // what someone else paid is owed in any spending category.
+    final existing = widget.existing;
+    final owedBefore =
+        existing != null &&
+            (existing.isFriendPaid
+                ? _friendPaid
+                : existing.categoryId == _categoryId)
+        ? existing.owedTo
         : null;
     // A share settled by hand stays settled through the edit, and keeps
     // what repayments had paid of it, or they would pay the next bill.
     final settledPaid = {
       for (final p
-          in borrowed
-              ? [?owedBefore]
-              : widget.existing?.people ?? const <SplitShare>[])
+          in owes ? [?owedBefore] : existing?.people ?? const <SplitShare>[])
         if (p.settled) personKey(p.name): p.paid,
     };
     SplitShare shareOf(String name, double amount) => SplitShare(
@@ -1272,12 +1353,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       if (tracked)
         for (final p in _people)
           shareOf(normalizePersonName(p.name.text), parseSum(p.amount.text)!)
-      else if (_categoryId == kPaidForOthersCategoryId && person.isNotEmpty)
+      else if (!owes &&
+          _categoryId == kPaidForOthersCategoryId &&
+          person.isNotEmpty)
         shareOf(person, amount),
     ];
     // The provider drops what was let go once the row names someone else,
     // and caps it at the new amount.
-    final owedTo = borrowed && person.isNotEmpty
+    final owedTo = owes && person.isNotEmpty
         ? shareOf(person, amount)
         : owedBefore;
     final myShare = !split
@@ -1286,7 +1369,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         ? _paise(amount - _peopleTotal())
         : parseSum(_shareCtrl.text);
     // The provider keeps it only on Repaid to me and Paid back.
-    final from = !borrowed && people.isEmpty ? person : '';
+    final from = !owes && people.isEmpty ? person : '';
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context);
     final outer = _outerMessenger();
@@ -1329,7 +1412,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // An account change also moves `manual:<id>` keys between accounts,
     // which a row snapshot cannot put back: the accounts it touches, whole.
     final movedIds =
-        isEditing && _accountId != null && _accountId != _initialAccountId
+        isEditing && _account != null && _account != _initialAccountId
         ? {
             for (final t in finance.withSplitSiblings([widget.existing!.id]))
               t.id,
@@ -1370,7 +1453,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
     try {
       if (isEditing) {
-        final moves = _accountId != null && _accountId != _initialAccountId;
+        final moves = _account != null && _account != _initialAccountId;
         await finance.updateTransaction(
           widget.existing!.copyWith(
             // A row that also changes account confirms after the move
@@ -1413,7 +1496,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
             clearCountIn: _countIn == null,
             // "Unassigned" leaves the row where it is (no unassign on
             // save), so it keeps its own setting there.
-            walletCounted: _accountId == null
+            walletCounted: _account == null
                 ? widget.existing!.walletCounted && _kind != _EntryKind.transfer
                 : onWallet && _walletCounted,
             // existing is the snapshot from before the sheet cleared the
@@ -1446,7 +1529,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           rewardGroup: earnsShown ? _rewardPick : null,
           rewardPickedAt: earnsShown ? _rewardPickedAt : null,
         );
-        if (_accountId != null) await finance.assignAccount(id, _accountId!);
+        if (_account case final to?) await finance.assignAccount(id, to);
         newId = id;
       }
       if (subChange != null) {
@@ -1882,7 +1965,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// anchor read as edited here; `auto` is the same without the pick. A
   /// split payment earns once, on its total less refunds.
   _EntryRewards? _rewards(FinanceProvider finance) {
-    final id = _accountId;
+    final id = _account;
     final account = id == null ? null : finance.accountById(id);
     final rules = account?.rewards;
     if (account == null || !account.isCard || rules == null) return null;
@@ -2427,15 +2510,17 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   }
 
   /// Names used before, as one-tap chips, leaving out anyone already on
-  /// this bill (or already in the From field). [onPick] defaults to adding
-  /// a people row.
+  /// this bill, or already in [into], the one-person field a tap fills
+  /// instead of adding a people row.
   List<Widget> _peopleSuggestions(
     BuildContext context, {
-    void Function(String name)? onPick,
+    TextEditingController? into,
   }) {
     final taken = {
-      for (final p in _people) personKey(p.name.text.trim()),
-      if (onPick != null) personKey(_fromCtrl.text.trim()),
+      if (into != null)
+        personKey(into.text.trim())
+      else
+        for (final p in _people) personKey(p.name.text.trim()),
     };
     final names = [
       for (final n in context.read<FinanceProvider>().knownPeople)
@@ -2452,7 +2537,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
             ActionChip(
               avatar: const Icon(Icons.person_outline, size: 16),
               label: Text(n),
-              onPressed: () => (onPick ?? _addPerson)(n),
+              onPressed: () =>
+                  into == null ? _addPerson(n) : setState(() => into.text = n),
             ),
         ],
       ),
@@ -2871,8 +2957,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     );
   }
 
-  /// The Split group's closed line: "Off", "₹600 your share", "3 parts by
-  /// category", or both.
+  /// The Split group's closed line: "Off", "₹600 your share", "Ravi paid",
+  /// "3 parts by category", or the parts with one of the others.
   String _splitValue(FinanceProvider finance) {
     final e = widget.existing;
     final parts = e?.splitId == null
@@ -2880,12 +2966,11 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         : '${finance.splitPartsOf(_live(finance) ?? e!).length} parts by '
               'category';
     String? share;
-    if (_kind == _EntryKind.expense && _isSplit) {
-      final total = parseSum(_amountCtrl.text);
-      final typed = parseSum(_shareCtrl.text);
-      final mine = _people.isNotEmpty
-          ? (total == null ? null : _paise(total - _peopleTotal()))
-          : typed;
+    if (_friendPaid) {
+      final name = normalizePersonName(_payerCtrl.text);
+      share = '${name.isEmpty ? 'Someone else' : name} paid';
+    } else if (_kind == _EntryKind.expense && _isSplit) {
+      final mine = _myShare();
       share = mine == null ? 'Group split' : '${fmtMoneyTidy(mine)} your share';
     }
     final value = [?parts, ?share].join(' · ');
@@ -2918,30 +3003,122 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     );
   }
 
+  /// Who paid, when it was not the user, and the user's share: the amount
+  /// at the top of the sheet again, here because that is out of sight and
+  /// may still hold the whole bill.
+  List<Widget> _payerFields(BuildContext context) {
+    final name = normalizePersonName(_payerCtrl.text);
+    final share = parseSum(_amountCtrl.text);
+    return [
+      const SizedBox(height: 12),
+      TextFormField(
+        controller: _payerCtrl,
+        textCapitalization: TextCapitalization.words,
+        decoration: const InputDecoration(
+          labelText: 'Who paid',
+          errorMaxLines: 4,
+          prefixIcon: Icon(Icons.person_outline),
+        ),
+        validator: (_) => _refundStops
+            ? kRefundStopsPaidBack
+            : normalizePersonName(_payerCtrl.text).isEmpty
+            ? 'Enter who paid'
+            : null,
+        onChanged: (_) => setState(() {}),
+      ),
+      ..._peopleSuggestions(context, into: _payerCtrl),
+      const SizedBox(height: 16),
+      SumField(
+        key: const ValueKey('payer-share'),
+        controller: _amountCtrl,
+        onChanged: _amountChanged,
+        format: _twoDecimals,
+        builder: (context, focus, plus) => TextFormField(
+          controller: _amountCtrl,
+          focusNode: focus,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: 'Your share',
+            prefixText: '₹ ',
+            suffixIcon: plus,
+            helperText:
+                sumHelper(_amountCtrl.text) ??
+                [
+                  if (name.isNotEmpty && share != null && share > 0)
+                    'You owe $name ${fmtMoneyTidy(share)} for this.',
+                  'Enter only your part, not the whole bill.',
+                ].join(' '),
+            helperMaxLines: 4,
+          ),
+          onChanged: (_) => _amountChanged(),
+        ),
+      ),
+    ];
+  }
+
+  /// Whether the entry can say someone else paid: a new one, a saved one
+  /// that does, or one typed in by hand that is on no account.
+  bool get _asksPayer => switch (widget.existing) {
+    null => true,
+    final e =>
+      e.isFriendPaid ||
+          (e.source == TxSource.manual &&
+              e.acctKey == null &&
+              e.splitId == null &&
+              e.pairId == null),
+  };
+
   List<Widget> _groupSplit(BuildContext context) => [
     SwitchListTile(
       value: _isSplit,
       onChanged: (v) => setState(
         () => _keepAmount(context.read<FinanceProvider>(), () {
-          _isSplit = v;
           // Off forgets the count, so a stale count and share cannot
           // disagree when it comes back on.
           if (!v) {
+            _pickPayer(someone: false);
             _peopleCountCtrl.clear();
             _shareBeforeCount = null;
           }
+          _isSplit = v;
         }),
       ),
       contentPadding: EdgeInsets.zero,
       title: const Text('Group split payment'),
       subtitle: Text(
-        'You paid the full bill for the group. Only your own '
-        'share counts as spending.',
+        _friendPaid
+            ? 'Someone else paid the bill. Your own share counts as spending, '
+                  'and you owe it to them. None of your accounts change.'
+            : _isSplit || !_asksPayer
+            ? 'You paid the full bill for the group. Only your own '
+                  'share counts as spending.'
+            : 'For a bill shared with others, whoever paid it. Only your own '
+                  'share counts as spending.',
         style: Theme.of(context).textTheme.bodySmall,
       ),
     ),
-    if (_isSplit && _people.isNotEmpty) ..._peopleRows(context),
-    if (_isSplit && _people.isEmpty) ...[
+    if (_isSplit && _asksPayer)
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final someone in [false, true])
+            ChoiceChip(
+              // Shrinks where 2x text on a 320dp phone would cut it.
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(someone ? 'Someone else paid' : 'I paid'),
+              ),
+              selected: _someonePaid == someone,
+              onSelected: (_) => setState(() => _pickPayer(someone: someone)),
+            ),
+        ],
+      ),
+    if (_friendPaid)
+      ..._payerFields(context)
+    else if (_isSplit && _people.isNotEmpty)
+      ..._peopleRows(context)
+    else if (_isSplit) ...[
       const SizedBox(height: 8),
       TextFormField(
         key: const ValueKey('split-people'),
@@ -3125,7 +3302,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       // A points wallet takes points and says what they're worth.
       decoration: switch (_perPoint(context.watch<FinanceProvider>())) {
         null => InputDecoration(
-          labelText: 'Amount',
+          labelText: _friendPaid ? 'Your share' : 'Amount',
           floatingLabelAlignment: FloatingLabelAlignment.center,
           filled: false,
           prefixText: out ? '−₹ ' : '₹ ',
@@ -3564,10 +3741,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                           },
                           onChanged: (_) => setState(() {}),
                         ),
-                        ..._peopleSuggestions(
-                          context,
-                          onPick: (n) => setState(() => _fromCtrl.text = n),
-                        ),
+                        ..._peopleSuggestions(context, into: _fromCtrl),
                         const SizedBox(height: 16),
                       ],
                       Builder(
@@ -3591,7 +3765,10 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                                     false))
                               finance.accountById(_accountId!)!,
                           ];
-                          if (accounts.isEmpty) return const SizedBox.shrink();
+                          // What someone else paid came out of none.
+                          if (accounts.isEmpty || _friendPaid) {
+                            return const SizedBox.shrink();
+                          }
                           final onWallet = _wallet(finance) != null;
                           // The chosen account's own icon, the field's one
                           // icon; a bank while Unassigned.

@@ -1064,11 +1064,10 @@ void main() {
         (b.name, b.owed, b.credit, b.settled.length, b.repayments.length),
     ].toString();
 
-    test('JSON version 41 brings everything back, replaced or '
-        'merged', () async {
+    test('JSON brings everything back, replaced or merged', () async {
       final (p, ids) = await filled();
       final data = jsonDecode(jsonEncode(p.exportData()));
-      expect(data['version'], 41);
+      expect(data['version'], FinanceProvider.backupVersion);
       for (final replace in [true, false]) {
         SharedPreferences.setMockInitialValues({});
         final fresh = await loaded();

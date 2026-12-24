@@ -3699,6 +3699,8 @@ class FinanceProvider extends ChangeNotifier {
     if (a.type == b.type || a.pairId != null || b.pairId != null) return null;
     // A split part is one share of a payment, never a whole transfer leg.
     if (a.splitId != null || b.splitId != null) return null;
+    // What someone else paid moved no account of the user's.
+    if (a.isFriendPaid || b.isFriendPaid) return null;
     // A wallet top-up stays two rows: the bank debit keeps counting as
     // spend, the wallet credit doesn't, so nothing counts twice.
     if (accountForKey(a.acctKey)?.isWallet == true ||
@@ -3972,7 +3974,8 @@ class FinanceProvider extends ChangeNotifier {
 
   /// The purchase side: confirmed money out that counts, in any category,
   /// transfers too. Not a split or the friends' part of one, which carry
-  /// money owed back, not a debt paid back, and not a transfer pair's leg.
+  /// money owed back, not a debt paid back or what someone else paid, and
+  /// not a transfer pair's leg.
   bool _isRefundablePurchase(Tx p) =>
       p.type == TxType.expense &&
       !p.pending &&
@@ -3980,6 +3983,7 @@ class FinanceProvider extends ChangeNotifier {
       p.pairId == null &&
       p.categoryId != kPaidForOthersCategoryId &&
       p.categoryId != kPaidBackCategoryId &&
+      !p.isFriendPaid &&
       countsInTotals(p);
 
   /// Whether [t] is a refund whose link holds: it is out of income, and
@@ -4898,14 +4902,17 @@ class FinanceProvider extends ChangeNotifier {
   /// App-wide invariant: `tx.type == category.type`. Flipping a category's
   /// direction must re-type its existing rows, or budget bars (which read
   /// the definition's type) and the transaction filters (which read the
-  /// row's type) silently disagree about the same money. Returns whether
-  /// any row changed.
+  /// row's type) silently disagree about the same money. What someone else
+  /// paid goes to Other instead, or the debt would go with it. Returns
+  /// whether any row changed.
   bool _retypeRows(String categoryId, TxType newType) {
     var changed = false;
     for (var i = 0; i < _transactions.length; i++) {
       final t = _transactions[i];
       if (t.categoryId != categoryId || t.type == newType) continue;
-      _transactions[i] = t.copyWith(type: newType);
+      _transactions[i] = t.isFriendPaid
+          ? t.copyWith(categoryId: 'other_expense')
+          : t.copyWith(type: newType);
       changed = true;
     }
     return changed;
@@ -4998,17 +5005,21 @@ class FinanceProvider extends ChangeNotifier {
       ],
     );
     // A purchase with a refund goes to Other instead of a category that
-    // takes none, or its refund would count as income.
-    final refunded = {
+    // takes none, or its refund would count as income. So does what someone
+    // else paid, instead of one that is not spending, or the debt would go.
+    final toOther = {
       if (target?.id == kPaidBackCategoryId ||
           target?.id == kPaidForOthersCategoryId)
         for (final t in snapshot.movedRows)
           if (refundedFor(t) > 0) t.id,
+      if (target != null && (target.type == TxType.income || target.isTransfer))
+        for (final t in snapshot.movedRows)
+          if (t.isFriendPaid) t.id,
     };
     for (var i = 0; i < _transactions.length; i++) {
       final t = _transactions[i];
       if (t.categoryId != id) continue;
-      _transactions[i] = target == null || refunded.contains(t.id)
+      _transactions[i] = target == null || toOther.contains(t.id)
           ? t.copyWith(
               categoryId: t.type == TxType.expense
                   ? 'other_expense'
@@ -5936,9 +5947,10 @@ class FinanceProvider extends ChangeNotifier {
     Map<String, ({Tx anchor, double total})>? splits;
     for (final row in ordered) {
       // A card EMI's charges row pays no reminder: it is the app's own.
-      // Nor does money lent or paid back.
+      // Nor does money lent or paid back, or what someone else paid.
       if (row.type != TxType.expense ||
           row.isMoneyToPerson ||
+          row.isFriendPaid ||
           row.suspectedSpam ||
           row.pending ||
           row.emiPlanId != null) {
@@ -6947,6 +6959,8 @@ class FinanceProvider extends ChangeNotifier {
     final recent = [
       for (final t in _transactions)
         if ((t.date.isAfter(since) || gapTimeOf(t).isAfter(since)) &&
+            // Someone else paid it, so no bank balance moved for it.
+            !t.isFriendPaid &&
             !isSplitPart(t))
           t,
     ];
@@ -8514,8 +8528,9 @@ class FinanceProvider extends ChangeNotifier {
   }
 
   /// The move itself, shared by [assignAccount] and [assignAccountToMany].
-  /// Returns false when the transaction already resolves to the target, or
-  /// when a transfer leg would land on a wallet (see [canBecomeWallet]).
+  /// Returns false when the transaction already resolves to the target, when
+  /// a transfer leg would land on a wallet (see [canBecomeWallet]), or when
+  /// someone else paid it: it came out of no account.
   /// Caller is responsible for notifyListeners + _persist.
   bool _assignInPlace(int ti, int ai) {
     final t = _transactions[ti];
@@ -8523,6 +8538,7 @@ class FinanceProvider extends ChangeNotifier {
     // Already resolves there — leave the key structure untouched.
     if (t.acctKey != null && _keyIndex[t.acctKey] == accountId) return false;
     if (t.pairId != null && _accounts[ai].isWallet) return false;
+    if (t.isFriendPaid) return false;
     final key = 'manual:${t.id}';
     // A previous by-hand assignment may have parked this synthetic key in
     // another account's key set; retract it so exactly one account owns it.
@@ -9424,10 +9440,12 @@ class FinanceProvider extends ChangeNotifier {
   /// categories, or an unpaired "Transfer in", not flagged as spam, and not
   /// a part of a category split. The same for money out, except a group
   /// split, whose people would be dropped, a purchase with a refund, whose
-  /// refund would count as income again, and a card EMI's charges.
+  /// refund would count as income again, a card EMI's charges, and what
+  /// someone else paid, which is the debt itself.
   bool _canBeRepayment(Tx t) =>
       t.splitId == null &&
       t.pairId == null &&
+      !t.isFriendPaid &&
       !t.suspectedSpam &&
       (t.type == TxType.income ||
           (!t.isSplit && t.emiPlanId == null && refundedFor(t) == 0)) &&
@@ -10003,6 +10021,8 @@ class FinanceProvider extends ChangeNotifier {
     // alerts.
     final splits = _splitAnchorsAndTotals();
     for (final t in _transactions) {
+      // No bank sends an alert for what someone else paid.
+      if (t.isFriendPaid) continue;
       final sms = t.source == TxSource.sms;
       final date = sms ? t.smsArrivedAt : t.date;
       final legacy = sms && t.receivedAt == null;
@@ -10512,7 +10532,9 @@ class FinanceProvider extends ChangeNotifier {
     if (_refDuplicate(row, refPool)) return HoldReason.duplicate;
     var leg = false;
     for (final other in pairPool()[_inPaise(row.amount)] ?? const <Tx>[]) {
-      if (other.id == row.id) continue;
+      // No bank sends an alert for what someone else paid: the same amount
+      // is another payment, most likely the one that pays them back.
+      if (other.id == row.id || other.isFriendPaid) continue;
       final gap = other.date.difference(row.date).abs();
       if (other.type == row.type) {
         // Two different bank references: two payments, not one alert twice.
@@ -10905,6 +10927,16 @@ class FinanceProvider extends ChangeNotifier {
     // copyWith normalizes: trims, dedupes and caps whatever the file held.
     if (t.tags.isNotEmpty) t = t.copyWith(tags: t.tags);
     if (t.payee.isNotEmpty) t = t.copyWith(payee: normalizePayee(t.payee));
+    // What someone else paid, in a category that is not spending here, goes
+    // to Other: the file's debt must not go with the category.
+    if (t.isFriendPaid &&
+        t.acctKey == null &&
+        !kPersonCategoryIds.contains(t.categoryId)) {
+      final c = categoryById(t.categoryId, fallbackType: t.type);
+      if (c.type == TxType.income || c.isTransfer) {
+        t = t.copyWith(categoryId: 'other_expense');
+      }
+    }
     var tx = _sanitizeSplit(t);
     final known = allCategories.any((c) => c.id == tx.categoryId);
     if (known) {
@@ -10937,9 +10969,11 @@ class FinanceProvider extends ChangeNotifier {
   ///   a bill one person owed in full, moved there, keeps them, and any
   ///   other people are dropped as on any transfer;
   /// - only a Repaid to me or Paid back row names who paid or was paid;
-  /// - a Borrowed row is owed to someone, the whole of it; a repayment
-  ///   holds what was let go of it ([Tx.letGo]), settled, never more than
-  ///   its amount and only for the person it names; no other row has either.
+  /// - a Borrowed row is owed to someone, the whole of it, and so may be
+  ///   spending on no account that is not split or paired: someone else paid
+  ///   it ([Tx.isFriendPaid]); a repayment holds what was let go of it
+  ///   ([Tx.letGo]), settled, never more than its amount and only for the
+  ///   person it names; no other row has either.
   ///
   /// Returns [t] itself when nothing changed.
   Tx _sanitizeSplit(Tx t) {
@@ -10970,9 +11004,20 @@ class FinanceProvider extends ChangeNotifier {
     }
 
     SplitShare? owedTo;
+    var people = t.people;
     if (t.owedTo case final o?) {
-      if (t.categoryId == kBorrowedCategoryId) {
+      final paidForUser =
+          t.isFriendPaid &&
+          !isTransferCategory(t.categoryId) &&
+          t.acctKey == null &&
+          t.splitId == null &&
+          t.pairId == null &&
+          t.myShare == null &&
+          // The payer named again as owing the user: the debt to them wins.
+          people.every((p) => personKey(p.name) == personKey(o.name));
+      if (t.categoryId == kBorrowedCategoryId || paidForUser) {
         owedTo = clean(o.copyWith(amount: t.amount));
+        if (paidForUser && owedTo != null) people = const [];
       } else if (payer != null &&
           o.settled &&
           personKey(o.name) == personKey(payer)) {
@@ -10987,7 +11032,6 @@ class FinanceProvider extends ChangeNotifier {
     }
     final share = t.myShare;
     var newShare = share;
-    var people = t.people;
     if (t.type != TxType.expense || isTransferCategory(t.categoryId)) {
       newShare = null;
       final lent =
@@ -11002,7 +11046,7 @@ class FinanceProvider extends ChangeNotifier {
       ];
     } else {
       final merged = <String, SplitShare>{};
-      for (final raw in t.people) {
+      for (final raw in people) {
         final p = clean(raw);
         if (p == null) continue;
         final k = personKey(p.name);
@@ -11063,13 +11107,17 @@ class FinanceProvider extends ChangeNotifier {
   }
 
   /// [_sanitizeSplit] over [categoryId]'s rows, after that category's
-  /// direction or transfer flag changed. Caller persists when true.
+  /// direction or transfer flag changed. What someone else paid goes to
+  /// Other when it became a transfer, which names nobody ([_retypeRows]
+  /// covers a new direction). Caller persists when true.
   bool _sanitizeSplitsIn(String categoryId) {
     var changed = false;
     for (var i = 0; i < _transactions.length; i++) {
       final t = _transactions[i];
       if (t.categoryId != categoryId) continue;
-      final clean = _sanitizeSplit(t);
+      final clean = t.isFriendPaid && isTransferCategory(categoryId)
+          ? t.copyWith(categoryId: 'other_expense')
+          : _sanitizeSplit(t);
       if (identical(clean, t)) continue;
       _transactions[i] = clean;
       changed = true;
@@ -11327,6 +11375,8 @@ class FinanceProvider extends ChangeNotifier {
     // the repayment let go, always settled); rows may sit in the built-in
     // `borrowed` and `paid_back` categories, the latter with 'repaidBy', and
     // a `paid_for_others` row may carry one of 'people'.
+    // v42: 'owedTo' may be on spending with no 'acctKey': who paid it for
+    // the user, 'amount' being the user's share alone.
     'version': backupVersion,
     'transactions': [for (final t in _transactions) _backupJsonOf(t)],
     'discardedImports': _discardedImports.toList(),
@@ -11381,7 +11431,7 @@ class FinanceProvider extends ChangeNotifier {
   /// The backup format [exportData] writes; see the history beside its
   /// 'version' entry. [importData] refuses a file from a newer format.
   @visibleForTesting
-  static const int backupVersion = 41;
+  static const int backupVersion = 42;
 
   /// Where in decoded JSON [node] the first number that is not finite sits,
   /// as `.accounts[2].manualBalance`, or null when every number is finite.

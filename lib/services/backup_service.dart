@@ -246,7 +246,8 @@ class BackupService {
     // The card EMI plan a charges row records (Tx.emiPlanId); usually
     // empty.
     'emiPlanId',
-    // Who money was borrowed from (Tx.owedTo), written as 'people' is.
+    // Who money was borrowed from, or who paid the row for the user
+    // (Tx.owedTo), written as 'people' is.
     'owedTo',
   ];
 
@@ -657,7 +658,7 @@ class BackupService {
     final receivedMsCol = col('receivedms');
     // Older files lack it; no row of theirs is a card EMI's charges.
     final emiPlanIdCol = col('emiplanid');
-    // Older files lack it; no row of theirs is money borrowed.
+    // Older files lack it; no row of theirs is money the user owes.
     final owedToCol = col('owedto');
     final kinds = <String, String>{};
 

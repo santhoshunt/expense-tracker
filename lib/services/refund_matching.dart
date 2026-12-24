@@ -54,7 +54,8 @@ class RefundCandidate {
 }
 
 /// Purchases among [confirmed] that [refund] could pay back: expense rows,
-/// confirmed, outside the transfer categories, not a split, counted
+/// confirmed, outside the transfer categories, not a split, not paid by
+/// someone else, counted
 /// ([counts]), dated on the refund's day or up to [kRefundWindowDays]
 /// before it, with at least the refund's amount still unrefunded
 /// ([remainingOf]). Each must name the refund's merchant, or sit on the
@@ -83,6 +84,7 @@ List<RefundCandidate> refundCandidatesFor(
         p.pending ||
         p.id == refund.id ||
         p.myShare != null ||
+        p.isFriendPaid ||
         isTransferCategory(p.categoryId)) {
       continue;
     }

@@ -528,9 +528,11 @@ class Tx {
   final String? repaidBy;
 
   /// What the user owes someone because of this row: on a
-  /// [kBorrowedCategoryId] row, the lender and the whole [amount]. On a row
-  /// with a [repaidBy], always settled: the part of it paid beyond every
-  /// debt that was let go ([letGo]). Null everywhere else.
+  /// [kBorrowedCategoryId] row, the lender and the whole [amount]; on
+  /// spending with no account, who paid it instead of the user
+  /// ([isFriendPaid]). On a row with a [repaidBy], always settled: the part
+  /// of it paid beyond every debt that was let go ([letGo]). Null
+  /// everywhere else.
   final SplitShare? owedTo;
 
   /// The moment period figures (month totals, budgets, the recap, Trends,
@@ -694,9 +696,15 @@ class Tx {
   /// was lent to. A split bill names people too, but holds a [myShare].
   bool get isLent => myShare == null && people.isNotEmpty;
 
+  /// Whether someone else paid this: spending of the user's, for their share
+  /// alone ([amount]), that moved no account of theirs and is owed to
+  /// [owedTo].
+  bool get isFriendPaid =>
+      type == TxType.expense && owedTo != null && repaidBy == null;
+
   /// The one person this row's money moved to or from: lent to, borrowed
-  /// from, repaid by or paid back to. Null on a split bill and on every row
-  /// that names nobody.
+  /// from, repaid by, paid back to, or who paid it for the user. Null on a
+  /// split bill and on every row that names nobody.
   String? get person =>
       repaidBy ?? owedTo?.name ?? (isLent ? people.first.name : null);
 
@@ -707,8 +715,18 @@ class Tx {
   /// This row filed under [c], as picking [c] in its edit sheet files it: its
   /// [person] stays named where [c] has a place for them, for the whole
   /// amount, and goes otherwise, so money lent moved to a spending category
-  /// counts in full. For FinanceProvider, which clears what [c] can't hold.
+  /// counts in full. What someone else paid stays owed to them in another
+  /// spending category; moved anywhere else it names nobody, or a debt would
+  /// turn into money paid back. For FinanceProvider, which clears what [c]
+  /// can't hold.
   Tx movedTo(TxCategory c) {
+    if (isFriendPaid) {
+      return copyWith(
+        type: c.type,
+        categoryId: c.id,
+        clearOwedTo: c.type == TxType.income || c.isTransfer,
+      );
+    }
     final name = splitId == null ? person : null;
     final whole = name == null ? null : SplitShare(name: name, amount: amount);
     final borrowed = c.id == kBorrowedCategoryId;
@@ -724,14 +742,17 @@ class Tx {
   }
 
   /// Whether this row is a debt made or paid off with one person, never an
-  /// own-account move, a refund or a purchase: every row of
-  /// [kPersonCategoryIds], named or not, and money lent.
-  bool get isPersonMoney => kPersonCategoryIds.contains(categoryId) || isLent;
+  /// own-account move, a refund or a purchase of the user's own paying:
+  /// every row of [kPersonCategoryIds], named or not, money lent, and what
+  /// someone else paid.
+  bool get isPersonMoney =>
+      kPersonCategoryIds.contains(categoryId) || isLent || isFriendPaid;
 
   /// Money lent or paid back. Unlike any other money-out transfer it counts
   /// in no tag, trip, group or budget figure: lent money comes back, and
-  /// what a pay back settles was borrowed. Never a Repaid to me row, whose
-  /// figures are what they were before there was a Paid back.
+  /// what a pay back settles was borrowed, or counted already on the day
+  /// someone else paid it. Never a Repaid to me row, whose figures are what
+  /// they were before there was a Paid back.
   bool get isMoneyToPerson =>
       type == TxType.expense && (categoryId == kPaidBackCategoryId || isLent);
 

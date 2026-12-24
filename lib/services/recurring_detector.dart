@@ -97,8 +97,9 @@ String? merchantIdentityOf(Tx t) {
 /// Subscriptions path (and the pin prune that keeps its marks) reads it, so
 /// spend paths never see a savings pattern.
 String? subscriptionKeyOf(Tx t) {
-  // Nor is money lent or paid back a payment to a merchant.
-  if (t.emiPlanId != null || t.isMoneyToPerson) return null;
+  // Nor is money lent or paid back a payment to a merchant, or what
+  // someone else paid the user's payment.
+  if (t.emiPlanId != null || t.isMoneyToPerson || t.isFriendPaid) return null;
   if (t.type != TxType.expense ||
       t.suspectedSpam ||
       t.categoryId == kCardBillCategoryId ||
@@ -245,6 +246,9 @@ List<RecurringHit> detectRecurringPatterns(
   final oldest = pinned.isEmpty ? horizon : pinnedHorizon;
   for (final t in foldCategorySplits(confirmed)) {
     if (t.date.isAfter(now) || t.date.isBefore(oldest)) continue;
+    // Someone else paid it: no money of the user's to expect again. It has
+    // a merchant all the same, for the spending figures by merchant.
+    if (t.isFriendPaid) continue;
     final key = transfers ? subscriptionKeyOf(t) : recurringKeyOf(t);
     if (key == null) continue;
     // A transfer joins only as a marked subscription.

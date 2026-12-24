@@ -76,9 +76,9 @@ class TransactionTile extends StatelessWidget {
 
   /// "₹2,200 to get back · Arun, Priya" (or "Settled · …") on a split that
   /// names its people and on money lent; "You owe ₹500 · Arun" on money
-  /// borrowed; "from Arun" on a repayment and "to Arun" on a pay back. On a
-  /// loan or pay back with no name, that it counts toward nobody. Null
-  /// otherwise.
+  /// borrowed, and "You owe ₹500 · Arun paid" on what someone else paid;
+  /// "from Arun" on a repayment and "to Arun" on a pay back. On a loan or
+  /// pay back with no name, that it counts toward nobody. Null otherwise.
   String? _peopleLine(BuildContext context) {
     final borrowed = tx.categoryId == kBorrowedCategoryId;
     final paidBack = tx.categoryId == kPaidBackCategoryId;
@@ -90,13 +90,16 @@ class TransactionTile extends StatelessWidget {
     // path that hasn't cleaned it yet shows nothing.
     if (!borrowed &&
         !tx.isLent &&
+        !tx.isFriendPaid &&
         (!tx.tracksPeople ||
             tx.type != TxType.expense ||
             isTransferCategory(tx.categoryId))) {
       return null;
     }
     // The figure leads, so a long list of names cuts off first.
-    final names = tx.person ?? tx.people.map((p) => p.name).join(', ');
+    final names = tx.isFriendPaid
+        ? '${tx.person} paid'
+        : tx.person ?? tx.people.map((p) => p.name).join(', ');
     // Balances cover confirmed rows only; a pending bill shows its full
     // friends' part until it is confirmed.
     final owed = tx.pending
@@ -104,7 +107,7 @@ class TransactionTile extends StatelessWidget {
         : context.select<FinanceProvider, double>((f) => f.billOwed(tx.id));
     if (owed <= 0) return 'Settled · $names';
     // A loan is one name, so it drops the ".00" to show more of it.
-    return borrowed
+    return borrowed || tx.isFriendPaid
         ? 'You owe ${fmtMoneyTidy(owed)} · $names'
         : '${tx.isLent ? fmtMoneyTidy(owed) : fmtMoney(owed)} to get back · '
               '$names';
@@ -605,8 +608,13 @@ class TransactionTile extends StatelessWidget {
                       Text(
                         line,
                         // One name wraps, so neither it nor the figure is
-                        // cut; a bill's list of names keeps to a line.
-                        maxLines: tx.person == null ? 1 : 2,
+                        // cut, nor the "paid" that tells it from a loan; a
+                        // bill's list of names keeps to a line.
+                        maxLines: tx.person == null
+                            ? 1
+                            : tx.isFriendPaid
+                            ? 3
+                            : 2,
                         overflow: TextOverflow.ellipsis,
                         style: textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,

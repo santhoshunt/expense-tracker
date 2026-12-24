@@ -16,8 +16,8 @@ import '../widgets/picker_sheet.dart';
 import '../widgets/undo_snackbar.dart';
 import 'add_transaction_sheet.dart';
 
-/// Who owes who: everyone the user split a bill with, lent to or borrowed
-/// from, each with one net figure in words. Repayments pay off the oldest
+/// Who owes who: everyone the user split a bill with, lent to, borrowed
+/// from or was paid for by, each with one net figure in words. Repayments pay off the oldest
 /// debts first; tapping a person opens what is behind their figure and the
 /// ways to record, link or settle.
 class PeopleScreen extends StatefulWidget {
@@ -80,10 +80,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
           if (large) c else Expanded(child: c),
       ],
     );
-    Widget start(String label, String categoryId) => OutlinedButton(
+    Widget start(String label, [String? categoryId]) => OutlinedButton(
       style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
       onPressed: () => _startLoan(context, categoryId),
-      child: Text(label),
+      child: Text(label, textAlign: TextAlign.center),
     );
 
     return AmbientBackground(
@@ -124,7 +124,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                                   'you from split bills and money you lent, '
                                   'less what you owe them. Money lent, '
                                   'borrowed and paid back is never spending or '
-                                  'income. Repayments pay off the oldest first, '
+                                  'income. Your share of something they paid '
+                                  'for counts as spending on the day, so '
+                                  'paying them back does not count it again. '
+                                  'Repayments pay off the oldest first, '
                                   'and part payments count. If a bank alert '
                                   'already added the money, open that payment '
                                   'and pick Borrowed, Paid back, Repaid to me '
@@ -159,6 +162,10 @@ class _PeopleScreenState extends State<PeopleScreen> {
                           start('I lent', kPaidForOthersCategoryId),
                         start('I borrowed', kBorrowedCategoryId),
                       ]),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                      child: start('Someone paid for me'),
                     ),
                     if (all.isEmpty)
                       const EmptyState(
@@ -240,16 +247,19 @@ class _Total extends StatelessWidget {
 }
 
 /// Opens a new loan: money lent on Paid for Others, borrowed on Borrowed,
-/// to or from [person] when known.
-void _startLoan(BuildContext page, String categoryId, [String? person]) =>
+/// to or from [person] when known. With no [categoryId], a new expense
+/// that [person] paid for the user.
+void _startLoan(BuildContext page, String? categoryId, [String? person]) =>
     showAddTransactionSheet(
       page,
       prefill: TxPrefill(
         categoryId: categoryId,
-        person: person,
-        title: categoryId == kBorrowedCategoryId
-            ? 'Money I borrowed'
-            : 'Money I lent',
+        person: person ?? (categoryId == null ? '' : null),
+        title: switch (categoryId) {
+          null => null,
+          kBorrowedCategoryId => 'Money I borrowed',
+          _ => 'Money I lent',
+        },
       ),
     );
 
@@ -382,8 +392,9 @@ class _PersonSheet extends StatefulWidget {
 class _PersonSheetState extends State<_PersonSheet> {
   bool _settledOpen = false;
 
-  /// Closes this sheet and opens a new loan to or from [b].
-  void _start(PersonBalance b, String categoryId) {
+  /// Closes this sheet and opens a new loan to or from [b], or with no
+  /// [categoryId] an expense they paid.
+  void _start(PersonBalance b, [String? categoryId]) {
     Navigator.pop(context);
     _startLoan(widget.page, categoryId, b.name);
   }
@@ -652,6 +663,10 @@ class _PersonSheetState extends State<_PersonSheet> {
                     PopupMenuItem(
                       value: () => _start(b, kBorrowedCategoryId),
                       child: const Text('Borrow'),
+                    ),
+                    PopupMenuItem(
+                      value: () => _start(b),
+                      child: const Text('They paid for me'),
                     ),
                     if (_hasOpenItems(b) || figure != null)
                       PopupMenuItem(
