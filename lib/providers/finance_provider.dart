@@ -272,7 +272,8 @@ class _Derived {
   /// The insertion index is the tie-break for transactions sharing a
   /// timestamp. It is stable across every id scheme in play (generated,
   /// `csv_…` rows, ids restored from a backup), which a string compare on
-  /// `Tx.id` is not — `…_9` sorts after `…_10`.
+  /// `Tx.id` is not — `…_9` sorts after `…_10`. Bank alerts among them then
+  /// go by when they reached the phone ([Tx.receivedAt]).
   List<(Tx, int)>? ordered;
   List<Tx>? confirmed;
 
@@ -661,6 +662,39 @@ class FinanceProvider extends ChangeNotifier {
       final d = a.$1.date.compareTo(b.$1.date);
       return d != 0 ? d : a.$2.compareTo(b.$2);
     });
+    // Alerts sharing a date take their own places among the tied rows in the
+    // order they reached the phone: the inbox hands them over newest first,
+    // and the older one's balance would stand as the latest. Rows with no
+    // arrival time keep their place, so this can't be part of the sort. Each
+    // account's rows trade places among themselves only (a debit card's with
+    // its bank's): another bank's alerts say nothing about what this one's
+    // balance holds. A split's parts arrived with their alert.
+    DateTime? arrived(Tx t) => t.receivedAt ?? splitAnchorOf(t).receivedAt;
+    for (var start = 0, end = 1; end <= list.length; end++) {
+      if (end < list.length &&
+          list[end].$1.date.isAtSameMomentAs(list[start].$1.date)) {
+        continue;
+      }
+      if (end - start > 1) {
+        final places = <String?, List<int>>{};
+        for (var i = start; i < end; i++) {
+          if (arrived(list[i].$1) == null) continue;
+          final a = accountForKey(list[i].$1.acctKey);
+          (places[(linkedAccountOf(a) ?? a)?.id] ??= []).add(i);
+        }
+        for (final own in places.values) {
+          final alerts = [for (final i in own) list[i]]
+            ..sort((a, b) {
+              final d = arrived(a.$1)!.compareTo(arrived(b.$1)!);
+              return d != 0 ? d : a.$2.compareTo(b.$2);
+            });
+          for (final (k, i) in own.indexed) {
+            list[i] = alerts[k];
+          }
+        }
+      }
+      start = end;
+    }
     return list;
   }();
 
@@ -3930,7 +3964,7 @@ class FinanceProvider extends ChangeNotifier {
   /// refund is a counted money-in row ([_isRefundRow]) and its
   /// [Tx.refundOf] names a confirmed, counted money-out row that is not a
   /// split ([_isRefundablePurchase]), in any categories. Refunds are taken
-  /// oldest first (date, then insertion order) while they fit in the
+  /// oldest first (in [_ordered]'s order) while they fit in the
   /// purchase's amount; one that would take it past the amount does not
   /// hold. The refunded part of the pair counts as nothing: the refund
   /// leaves every figure, and the purchase counts only what is left
@@ -6557,8 +6591,8 @@ class FinanceProvider extends ChangeNotifier {
       if (countsInTotals(t)) t,
   ]);
 
-  /// accountId → its confirmed transactions, oldest first (so index order is
-  /// also `(date, insertionIndex)` order). Built once per notification.
+  /// accountId → its confirmed transactions, oldest first, in [_ordered]'s
+  /// order. Built once per notification.
   Map<String, List<Tx>> get _byAccount => _d.byAccount ??= () {
     final map = <String, List<Tx>>{};
     for (final (t, _) in _ordered) {
@@ -6611,7 +6645,7 @@ class FinanceProvider extends ChangeNotifier {
   ];
 
   /// [_byAccount] with every linked debit card's rows on its bank instead,
-  /// in ledger order (`_ordered`'s date, then insertion index), so a
+  /// in ledger order (the one `_ordered` gives), so a
   /// same-minute tie picks the anchor the ledger order would.
   Map<String, List<Tx>> get _byBalanceAccount => _d.byBalanceAccount ??= () {
     final links = _cardLinks;

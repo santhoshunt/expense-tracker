@@ -793,11 +793,9 @@ void main() {
 
   // The inbox hands messages over newest first (SmsBridge.kt, DATE DESC) and
   // an import appends them in that order. Two alerts of one minute carry the
-  // same date, so the older one sits later in the ledger and its balance
-  // wins as today's. Real today; pinned here, not changed. The missing
-  // payment check goes by arrival time and is not affected.
-  test('newest first tie order: of two alerts dated the same minute in one '
-      'scan, today\'s balance takes the older one\'s', () async {
+  // same date, so their arrival decides which balance is the latest.
+  test('of two alerts dated the same minute in one scan, today\'s balance '
+      'takes the newer one\'s', () async {
     SharedPreferences.setMockInitialValues({});
     final p = await ledger([], accounts: const []);
     ParsedTxn scanned(String merchant, double amount, double bal, int sec) =>
@@ -819,8 +817,8 @@ void main() {
     ]);
     await p.confirmAllPending();
     final account = p.accounts.single;
-    expect(p.transactionsForAccount(account.id).first.amount, 100);
-    expect(p.accountBalance(account), 9900, reason: 'the bank last said 9,850');
+    expect(p.transactionsForAccount(account.id).first.amount, 50);
+    expect(p.accountBalance(account), 9850, reason: 'what the bank last said');
     expect(p.balanceGaps(), isEmpty);
   });
 

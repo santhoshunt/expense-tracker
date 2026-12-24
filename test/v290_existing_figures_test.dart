@@ -12,7 +12,8 @@ import 'package:expense_tracker/providers/finance_provider.dart';
 /// against that commit): splits, repayments in part, in full and beyond,
 /// shares settled by hand, tags, a trip, an include budget, groups, Paid
 /// for Others rows with no person, savings and transfers. Borrow, lend and
-/// pay back must not move one of them.
+/// pay back must not move one of them. The savings account alone (`rd`) is
+/// v2.10.1's figure: money between people stopped counting backwards there.
 
 Map<String, dynamic> _row(
   String id,

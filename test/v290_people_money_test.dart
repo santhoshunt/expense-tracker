@@ -355,7 +355,8 @@ void main() {
       expect(p.transferOutInMonth(sep), 1400);
     });
 
-    test('a savings account reads old transfers as it always did', () {
+    test('on a savings account money between people keeps its own '
+        'direction', () {
       Tx t(String category, {List<SplitShare> people = const []}) => Tx(
         id: category,
         type: categoryById(category).type,
@@ -366,8 +367,8 @@ void main() {
         people: people,
       );
       expect(signedForSavings(t(kSavingsTransferCategoryId)), 100);
-      expect(signedForSavings(t(kRepaidToMeCategoryId)), -100);
-      expect(signedForSavings(t(kPaidForOthersCategoryId)), 100);
+      expect(signedForSavings(t(kRepaidToMeCategoryId)), 100);
+      expect(signedForSavings(t(kPaidForOthersCategoryId)), -100);
       expect(
         signedForSavings(
           t(
