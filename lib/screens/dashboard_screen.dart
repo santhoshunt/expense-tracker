@@ -9,6 +9,8 @@ import 'package:provider/provider.dart';
 
 import '../models/account.dart';
 import '../models/category_group.dart';
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show showLookMore;
 import '../models/dashboard_layout.dart';
 import '../models/reminder.dart';
 import '../models/spend_budget.dart';
@@ -16,8 +18,8 @@ import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
-import '../services/backup_service.dart';
 import '../services/big_bills.dart';
+import '../services/budget.dart' show singleCategoryBudget;
 import '../services/card_bill.dart';
 import '../services/comparison_series.dart';
 import '../services/merchant_stats.dart';
@@ -32,7 +34,6 @@ import '../services/upcoming_items.dart';
 import '../services/weekly_digest.dart';
 import '../services/year_comparison.dart';
 import '../utils/app_theme.dart';
-import '../utils/contrast.dart';
 import '../utils/dates.dart';
 import '../utils/fiscal_year.dart';
 import '../utils/format.dart';
@@ -63,6 +64,8 @@ import '../widgets/category_donut_chart.dart';
 import '../widgets/comparison_chart_sheet.dart';
 import '../widgets/monthly_bar_chart.dart';
 import '../widgets/monthly_recap_card.dart';
+import '../widgets/pdf_export_flow.dart' show exportPeriodPdf;
+import '../widgets/period_picker.dart';
 import '../widgets/recap_sheet.dart';
 import '../widgets/rename_merchant_dialog.dart';
 import '../widgets/show_all_list.dart';
@@ -934,23 +937,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         currentLabel: m.label,
       );
 
-  /// The budget that caps exactly this one category (include mode, single
-  /// id), if the user made one: the category row's ⋮ menu edits it instead
-  /// of creating a duplicate.
-  static SpendBudget? _singleCategoryBudget(
-    FinanceProvider finance,
-    String categoryId,
-  ) {
-    for (final b in finance.budgets) {
-      if (b.mode == BudgetMode.include &&
-          b.categoryIds.length == 1 &&
-          b.categoryIds.contains(categoryId)) {
-        return b;
-      }
-    }
-    return null;
-  }
-
   /// The icon in a budget's ring: the one picked for it, else its
   /// category's for a one-category "Only these" budget, a generic one for
   /// several or "All except" ([budgetIcon]).
@@ -1055,84 +1041,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Jump straight to any month (or, in Year view, year) that has data,
   /// plus the current one.
   Future<void> _pickMonth(BuildContext context, FinanceProvider finance) async {
-    final now = DateTime.now();
-    final current = DateTime(now.year, now.month);
-    final months = finance.monthsWithData;
-    final sm = _yearStartMonth;
-    final List<DateTime> options;
-    if (_yearMode) {
-      final years = <int>{
-        yearStartOf(now, sm),
-        for (final m in months) yearStartOf(m, sm),
-      }.toList()..sort((a, b) => b.compareTo(a));
-      // The shown month's place in each year, so switching back to Month
-      // view lands on the same month of the picked year.
-      final offset = (_month.month - sm) % 12;
-      options = [for (final y in years) DateTime(y, sm + offset)];
-    } else {
-      options = [if (!months.contains(current)) current, ...months];
-    }
-    // An option can sit in the next calendar year (February of FY
-    // 2026-27 is 2027), so years compare by their first calendar year.
-    bool isCurrent(DateTime m) =>
-        _yearMode ? yearStartOf(m, sm) == yearStartOf(_month, sm) : m == _month;
-    final picked = await showModalBottomSheet<DateTime>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.6,
-      ),
-      builder: (ctx) => ListView(
-        padding: const EdgeInsets.only(bottom: 16),
-        children: [
-          for (final m in options)
-            ListTile(
-              leading: Icon(
-                Icons.calendar_month,
-                color: isCurrent(m)
-                    ? Theme.of(ctx).colorScheme.primary
-                    : Theme.of(ctx).colorScheme.onSurfaceVariant,
-              ),
-              title: Text(
-                _yearMode ? yearLabel(yearStartOf(m, sm), sm) : fmtMonth(m),
-              ),
-              selected: isCurrent(m),
-              selectedColor: accentTextColor(ctx),
-              onTap: () => Navigator.pop(ctx, m),
-            ),
-        ],
-      ),
+    final picked = await pickPeriod(
+      context,
+      finance,
+      month: _month,
+      now: DateTime.now(),
+      yearStart: _yearMode ? _yearStartMonth : null,
     );
     if (picked != null && mounted) setState(() => _month = picked);
   }
 
   /// The report for what the selector shows: the month, or the year.
-  Future<void> _exportPdf(BuildContext context, FinanceProvider finance) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final sm = _yearStartMonth;
-    final year = yearStartOf(_month, sm);
-    final yearView = _yearMode;
-    try {
-      final path = await BackupService.exportPdf(
+  Future<void> _exportPdf(BuildContext context, FinanceProvider finance) =>
+      exportPeriodPdf(
+        context,
         finance,
-        year: yearView ? year : null,
-        month: yearView ? null : _month,
-        startMonth: sm,
+        month: _month,
+        yearStart: _yearMode ? _yearStartMonth : null,
       );
-      if (path == null) return;
-      showAppToastOn(
-        messenger,
-        'Saved report ${yearView ? yearLabel(year, sm) : fmtMonth(_month)}',
-        tone: AppToastTone.success,
-        icon: Icons.picture_as_pdf_outlined,
-      );
-    } catch (e) {
-      // The plugin's exception text is not for the screen.
-      debugPrint('PDF export failed: $e');
-      showAppToastOn(messenger, 'Export failed.', tone: AppToastTone.error);
-    }
-  }
 
   /// What [_plan] last worked out, and for which inputs.
   Object? _planKey;
@@ -1287,7 +1213,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             label: _yearMode ? 'Month view' : 'Year view',
             // Month is the default; nothing is persisted.
             onTap: () => setState(() => _yearMode = !_yearMode),
-            showsPage: true,
             // Its own tap: the tip opens over the menu, pointing at the "i",
             // and the view stays as it is. A menu row is one node for a
             // screen reader, so the tip is also the row's custom action.
@@ -1374,10 +1299,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     // already reaches — capping the arrow at the current month made the
     // two disagree.
     final now = DateTime.now();
-    var latestMonth = DateTime(now.year, now.month);
-    for (final m in finance.monthsWithData) {
-      if (m.isAfter(latestMonth)) latestMonth = m;
-    }
+    final latestMonth = latestMonthWithData(finance, now);
     // The year holding `_month`, named by its first calendar year: a
     // January start is the calendar year, April the financial year.
     final sm = context.select<SettingsProvider, int>((s) => s.yearStart.month);
@@ -1662,22 +1584,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               onViewMerchant: widget.onViewMerchant,
                               onViewBudget: widget.onViewBudget,
                               onViewSpending: _viewSpending,
-                              onDone: () {
-                                final settings = context
-                                    .read<SettingsProvider>();
-                                final before = settings.recapDismissed;
-                                final name = fmtMonth(recap.month);
-                                showUndoSnackBar(
-                                  context,
-                                  'Hid the $name recap',
-                                  () => settings.setRecapDismissed(before),
-                                  icon: Icons.check,
-                                  tone: AppToastTone.success,
-                                );
-                                settings.setRecapDismissed(
-                                  monthKey(recap.month),
-                                );
-                              },
+                              onDone: () => hideRecap(
+                                context,
+                                context.read<SettingsProvider>(),
+                                recap.month,
+                              ),
                             ),
                           ],
                         ),
@@ -1946,33 +1857,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           : _month == thisMonth
           ? 'Last 6 months'
           : '6 months till ${fmtMonth(_month)}';
-      // The chart's months that have ended and are fully on record: a
-      // running month, one before the records, one they start part-way
-      // through or one with nothing recorded (an import gap) would drag it
-      // down. The usual month skips those too.
-      final oldest = finance.firstTransactionDate;
-      final firstMonth = oldest == null
-          ? null
-          : DateTime(oldest.year, oldest.month + (oldest.day == 1 ? 0 : 1));
-      final recorded = finance.monthsWithData.toSet();
-      final finished = [
-        for (final m
-            in _yearMode
-                ? yearMonths(year, sm)
-                : [
-                    for (var i = 5; i >= 0; i--)
-                      DateTime(_month.year, _month.month - i),
-                  ])
-          if (m.isBefore(thisMonth) &&
-              firstMonth != null &&
-              !m.isBefore(firstMonth) &&
-              recorded.contains(m))
-            m,
-      ];
-      final sixMonthAverage = finished.isEmpty
-          ? null
-          : finished.fold<double>(0, (s, m) => s + finance.expenseInMonth(m)) /
-                finished.length;
+      final sixMonthAverage = averageOfFinishedMonths(finance, [
+        if (_yearMode)
+          ...yearMonths(year, sm)
+        else
+          for (var i = 5; i >= 0; i--) DateTime(_month.year, _month.month - i),
+      ], thisMonth: thisMonth);
       // The pace section's label for the running month; another month
       // names both sides. Its tip carries the same title.
       final paceTitle = comparison == null || _month == thisMonth
@@ -2198,8 +2088,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             : entry.value / monthExpense,
                         budgetLimit: _yearMode
                             ? null
-                            : _singleCategoryBudget(
-                                finance,
+                            : singleCategoryBudget(
+                                finance.budgets,
                                 entry.key.id,
                               )?.limit,
                         onTap: () => _showCategoryHistory(entry.key.id),
@@ -2214,21 +2104,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           // budget dialog pre-filled (or the existing one).
                           (
                             label:
-                                _singleCategoryBudget(finance, entry.key.id) ==
+                                singleCategoryBudget(
+                                      finance.budgets,
+                                      entry.key.id,
+                                    ) ==
                                     null
                                 ? 'Set budget'
                                 : 'Edit budget',
                             icon: Icons.savings_outlined,
-                            onSelected: () => showBudgetDialog(
-                              context,
-                              existing: _singleCategoryBudget(
-                                finance,
-                                entry.key.id,
-                              ),
-                              presetName: entry.key.label,
-                              presetMode: BudgetMode.include,
-                              presetCategoryIds: {entry.key.id},
-                            ),
+                            onSelected: () =>
+                                showCategoryBudget(context, entry.key),
                           ),
                         ],
                       ),
@@ -3701,6 +3586,48 @@ abstract final class _BillActions {
     }
     final h = hit;
     if (h == null) return;
+    void view() => AppNav.instance.openTransactions(
+      context,
+      // Its own tab, as the Subscriptions row opens it.
+      TxFilterRequest(
+        type: h.type,
+        query: h.key.substring(h.key.indexOf('|') + 1),
+      ),
+    );
+    Future<void> remind() => showReminderEditor(
+      context,
+      name: h.label,
+      dayOfMonth: h.nextDue.day,
+      amount: h.expectedAmount,
+      categoryId: h.categoryId,
+      // Repeats like the payment, from the month it is next due.
+      cycle: h.cycle ?? SubscriptionCycle.monthly,
+      anchorMonth: h.nextDue.month,
+    );
+    if (isNewLook(context)) {
+      return showLookMore(
+        context,
+        title: h.label,
+        actions: [
+          (
+            title: 'See its payments',
+            sub: 'Expected ${fmtDate(h.nextDue)}',
+            run: view,
+          ),
+          if (h.type == TxType.expense)
+            (
+              title: 'Make a reminder',
+              sub: 'For bills that may stop showing in SMS',
+              run: remind,
+            ),
+          (
+            title: 'Hide',
+            sub: 'Also hides it from Subscriptions',
+            run: () => _confirmHide(context, h.label, h.key),
+          ),
+        ],
+      );
+    }
     final choice = await showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
@@ -3747,25 +3674,9 @@ abstract final class _BillActions {
     if (!context.mounted || choice == null) return;
     switch (choice) {
       case 'view':
-        AppNav.instance.openTransactions(
-          context,
-          // Its own tab, as the Subscriptions row opens it.
-          TxFilterRequest(
-            type: h.type,
-            query: h.key.substring(h.key.indexOf('|') + 1),
-          ),
-        );
+        view();
       case 'reminder':
-        await showReminderEditor(
-          context,
-          name: h.label,
-          dayOfMonth: h.nextDue.day,
-          amount: h.expectedAmount,
-          categoryId: h.categoryId,
-          // Repeats like the payment, from the month it is next due.
-          cycle: h.cycle ?? SubscriptionCycle.monthly,
-          anchorMonth: h.nextDue.month,
-        );
+        await remind();
       case 'hide':
         await _confirmHide(context, h.label, h.key);
     }

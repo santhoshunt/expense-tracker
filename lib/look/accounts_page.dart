@@ -423,7 +423,7 @@ class _LookAccountPageState extends State<LookAccountPage> {
   }
 
   void _view(String id) =>
-      AppNav.instance.openTransactions(context, TxFilterRequest(accountId: id));
+      openLookPayments(context, TxFilterRequest(accountId: id));
 
   @override
   Widget build(BuildContext context) {
@@ -572,7 +572,13 @@ class _LookAccountPageState extends State<LookAccountPage> {
               ),
             ],
           ),
-        if (credit && finance.cardAlertAboveLimit(a))
+        if (watchLowLimits(context).where((c) => c.id == a.id).toList()
+            case final low when low.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(kLookSide, 16, kLookSide, 0),
+            child: CardLimitNotice(low),
+          )
+        else if (credit && finance.cardAlertAboveLimit(a))
           LookSection(
             children: [
               LookLine(

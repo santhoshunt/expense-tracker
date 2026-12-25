@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_sheets.dart' show LookWord;
 import '../models/transaction.dart';
 
 /// Tags on a transaction: the chosen ones as removable chips, a field that
@@ -41,6 +43,38 @@ class TagInput extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final full = tags.length >= kMaxTagsPerTx;
     final chosen = {for (final t in tags) tagKey(t)};
+    final newLook = watchNewLook(context);
+    void pick(String s) {
+      _add([s]);
+      controller.clear();
+    }
+
+    Widget tagChip(String t) {
+      final dot = switch (colorOf?.call(t)) {
+        null => null,
+        final c => CircleAvatar(radius: 5, backgroundColor: c),
+      };
+      void remove() => onChanged([
+        for (final x in tags)
+          if (x != t) x,
+      ]);
+      // TalkBack would read the "#" as "number".
+      return newLook
+          ? LookWord(
+              '# $t',
+              spoken: 'Tag $t',
+              leading: dot,
+              onRemove: remove,
+              removeTip: 'Remove tag $t',
+            )
+          : InputChip(
+              avatar: dot,
+              label: Text('# $t', semanticsLabel: 'Tag $t'),
+              visualDensity: VisualDensity.compact,
+              deleteButtonTooltipMessage: 'Remove tag $t',
+              onDeleted: remove,
+            );
+    }
 
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: controller,
@@ -61,26 +95,7 @@ class TagInput extends StatelessWidget {
                 child: Wrap(
                   spacing: 6,
                   runSpacing: 6,
-                  children: [
-                    for (final t in tags)
-                      InputChip(
-                        avatar: switch (colorOf?.call(t)) {
-                          null => null,
-                          final c => CircleAvatar(
-                            radius: 5,
-                            backgroundColor: c,
-                          ),
-                        },
-                        // TalkBack would read the "#" as "number".
-                        label: Text('# $t', semanticsLabel: 'Tag $t'),
-                        visualDensity: VisualDensity.compact,
-                        deleteButtonTooltipMessage: 'Remove tag $t',
-                        onDeleted: () => onChanged([
-                          for (final x in tags)
-                            if (x != t) x,
-                        ]),
-                      ),
-                  ],
+                  children: [for (final t in tags) tagChip(t)],
                 ),
               ),
             TextField(
@@ -115,15 +130,18 @@ class TagInput extends StatelessWidget {
                 runSpacing: 6,
                 children: [
                   for (final s in picks)
-                    ActionChip(
-                      label: Text('+ $s'),
-                      tooltip: 'Add tag $s',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        _add([s]);
-                        controller.clear();
-                      },
-                    ),
+                    newLook
+                        ? LookWord(
+                            '+ $s',
+                            spoken: 'Add tag $s',
+                            onTap: () => pick(s),
+                          )
+                        : ActionChip(
+                            label: Text('+ $s'),
+                            tooltip: 'Add tag $s',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => pick(s),
+                          ),
                 ],
               ),
             ],

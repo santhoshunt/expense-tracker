@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../look/layout_page.dart' show openMonthLayout;
 import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show kPeoplePage, openLookPage;
 import '../models/account.dart';
 import '../models/dashboard_layout.dart';
 import '../widgets/reminder_editor_dialog.dart';
@@ -87,16 +89,11 @@ class PageMenuAction {
   final String label;
   final VoidCallback onTap;
   final Widget? trailing;
-
-  /// It changes the page itself (Year view), so the page has to be in front
-  /// to see it: on the new look's map the menu opens the dashboard first.
-  final bool showsPage;
   const PageMenuAction({
     required this.icon,
     required this.label,
     required this.onTap,
     this.trailing,
-    this.showsPage = false,
   });
 }
 
@@ -257,8 +254,8 @@ class AppNav {
     _showMonth = null;
   }
 
-  /// The Dashboard on [month] in Month view, on a page that has a month:
-  /// the new look keeps it on the map's month while the map is in front.
+  /// The Dashboard on [month] in Month view, on a page that has a month; in
+  /// the new look the month map, which follows the pages opened from it.
   void showDashboardMonth(DateTime month) => _showMonth?.call(month);
 
   /// Ends the visit a Spending heatmap widget's tap opened, so the heatmap
@@ -377,10 +374,13 @@ class AppNav {
   /// page; from outside the Cockpit the hub goes in first, without a
   /// transition of its own, so Back from the group page lands on the hub.
   ///
-  /// The new look has pages of its own for budgets and bills.
+  /// The new look has no Cockpit: each tab is a page over whatever is open.
+  /// Results is the payments list, where every row changes its category.
   void openCockpit(BuildContext context, int tab) {
     if (isNewLook(context)) {
       switch (tab) {
+        case kCockpitTabTransactions:
+          return goAllTransactions(context);
         case kCockpitTabBudgets:
           return openLookBudgets(context);
         case kCockpitTabReminders:
@@ -389,7 +389,23 @@ class AppNav {
           return openLookBills(context, LookBills.subscriptions);
         case kCockpitTabEmis:
           return openLookBills(context, LookBills.emis);
+        case kCockpitTabDashOverview ||
+            kCockpitTabDashAhead ||
+            kCockpitTabDashTrends ||
+            kCockpitTabDashBreakdown:
+          return openMonthLayout(context);
       }
+      return openLookPage(
+        context,
+        // One page holds categories, groups and tags: from one, another
+        // opens in its place.
+        switch (tab) {
+          kCockpitTabRules => 'rules',
+          kCockpitTabImport => 'ignored',
+          _ => 'categories',
+        },
+        (_) => ClassifiersScreen(initialTab: tab),
+      );
     }
     final scope = CockpitScope.maybeOf(context);
     if (scope != null && scope.show(tab)) return;
@@ -409,14 +425,14 @@ class AppNav {
 /// pop because it holds unsaved input: the add sheet's PopScope keeps typed
 /// input behind a Discard prompt, which popUntil would skip, so its input
 /// would be lost unasked. A route that reported a check
-/// ([reportUnsavedInput]) stops it only while that check says so. What the
-/// caller opens next lands under that route.
+/// ([reportUnsavedInput]) stops it exactly while that check says so. What
+/// the caller opens next lands under that route.
 void closePagesAboveGuard(BuildContext context) =>
     Navigator.of(context).popUntil(
       (r) =>
           r.isFirst ||
-          (r.popDisposition == RoutePopDisposition.doNotPop &&
-              (_unsavedInput[r]?.call() ?? true)),
+          (_unsavedInput[r]?.call() ??
+              r.popDisposition == RoutePopDisposition.doNotPop),
     );
 
 /// Each reporting route's unsaved-input check. An Expando, so a route that
@@ -426,7 +442,8 @@ final Expando<bool Function()> _unsavedInput = Expando('unsaved input');
 /// Lets [closePagesAboveGuard] ask [route] whether it holds unsaved input.
 /// For a route whose PopScope refuses every pop and decides in its callback
 /// (the add sheet): without this, the guard would stop at it even with
-/// nothing typed, and a link would switch the tab unseen behind it.
+/// nothing typed, and a link would switch the tab unseen behind it. And for
+/// a dialog that Back closes, whose text a widget's tap must not throw away.
 void reportUnsavedInput(Route<dynamic> route, bool Function() unsaved) =>
     _unsavedInput[route] = unsaved;
 
@@ -490,9 +507,12 @@ void goNotificationSettings(BuildContext c) => Navigator.of(
 void goBills(BuildContext c) => openLookBills(c);
 
 /// Who owes who, pushed over whatever is open.
-void goPeople(BuildContext c) => Navigator.of(
-  c,
-).push(MaterialPageRoute<void>(builder: (_) => const PeopleScreen()));
+void goPeople(BuildContext c) => Navigator.of(c).push(
+  MaterialPageRoute<void>(
+    settings: const RouteSettings(arguments: kPeoplePage),
+    builder: (_) => const PeopleScreen(),
+  ),
+);
 
 /// Marks the inside of a Cockpit group page, so [AppNav.openCockpit]
 /// switches its tab instead of stacking a second copy of the page.

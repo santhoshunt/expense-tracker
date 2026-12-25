@@ -6,8 +6,11 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart' show Clipboard;
 import 'package:provider/provider.dart';
 
-import '../look/look_colors.dart' show isNewLook;
-import '../look/look_parts.dart' show showLookMore;
+import '../look/layout_page.dart';
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
+import '../look/look_theme.dart' show kLookRadius;
 import '../models/import_rule.dart';
 import '../models/spend_budget.dart';
 import '../models/transaction.dart';
@@ -39,11 +42,15 @@ import '../widgets/tag_input.dart';
 import '../widgets/budget_dialog.dart';
 import '../widgets/reminder_editor_dialog.dart';
 import '../widgets/undo_snackbar.dart';
-import 'add_transaction_sheet.dart' show kRefundStopsPaidBack;
+import 'add_transaction_sheet.dart'
+    show kRefundStopsPaidBack, orderedCategories;
 import 'app_nav.dart';
 import 'dashboard_layout_tab.dart';
 import 'category_management.dart';
 import 'cockpit_tabs.dart';
+import 'settings_screen.dart';
+
+part '../look/rules_page.dart';
 
 /// Cockpit tab ids, for callers that deep-link into a tab. Ids, not tab bar
 /// indices: each [CockpitGroup] page numbers its own tabs from 0.
@@ -128,6 +135,9 @@ const Map<int, String> _kCockpitTabLabels = {
 ///
 /// Without [initialTab] it shows the hub of [CockpitGroup]s; with one it
 /// opens straight on that tab's group page, the tab selected (deep links).
+///
+/// The new look has no Cockpit: its Settings lists everything the hub does,
+/// and each tab is a page.
 class ClassifiersScreen extends StatelessWidget {
   /// Which tab to open on — see the kCockpitTab* constants. Null: the hub.
   final int? initialTab;
@@ -136,7 +146,11 @@ class ClassifiersScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tab = initialTab;
-    if (tab == null) return const _CockpitHub();
+    if (tab == null) {
+      return watchNewLook(context)
+          ? const SettingsScreen()
+          : const _CockpitHub();
+    }
     return CockpitGroupPage(group: CockpitGroup.of(tab), initialTab: tab);
   }
 }
@@ -159,6 +173,61 @@ Map<String, ClassifierRule> _pairSiblings(List<ClassifierRule> rules) {
   return siblingOf;
 }
 
+/// How much of each thing there is, for the Cockpit's cards and the new
+/// look's Settings lines.
+typedef CockpitCounts = ({
+  int over,
+  bool capSet,
+  int budgets,
+  int reminders,
+  int subscriptions,
+  int ownRules,
+  int groups,
+  int tags,
+});
+
+CockpitCounts watchCockpitCounts(BuildContext context) {
+  final finance = context.watch<FinanceProvider>();
+  final cap = context.select<SettingsProvider, double>((s) => s.monthlyBudget);
+  final now = DateTime.now();
+  final month = DateTime(now.year, now.month);
+  // Your own rules as the Rules tab lists them: a direction pair is one
+  // row, and the built-in rules are left out.
+  final pairTwins = {for (final s in _pairSiblings(finance.rules).values) s.id};
+  // What the Subscriptions tab lists as still charging. Selected by
+  // content: the getter returns a fresh set on every call.
+  context.select<SettingsProvider, String>(
+    (s) => hiddenListKey(s.hiddenUpcoming),
+  );
+  return (
+    // Limits this month's counted spending has passed: the custom budgets
+    // and the monthly cap, which heads the Budgets tab. A trip counts only
+    // while its dates run.
+    over:
+        finance.budgets
+            .where(
+              (b) =>
+                  b.limit > 0 &&
+                  (b.range == null || b.stageOn(now) == TripStage.running) &&
+                  finance.budgetSpentFor(b, month) > b.limit,
+            )
+            .length +
+        (cap > 0 && finance.budgetSpentInMonth(month) > cap ? 1 : 0),
+    capSet: cap > 0,
+    budgets: finance.budgets.length,
+    reminders: finance.reminders.length,
+    subscriptions: cachedSubscriptions(
+      finance,
+      context.read<SettingsProvider>().hiddenUpcoming,
+    ).active.length,
+    ownRules: finance.rules
+        .where((r) => !r.isBuiltIn && !pairTwins.contains(r.id))
+        .length,
+    groups: finance.groups.length,
+    tags: finance.allTags.length + finance.emptyTags.length,
+  );
+}
+
 /// The Cockpit root: one card per [CockpitGroup], each with a live count so
 /// the hub says what is inside before it is opened.
 class _CockpitHub extends StatelessWidget {
@@ -170,76 +239,15 @@ class _CockpitHub extends StatelessWidget {
   static String _count(int n, String one, String many) =>
       '$n\u{a0}${n == 1 ? one : many}';
 
-  /// The new look's pages for budgets and bills, in place of their tabs.
-  static void _openPlans(BuildContext context) => showLookMore(
-    context,
-    title: CockpitGroup.plan.title,
-    actions: [
-      (
-        title: 'Budgets',
-        sub: 'The monthly one, your own and trips',
-        run: () => goCockpitBudgets(context),
-      ),
-      (
-        title: 'Bills',
-        sub: 'What is due, and every reminder',
-        run: () => goBills(context),
-      ),
-      (
-        title: 'Subscriptions',
-        sub: 'What repeats',
-        run: () => goCockpitSubscriptions(context),
-      ),
-      (
-        title: 'EMIs',
-        sub: 'Card purchases in parts',
-        run: () => goCockpitEmis(context),
-      ),
-    ],
-  );
-
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
-    final cap = context.select<SettingsProvider, double>(
-      (s) => s.monthlyBudget,
-    );
-    final now = DateTime.now();
-    final month = DateTime(now.year, now.month);
-    // Limits this month's counted spending has passed: the custom budgets
-    // and the monthly cap, which heads the Budgets tab. A trip counts only
-    // while its dates run.
-    final over =
-        finance.budgets
-            .where(
-              (b) =>
-                  b.limit > 0 &&
-                  (b.range == null || b.stageOn(now) == TripStage.running) &&
-                  finance.budgetSpentFor(b, month) > b.limit,
-            )
-            .length +
-        (cap > 0 && finance.budgetSpentInMonth(month) > cap ? 1 : 0);
-    // Your own rules as the Rules tab lists them: a direction pair is one
-    // row, and the built-in rules are left out.
-    final pairTwins = {
-      for (final s in _pairSiblings(finance.rules).values) s.id,
-    };
-    final ownRules = finance.rules
-        .where((r) => !r.isBuiltIn && !pairTwins.contains(r.id))
-        .length;
-    // What the Subscriptions tab lists as still charging. Selected by
-    // content: the getter returns a fresh set on every call.
-    context.select<SettingsProvider, String>(
-      (s) => hiddenListKey(s.hiddenUpcoming),
-    );
-    final subscriptions = cachedSubscriptions(
-      finance,
-      context.read<SettingsProvider>().hiddenUpcoming,
-    ).active.length;
+    final counts = watchCockpitCounts(context);
+    final over = counts.over;
     final hiddenSections = context.select<SettingsProvider, int>(
       (s) => s.hiddenSectionCount,
     );
-    final counts = {
+    final lines = {
       // In the order of the group's name. Categories counts what the
       // Categories tab lists: your categories plus the built-ins.
       CockpitGroup.classify: [
@@ -248,16 +256,12 @@ class _CockpitHub extends StatelessWidget {
           'category',
           'categories',
         ),
-        _count(ownRules, 'rule', 'rules'),
+        _count(counts.ownRules, 'rule', 'rules'),
         _count(finance.importRules.length, 'import rule', 'import rules'),
       ],
       CockpitGroup.organise: [
-        _count(finance.groups.length, 'group', 'groups'),
-        _count(
-          finance.allTags.length + finance.emptyTags.length,
-          'tag',
-          'tags',
-        ),
+        _count(counts.groups, 'group', 'groups'),
+        _count(counts.tags, 'tag', 'tags'),
       ],
       // A limit passed leads: it is the one thing here that needs acting on.
       CockpitGroup.plan: [
@@ -265,10 +269,10 @@ class _CockpitHub extends StatelessWidget {
         // colour below. Only the number and its noun are held together;
         // "over" may wrap.
         if (over > 0) '${_count(over, 'budget', 'budgets')} over',
-        if (cap > 0) 'Monthly cap set',
-        _count(finance.budgets.length, 'budget', 'budgets'),
-        _count(finance.reminders.length, 'reminder', 'reminders'),
-        _count(subscriptions, 'subscription', 'subscriptions'),
+        if (counts.capSet) 'Monthly cap set',
+        _count(counts.budgets, 'budget', 'budgets'),
+        _count(counts.reminders, 'reminder', 'reminders'),
+        _count(counts.subscriptions, 'subscription', 'subscriptions'),
       ],
       CockpitGroup.dashboard: [
         hiddenSections > 0
@@ -310,7 +314,7 @@ class _CockpitHub extends StatelessWidget {
                   subtitle: Text.rich(
                     TextSpan(
                       children: [
-                        for (final (j, part) in counts[g]!.indexed) ...[
+                        for (final (j, part) in lines[g]!.indexed) ...[
                           // A no-break space before the dot: a line
                           // breaks after it, never starts with it.
                           if (j > 0) const TextSpan(text: ' · '),
@@ -333,14 +337,12 @@ class _CockpitHub extends StatelessWidget {
                     ),
                   ),
                   trailing: large ? null : const Icon(Icons.chevron_right),
-                  onTap: () => g == CockpitGroup.plan && isNewLook(context)
-                      ? _openPlans(context)
-                      : Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => CockpitGroupPage(group: g),
-                          ),
-                        ),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => CockpitGroupPage(group: g),
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -441,7 +443,7 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
   }
 
   Widget _tabBody(int tab) => switch (tab) {
-    kCockpitTabRules => _RulesTab(),
+    kCockpitTabRules => const _RulesTab(),
     kCockpitTabImport => _ImportTab(),
     kCockpitTabTransactions => _TransactionsTab(),
     kCockpitTabCategories => const CategoriesTab(),
@@ -463,8 +465,24 @@ class _CockpitGroupPageState extends State<CockpitGroupPage>
     _ => const RemindersTab(),
   };
 
+  /// The new look's page in place of tab [_current].
+  Widget _lookPage() => switch (_current) {
+    kCockpitTabRules => const _RulesTab(),
+    kCockpitTabImport => _ImportTab(),
+    kCockpitTabCategories => const CategoriesPage(),
+    kCockpitTabGroups => const CategoriesPage(show: CategoriesPart.groups),
+    kCockpitTabTags => const CategoriesPage(show: CategoriesPart.tags),
+    kCockpitTabDashOverview ||
+    kCockpitTabDashAhead ||
+    kCockpitTabDashTrends ||
+    kCockpitTabDashBreakdown => const MonthLayoutPage(),
+    // [AppNav.openCockpit] sends the rest to pages of their own.
+    _ => const SettingsScreen(),
+  };
+
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _lookPage();
     final tab = _tab;
     // One add button per tab with an add flow, always with its label.
     final Widget? fab = switch (_current) {
@@ -656,13 +674,14 @@ List<String> _ruleSaveOutcome(
     List<Tx> reclassifiedRows,
   })
   applied,
+  String Function(String) say,
 ) {
   final updated = applied.reclassifiedRows.length - applied.reclassified;
+  String rows(int n) => say('$n transaction${n == 1 ? '' : 's'}');
+
   return [
-    if (applied.reclassified > 0)
-      '${applied.reclassified} transaction'
-          '${applied.reclassified == 1 ? '' : 's'} reclassified',
-    if (updated > 0) '$updated transaction${updated == 1 ? '' : 's'} updated',
+    if (applied.reclassified > 0) '${rows(applied.reclassified)} reclassified',
+    if (updated > 0) '${rows(updated)} updated',
     if (applied.droppedPending > 0)
       '${applied.droppedPending} recent import'
           '${applied.droppedPending == 1 ? '' : 's'} dropped as spam',
@@ -699,6 +718,11 @@ RuleUse _ruleUseOf(
 }
 
 class _RulesTab extends StatefulWidget {
+  /// The new look's page of the built-in rules alone.
+  final bool builtin;
+
+  const _RulesTab({this.builtin = false});
+
   @override
   State<_RulesTab> createState() => _RulesTabState();
 }
@@ -719,6 +743,24 @@ class _RulesTabState extends State<_RulesTab> {
 
   void _toggleBuiltins() => setState(() => _builtinOpen = !_builtinOpen);
 
+  /// In the new look: Select was tapped, and only the rules that need a
+  /// look show.
+  bool _picking = false;
+  bool _quietOnly = false;
+
+  void _set(VoidCallback change) => setState(change);
+
+  /// Picks or drops [r]. A pair selects as one unit (both ids), so the
+  /// count stays honest and a merge can never split a pair.
+  void _toggle(ClassifierRule r, ClassifierRule? sibling) => setState(() {
+    final ids = {r.id, ?sibling?.id};
+    if (_selected.contains(r.id)) {
+      _selected.removeAll(ids);
+    } else {
+      _selected.addAll(ids);
+    }
+  });
+
   /// Puts every built-in rule back as it first was, with Undo. Past rows
   /// are not re-sorted here: the next rule add, edit or merge does that,
   /// and an Undo could not take a re-sort back.
@@ -727,10 +769,12 @@ class _RulesTabState extends State<_RulesTab> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Restore built-in rules?'),
-        content: const Text(
-          'Deleted or edited built-in rules come back as they first were. '
-          'Rules you created yourself are kept. Past transactions are sorted '
-          'again the next time you add, edit or merge a rule.',
+        content: Text(
+          payWords(ctx)(
+            'Deleted or edited built-in rules come back as they first were. '
+            'Rules you created yourself are kept. Past transactions are sorted '
+            'again the next time you add, edit or merge a rule.',
+          ),
         ),
         actions: [
           TextButton(
@@ -805,10 +849,16 @@ class _RulesTabState extends State<_RulesTab> {
     final messenger = ScaffoldMessenger.of(context);
     final applied = await finance.mergeRules(Set.of(_selected));
     if (!mounted) return;
-    setState(_selected.clear);
+    setState(() {
+      _selected.clear();
+      _picking = false;
+    });
     showAppToastOn(
       messenger,
-      ['Merged $n rules', ..._ruleSaveOutcome(applied)].join(' · '),
+      [
+        'Merged $n rules',
+        ..._ruleSaveOutcome(applied, payWords(context)),
+      ].join(' · '),
       tone: AppToastTone.change,
       icon: Icons.call_merge,
       duration: const Duration(seconds: 5),
@@ -837,7 +887,8 @@ class _RulesTabState extends State<_RulesTab> {
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
     final rules = finance.rules;
-    if (rules.isEmpty) {
+    final newLook = watchNewLook(context);
+    if (rules.isEmpty && !newLook) {
       // Scrollable so the three paragraphs and the button survive a short
       // viewport or a large font scale.
       return Center(
@@ -872,32 +923,44 @@ class _RulesTabState extends State<_RulesTab> {
     bool shows(ClassifierRule r) =>
         ruleMatchesQuery(r, q) ||
         (siblingOf[r.id] != null && ruleMatchesQuery(siblingOf[r.id]!, q));
-    final visible = rules
-        .where((r) => !absorbed.contains(r.id) && shows(r))
-        .toList();
-    final userRules = visible.where((r) => !r.isBuiltIn).toList();
-    final builtinRules = visible.where((r) => r.isBuiltIn).toList();
-    // A search shows the matching built-ins whatever the fold.
-    final builtinsShown = _builtinOpen || q.isNotEmpty;
     // Read once per build and handed to each row: the map costs one rule
     // match per SMS row. One clock too, for the rows and the card's count.
     final uses = finance.ruleUses;
     final now = DateTime.now();
-    // The built-in rows that read "No payments yet" or "No match in 6
-    // months", over the whole list. A twin under another rule's row is
-    // part of that row. Not counted during a search, when the card's title
-    // counts only the rules found, nor while no rule has any match: with
-    // no alert history, or after a restore (restored rows carry no alert
-    // text), every built-in rule would count and the number says nothing.
-    final quietBuiltins = q.isNotEmpty || uses.isEmpty
+    // Whether a row reads "No payments yet" or "No match in 6 months". A
+    // twin under another rule's row is part of that row. Never while no
+    // rule has any match: with no alert history, or after a restore
+    // (restored rows carry no alert text), every rule would count and the
+    // number says nothing.
+    bool quiet(ClassifierRule r) {
+      if (uses.isEmpty || r.isSpamRule || absorbed.contains(r.id)) return false;
+      final last = _ruleUseOf(uses, r, siblingOf[r.id]).last;
+      return last == null || _ruleQuiet(last, now);
+    }
+
+    // The new look's chip: over the rules this page lists, so it goes away
+    // with the last of them.
+    final quietHere = !newLook
         ? 0
-        : rules.where((r) {
-            if (!r.isBuiltIn || r.isSpamRule || absorbed.contains(r.id)) {
-              return false;
-            }
-            final last = _ruleUseOf(uses, r, siblingOf[r.id]).last;
-            return last == null || _ruleQuiet(last, now);
-          }).length;
+        : rules.where((r) => r.isBuiltIn == widget.builtin && quiet(r)).length;
+    final quietOnly = _quietOnly && quietHere > 0;
+    final visible = rules
+        .where(
+          (r) =>
+              !absorbed.contains(r.id) && shows(r) && (!quietOnly || quiet(r)),
+        )
+        .toList();
+    final userRules = widget.builtin
+        ? const <ClassifierRule>[]
+        : visible.where((r) => !r.isBuiltIn).toList();
+    final builtinRules = visible.where((r) => r.isBuiltIn).toList();
+    // A search shows the matching built-ins whatever the fold.
+    final builtinsShown = widget.builtin || _builtinOpen || q.isNotEmpty;
+    // Over the whole list. Not counted during a search, when the card's
+    // title counts only the rules found.
+    final quietBuiltins = q.isNotEmpty
+        ? 0
+        : rules.where((r) => r.isBuiltIn && quiet(r)).length;
 
     // Drop selections that no longer exist, were re-filtered away or sit
     // in the closed fold, so the bar count never lies (transactions-screen
@@ -910,6 +973,23 @@ class _RulesTabState extends State<_RulesTab> {
           for (final r in builtinRules) ...[r.id, ?siblingOf[r.id]?.id],
       };
       _selected.removeWhere((id) => !visibleIds.contains(id));
+    }
+    if (newLook) {
+      return _look(
+        context,
+        own: userRules,
+        builtins: builtinsShown ? builtinRules : const [],
+        siblingOf: siblingOf,
+        uses: uses,
+        now: now,
+        quietHere: quietHere,
+        quietOnly: quietOnly,
+        builtinCount: rules
+            .where((r) => r.isBuiltIn && !absorbed.contains(r.id))
+            .length,
+        quietBuiltins: quietBuiltins,
+        canMerge: _canMerge(visible),
+      );
     }
 
     // The ordering tip rides on the Your rules header, which shows even
@@ -943,20 +1023,7 @@ class _RulesTabState extends State<_RulesTab> {
         now: now,
         selectionMode: _selecting,
         selected: _selected.contains(r.id),
-        // A pair selects as one unit (both ids), so the count stays honest
-        // and a merge can never split a pair.
-        onToggleSelect: () {
-          // Only a long-press can reach here with nothing selected, so this
-          // ticks exactly when selection mode starts.
-          setState(() {
-            final ids = {r.id, ?sibling?.id};
-            if (_selected.contains(r.id)) {
-              _selected.removeAll(ids);
-            } else {
-              _selected.addAll(ids);
-            }
-          });
-        },
+        onToggleSelect: () => _toggle(r, sibling),
       );
     }
 
@@ -1162,6 +1229,41 @@ class _TipHeader extends StatelessWidget {
   );
 }
 
+/// "↑ Food & Dining (expense)" / "↓ Salary (income)".
+String _arrowLabel(TxCategory c) =>
+    '${c.type == TxType.income ? '↓' : '↑'} ${c.label} '
+    '(${c.type == TxType.income ? 'income' : 'expense'})';
+
+/// What a rule's row says under its first condition: how many more it has,
+/// the category or categories, and what else it sets. A pair's two rules
+/// read as one.
+List<String> _ruleFacts(ClassifierRule rule, ClassifierRule? sib) {
+  final cat = rule.isSpamRule ? null : categoryById(rule.categoryId);
+  final sibCat = sib == null ? null : categoryById(sib.categoryId);
+  final payee = _pairPayeeSet(rule, sib);
+  final tags = _pairTags(rule, sib);
+  return [
+    if (rule.patterns.length > 1)
+      'or ${rule.patterns.length - 1} more condition'
+          '${rule.patterns.length == 2 ? '' : 's'}',
+    if (cat == null)
+      'Spam, never imported'
+    else if (sibCat != null) ...[
+      // Expense side first, whichever rule owns the tile.
+      for (final c in [cat, sibCat])
+        if (c.type == TxType.expense) _arrowLabel(c),
+      for (final c in [cat, sibCat])
+        if (c.type == TxType.income) _arrowLabel(c),
+    ] else
+      '→ ${cat.label} '
+          '(${cat.type == TxType.income ? 'income' : 'expense'})',
+    // The Paid to and tags it also sets; on a pair, either rule's. One
+    // income rule calls its Paid to Received from, as its editor does.
+    if (cat != null && (payee.isNotEmpty || tags.isNotEmpty))
+      'sets ${ruleExtrasLabel(payee, tags, payeeWord: _rulePayeeWord(rule.categoryId, sib?.categoryId))}',
+  ];
+}
+
 class _RuleTile extends StatelessWidget {
   final ClassifierRule rule;
 
@@ -1192,21 +1294,12 @@ class _RuleTile extends StatelessWidget {
     required this.onToggleSelect,
   });
 
-  /// "↑ Food & Dining (expense)" / "↓ Salary (income)".
-  static String _arrowLabel(TxCategory c) =>
-      '${c.type == TxType.income ? '↓' : '↑'} ${c.label} '
-      '(${c.type == TxType.income ? 'income' : 'expense'})';
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isSpam = rule.isSpamRule;
     final cat = isSpam ? null : categoryById(rule.categoryId);
     final sib = sibling;
-    final sibCat = sib == null ? null : categoryById(sib.categoryId);
-    // What the row says it sets: a pair's two rules read as one.
-    final payee = _pairPayeeSet(rule, sib);
-    final tags = _pairTags(rule, sib);
     final use = this.use;
     final last = use?.last;
     final selectMotion = motionDuration(
@@ -1286,27 +1379,7 @@ class _RuleTile extends StatelessWidget {
         children: [
           // Where the line wraps it breaks after a dot, each part whole
           // ([FactsText]): "sets Paid to, 2 tags" is not split at "2".
-          FactsText([
-            if (rule.patterns.length > 1)
-              'or ${rule.patterns.length - 1} more condition'
-                  '${rule.patterns.length == 2 ? '' : 's'}',
-            if (isSpam)
-              'Spam, never imported'
-            else if (sibCat != null) ...[
-              // Expense side first, whichever rule owns the tile.
-              for (final c in [cat!, sibCat])
-                if (c.type == TxType.expense) _arrowLabel(c),
-              for (final c in [cat, sibCat])
-                if (c.type == TxType.income) _arrowLabel(c),
-            ] else
-              '→ ${cat!.label} '
-                  '(${cat.type == TxType.income ? 'income' : 'expense'})',
-            // The Paid to and tags it also sets; on a pair, either
-            // rule's. One income rule calls its Paid to Received from, as
-            // its editor does.
-            if (!isSpam && (payee.isNotEmpty || tags.isNotEmpty))
-              'sets ${ruleExtrasLabel(payee, tags, payeeWord: _rulePayeeWord(rule.categoryId, sib?.categoryId))}',
-          ]),
+          FactsText(_ruleFacts(rule, sib)),
           // What the rule reaches, in the subtitle's own style. Not on a
           // spam rule: the alerts it matches are never kept. Not while no
           // rule has any match either ([use]).
@@ -1399,6 +1472,36 @@ void _deleteRuleWithUndo(
 /// Shows every criterion the SMS importer applies: the fixed structural
 /// checks (read-only) and the editable ignore/spam-signal rules, led by the
 /// message tester.
+/// The sender codes the user added as a bank, or said are none.
+List<ImportRule> bankSenderRules(FinanceProvider finance) => [
+  for (final r in finance.importRules)
+    if (r.kind == ImportRuleKind.bankSender ||
+        r.kind == ImportRuleKind.notBankSender)
+      r,
+];
+
+/// The structural criteria that are code, not data.
+const _coreChecks = [
+  (
+    Icons.account_balance,
+    'Sender must look like a bank or payment app '
+        '(DLT ids like VM-HDFCBK, or brand names for '
+        'notification-captured alerts).',
+  ),
+  (Icons.currency_rupee, 'The message must state an amount in Rs, INR or ₹.'),
+  (
+    Icons.swap_vert,
+    'It must contain a debit verb (debited, spent, paid…) or a '
+        'credit verb (credited, received…).',
+  ),
+  (
+    Icons.credit_card,
+    'Credit-card bill payments import on both sides: the bank '
+        'debit as a "Card bill" expense, the card confirmation as a '
+        '"Card payment" income. The two cancel out.',
+  ),
+];
+
 class _ImportTab extends StatefulWidget {
   @override
   State<_ImportTab> createState() => _ImportTabState();
@@ -1411,20 +1514,16 @@ class _ImportTabState extends State<_ImportTab> {
 
   @override
   Widget build(BuildContext context) {
-    final rules = context.watch<FinanceProvider>().importRules;
+    final finance = context.watch<FinanceProvider>();
+    final rules = finance.importRules;
     final ignoreRules = rules
         .where((r) => r.kind == ImportRuleKind.ignore)
         .toList();
     final spamRules = rules
         .where((r) => r.kind == ImportRuleKind.spamSignal)
         .toList();
-    final senderRules = rules
-        .where(
-          (r) =>
-              r.kind == ImportRuleKind.bankSender ||
-              r.kind == ImportRuleKind.notBankSender,
-        )
-        .toList();
+    if (watchNewLook(context)) return _look(context, ignoreRules, spamRules);
+    final senderRules = bankSenderRules(finance);
 
     Widget header(String label) => UppercaseSectionHeader(label);
 
@@ -1533,6 +1632,12 @@ class _ImportTabState extends State<_ImportTab> {
   }
 }
 
+const _testTip =
+    'Shows what the parser does with the pasted text. It is '
+    'more lenient about senders than the real inbox scan and '
+    'does not check for duplicates, so a real import can '
+    'still skip the message.';
+
 /// The Import tab's first card: opens the message tester, which shows what
 /// import would do with a pasted SMS.
 class _TestMessageCard extends StatelessWidget {
@@ -1555,14 +1660,7 @@ class _TestMessageCard extends StatelessWidget {
             child: InfoLabel(
               icon: true,
               label: Text('Test a message'),
-              tip: InfoTip(
-                title: 'Test a message',
-                message:
-                    'Shows what the parser does with the pasted text. It is '
-                    'more lenient about senders than the real inbox scan and '
-                    'does not check for duplicates, so a real import can '
-                    'still skip the message.',
-              ),
+              tip: InfoTip(title: 'Test a message', message: _testTip),
             ),
           ),
           subtitle: const Text('Paste a bank SMS to see what import would do'),
@@ -1649,27 +1747,7 @@ class _CoreChecksCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    check(
-                      Icons.account_balance,
-                      'Sender must look like a bank or payment app '
-                      '(DLT ids like VM-HDFCBK, or brand names for '
-                      'notification-captured alerts).',
-                    ),
-                    check(
-                      Icons.currency_rupee,
-                      'The message must state an amount in Rs, INR or ₹.',
-                    ),
-                    check(
-                      Icons.swap_vert,
-                      'It must contain a debit verb (debited, spent, paid…) or a '
-                      'credit verb (credited, received…).',
-                    ),
-                    check(
-                      Icons.credit_card,
-                      'Credit-card bill payments import on both sides: the bank '
-                      'debit as a "Card bill" expense, the card confirmation as a '
-                      '"Card payment" income. The two cancel out.',
-                    ),
+                    for (final (icon, text) in _coreChecks) check(icon, text),
                     const SizedBox(height: 8),
                     Text(
                       'Changes below apply to future scans. To re-evaluate old '
@@ -1905,7 +1983,7 @@ class _TransactionsTabState extends State<_TransactionsTab> {
     setState(() => _ruleOfferId = null);
     return showRuleDialog(
       context,
-      patternSuggestion: _rulePatternFor(tx),
+      patternSuggestion: rulePatternFor(tx),
       categorySuggestion: tx.categoryId,
     );
   }
@@ -2047,7 +2125,7 @@ class _TransactionsTabState extends State<_TransactionsTab> {
 /// text. '|' is the stored OR separator, so a prefill carrying one (common
 /// in UPI alerts) would open the dialog already in its error state; it is
 /// cut at the pipe, and the fragment before it is still a valid substring.
-String _rulePatternFor(Tx tx) =>
+String rulePatternFor(Tx tx) =>
     tx.smsText.split('\n').first.split('|').first.trim();
 
 /// One Results row: the merchant first, as the ledger names it, then the
@@ -2091,7 +2169,7 @@ class _ClassificationTile extends StatelessWidget {
     final title = named ?? cat.label;
     final date = fmtDateCompact(tx.date);
     final details = named == null ? date : '${cat.label} · $date';
-    final canMakeRule = offerRule && _rulePatternFor(tx).isNotEmpty;
+    final canMakeRule = offerRule && rulePatternFor(tx).isNotEmpty;
     // Large text: no icon, and the amount moves under the date, so the
     // words get the row's width (at 320dp and 2x text the title read "Tra…").
     final large = isLargeTextScale(context);
@@ -2224,7 +2302,7 @@ class _ClassificationTile extends StatelessWidget {
   /// to codify a manual correction. A row with no text to match opens
   /// nothing, as Make rule does.
   Future<void> _showRuleFromTransaction(BuildContext context) async {
-    final pattern = _rulePatternFor(tx);
+    final pattern = rulePatternFor(tx);
     if (pattern.isEmpty) return;
     await showRuleDialog(
       context,
@@ -2422,16 +2500,26 @@ _TestVerdict _testVerdict(FinanceProvider finance, String sender, String body) {
 /// check rejects it, whether it is held for review as suspected spam, or
 /// what it imports as (type, amount, date, account, the reported balance,
 /// the reference, category and the rule that fires).
-Future<void> _showTestMessageSheet(BuildContext context) async {
-  final senderCtrl = TextEditingController();
-  final bodyCtrl = TextEditingController();
+///
+/// In the new look a page, the verdict large at its top. [sender] and
+/// [body] fill it in, tested at once.
+Future<void> _showTestMessageSheet(
+  BuildContext context, {
+  String sender = '',
+  String body = '',
+}) async {
+  final senderCtrl = TextEditingController(text: sender);
+  final bodyCtrl = TextEditingController(text: body);
   // Cleared by any edit, so it never describes text no longer there.
-  _TestVerdict? verdict;
+  _TestVerdict? verdict = body.trim().isEmpty
+      ? null
+      : _testVerdict(context.read<FinanceProvider>(), sender.trim(), body);
   // The verdict lands under the fields: Test scrolls to it.
   final verdictKey = GlobalKey();
 
   await showEditorSheet<void>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: [senderCtrl, bodyCtrl],
       child: StatefulBuilder(
@@ -2439,6 +2527,7 @@ Future<void> _showTestMessageSheet(BuildContext context) async {
           final theme = Theme.of(ctx);
           final scheme = theme.colorScheme;
           final v = verdict;
+          final page = isEditorPage(ctx);
           return EditorSheetBody(
             title: 'Test a message',
             footerLabel: 'Test',
@@ -2468,6 +2557,16 @@ Future<void> _showTestMessageSheet(BuildContext context) async {
                     });
                   },
             children: [
+              if (page) ...[
+                if (v != null)
+                  _LookVerdict(v, key: verdictKey)
+                else
+                  const LookNote(
+                    'Paste a bank SMS to see what the app would do with it. '
+                    'Nothing is added.',
+                  ),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 key: const ValueKey('test-sender'),
                 controller: senderCtrl,
@@ -2507,7 +2606,12 @@ Future<void> _showTestMessageSheet(BuildContext context) async {
                   },
                 ),
               ),
-              if (v != null) ...[
+              if (page) ...[
+                if (v != null)
+                  for (final (label, value) in v.rows)
+                    LookLine(title: value, sub: label),
+                const LookFold(text: _testTip),
+              ] else if (v != null) ...[
                 const SizedBox(height: 16),
                 // Pass or fail lives on the icon; the text stays plain so
                 // it never sits on a tint.
@@ -2582,6 +2686,64 @@ Future<void> _showImportRuleDialog(
   var kind = existing?.kind ?? ImportRuleKind.ignore;
   // Delete pops the editor first; the caller's row then deletes with Undo.
   var deleteRequested = false;
+
+  // Same collapse as the rule dialog: matching is a literal substring scan,
+  // so an embedded newline from the multiline field could never match a
+  // one-line SMS.
+  void save(BuildContext ctx) {
+    final pattern = _collapseSpaces(patternCtrl.text);
+    final finance = ctx.read<FinanceProvider>();
+    // The page's messenger: the dialog's goes with it.
+    final messenger = ScaffoldMessenger.of(context);
+    final newLook = isNewLook(context);
+    if (existing == null) {
+      finance.addImportRule(pattern, kind);
+    } else {
+      finance.updateImportRule(existing.copyWith(pattern: pattern, kind: kind));
+    }
+    Navigator.pop(ctx);
+    showAppToastOn(
+      messenger,
+      existing != null
+          ? 'Rule saved'
+          : newLook
+          ? kind == ImportRuleKind.ignore
+                ? 'Messages that say "$pattern" are ignored now'
+                : 'Messages that say "$pattern" are held as spam now'
+          : kind == ImportRuleKind.ignore
+          ? 'Rule added to Ignored when containing'
+          : 'Rule added to Flagged as spam when containing',
+      tone: AppToastTone.success,
+      icon: Icons.rule,
+    );
+  }
+
+  if (isNewLook(context)) {
+    deleteRequested =
+        await showEditorSheet<bool>(
+          context,
+          page: true,
+          builder: (_) => DisposeScope(
+            disposables: [patternCtrl],
+            child: StatefulBuilder(
+              builder: (ctx, setState) => _lookImportRule(
+                ctx,
+                existing: existing,
+                pattern: patternCtrl,
+                kind: kind,
+                onChanged: () => setState(() {}),
+                onKind: (k) => setState(() => kind = k),
+                onSave: () => save(ctx),
+              ),
+            ),
+          ),
+        ) ??
+        false;
+    if (deleteRequested && existing != null && context.mounted) {
+      _deleteImportRuleWithUndo(context, existing);
+    }
+    return;
+  }
 
   await showDialog(
     context: context,
@@ -2670,35 +2832,7 @@ Future<void> _showImportRuleDialog(
             FilledButton(
               onPressed: patternCtrl.text.trim().isEmpty
                   ? null
-                  : () {
-                      // Same collapse as the rule dialog: matching is a
-                      // literal substring scan, so an embedded newline from
-                      // the multiline field could never match a one-line SMS.
-                      final pattern = patternCtrl.text
-                          .replaceAll(RegExp(r'\s+'), ' ')
-                          .trim();
-                      final finance = ctx.read<FinanceProvider>();
-                      // The page's messenger: the dialog's goes with it.
-                      final messenger = ScaffoldMessenger.of(context);
-                      if (existing == null) {
-                        finance.addImportRule(pattern, kind);
-                      } else {
-                        finance.updateImportRule(
-                          existing.copyWith(pattern: pattern, kind: kind),
-                        );
-                      }
-                      Navigator.pop(ctx);
-                      showAppToastOn(
-                        messenger,
-                        existing != null
-                            ? 'Rule saved'
-                            : kind == ImportRuleKind.ignore
-                            ? 'Rule added to Ignored when containing'
-                            : 'Rule added to Flagged as spam when containing',
-                        tone: AppToastTone.success,
-                        icon: Icons.rule,
-                      );
-                    },
+                  : () => save(ctx),
               child: Text(existing == null ? 'Create' : 'Save'),
             ),
           ],
@@ -2766,6 +2900,26 @@ String _ruleConditionsName(ClassifierRule rule) {
   final more = rule.patterns.length - 1;
   return '"$cut"${more > 0 ? ' (+$more)' : ''}';
 }
+
+/// A rule, and its twin, as a save would write them, with the ids of the
+/// stored rules they take the place of.
+typedef _RuleDraft = ({
+  ClassifierRule rule,
+  String? replaces,
+  ClassifierRule? twin,
+  String? replacesTwin,
+});
+
+/// Two drafts with one key change the same rows.
+String _draftKey(_RuleDraft d) => [
+  for (final r in [d.rule, ?d.twin]) ...[
+    r.id,
+    r.pattern,
+    r.categoryId,
+    r.payee,
+    ...r.tags,
+  ],
+].join('\n');
 
 /// The New rule / Edit rule sheet. [patternSuggestion] and
 /// [categorySuggestion] prefill a new rule; the edit sheet's Make rule
@@ -2984,6 +3138,7 @@ Future<void> showRuleDialog(
     final finance = ctx.read<FinanceProvider>();
     final messenger = ScaffoldMessenger.of(context);
     final target = merge(finance).target;
+    final say = payWords(ctx);
     final fresh = [
       if (target != null)
         for (final c in all)
@@ -3005,9 +3160,13 @@ Future<void> showRuleDialog(
           // new (already counted) both drop.
           title: const Text('Drop recent imports?'),
           content: Text(
-            'This rule matches $wouldDrop recent import'
-            '${wouldDrop == 1 ? '' : 's'} and will remove '
-            '${wouldDrop == 1 ? 'it' : 'them'} as spam.',
+            isNewLook(dCtx) && picked != kSpamCategoryId
+                ? 'Saving drops $wouldDrop recent import'
+                      '${wouldDrop == 1 ? '' : 's'} that another rule calls '
+                      'spam.'
+                : 'This rule matches $wouldDrop recent import'
+                      '${wouldDrop == 1 ? '' : 's'} and will remove '
+                      '${wouldDrop == 1 ? 'it' : 'them'} as spam.',
           ),
           actions: [
             TextButton(
@@ -3056,7 +3215,7 @@ Future<void> showRuleDialog(
           fresh.length == 1
               ? 'Added "${fresh.single}" to your $label rule'
               : 'Added ${fresh.length} conditions to your $label rule',
-          ..._ruleSaveOutcome(applied),
+          ..._ruleSaveOutcome(applied, say),
         ].join(' · '),
         tone: AppToastTone.change,
         icon: Icons.rule,
@@ -3137,7 +3296,7 @@ Future<void> showRuleDialog(
     // which takes back the rule and what it did to past rows. So does any
     // save that changed a past row's Paid to or tags: they may be another
     // rule's, which a row the re-sort moved to that rule's category takes.
-    final parts = _ruleSaveOutcome(applied);
+    final parts = _ruleSaveOutcome(applied, say);
     final setsMore = payeeNow().isNotEmpty || ruleTags.isNotEmpty;
     final rowNow = {
       for (final t in finance.transactions) t.id: t,
@@ -3200,13 +3359,11 @@ Future<void> showRuleDialog(
   String? previewKey;
   Object? previewRevision;
   var previewCount = 0;
-  String extrasPreview(
-    FinanceProvider finance,
-    ClassifierRule? target,
-    ClassifierRule? targetTwin,
-  ) {
+  // The rules as a save would write them. A rule that is being edited or
+  // merged into is replaced where it stands; a new one goes first.
+  _RuleDraft? draft(ClassifierRule? target, ClassifierRule? targetTwin) {
     final id = categoryId;
-    if (id == null) return '';
+    if (id == null) return null;
     final other = otherCategoryId;
     final ClassifierRule first;
     final ClassifierRule? second;
@@ -3233,31 +3390,38 @@ Future<void> showRuleDialog(
           ? null
           : candidate(twin?.id ?? '_dry_run_twin_', other);
     }
-    final key = [
-      for (final r in [first, ?second]) ...[
-        r.id,
-        r.pattern,
-        r.categoryId,
-        r.payee,
-        ...r.tags,
-      ],
-    ].join('\n');
+    return (
+      rule: first,
+      replaces: target != null || existing != null ? first.id : null,
+      twin: second,
+      replacesTwin: target != null || twin != null ? second?.id : null,
+    );
+  }
+
+  String extrasPreview(
+    FinanceProvider finance,
+    _RuleDraft? draft, {
+    required bool counted,
+  }) {
+    if (draft == null) return '';
+    final (rule: first, :replaces, twin: second, :replacesTwin) = draft;
+    final fills = first.payee.isNotEmpty || (second?.payee.isNotEmpty ?? false);
+    final where = fills ? 'Fills ${payeeLabel()} where you typed none.' : '';
+    // The page counts every change once, under Would change.
+    if (!counted) return where;
+    final key = _draftKey(draft);
     if (key != previewKey || !identical(previewRevision, finance.revision)) {
-      // A rule that is being edited or merged into is replaced where it
-      // stands; a new one goes first.
-      final edits = target != null || existing != null;
       previewCount = finance.ruleExtrasChangeCount(
         first,
-        replacingRuleId: edits ? first.id : null,
+        replacingRuleId: replaces,
         twin: second,
-        replacingTwinId: target != null || twin != null ? second?.id : null,
+        replacingTwinId: replacesTwin,
       );
       previewKey = key;
       previewRevision = finance.revision;
     }
     final n = previewCount;
-    final fills = first.payee.isNotEmpty || (second?.payee.isNotEmpty ?? false);
-    return '${fills ? 'Fills ${payeeLabel()} where you typed none. ' : ''}'
+    return '$where${fills ? ' ' : ''}'
         '${n == 0
             ? 'No past payments change.'
             : n == 1
@@ -3271,8 +3435,21 @@ Future<void> showRuleDialog(
   StateSetter? rebuild;
   tagCtrl.addListener(() => rebuild?.call(() {}));
 
+  void classifyAs(StateSetter setState, String v) => setState(() {
+    categoryId = v;
+    // The second slot must stay the OPPOSITE direction; drop it when the
+    // first pick moves onto its side (or becomes spam, which has no
+    // direction).
+    final other = otherCategoryId;
+    if (v == kSpamCategoryId ||
+        (other != null && categoryById(other).type == categoryById(v).type)) {
+      otherCategoryId = null;
+    }
+  });
+
   await showEditorSheet<void>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: [addCtrl, addFocus, payeeCtrl, tagCtrl],
       child: StatefulBuilder(
@@ -3294,6 +3471,7 @@ Future<void> showRuleDialog(
           // A merge target has the picked category and pair shape, so this
           // line is also the target's own.
           final helper = helperLine();
+          final page = isEditorPage(ctx);
           return EditorSheetBody(
             title: target != null
                 ? 'Add to ${ruleLabel(target)} rule'
@@ -3330,7 +3508,7 @@ Future<void> showRuleDialog(
                 ? null
                 : Text(
                     helper,
-                    maxLines: 1,
+                    maxLines: page ? 3 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
@@ -3356,21 +3534,28 @@ Future<void> showRuleDialog(
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      'If the SMS contains any of ($count)',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+                    child: page
+                        ? const LookHeading(
+                            title: 'When the message says any of these',
+                          )
+                        : Text(
+                            'If the SMS contains any of ($count)',
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
                   ),
-                  const InfoTip(
-                    title: 'If the SMS contains…',
+                  InfoTip(
+                    title: page
+                        ? 'When the message says'
+                        : 'If the SMS contains…',
                     message:
                         'Matches whole words in the SMS text, ignoring '
                         'case: "RD Ac" matches "RD Ac 1234" but not '
                         '"card account". Apart from spam rules, a rule '
                         'fires only when the message moves money in its '
-                        "category's direction. Transactions added by "
+                        "category's direction. "
+                        '${page ? 'Payments' : 'Transactions'} added by '
                         'hand are never matched.',
                   ),
                 ],
@@ -3440,32 +3625,20 @@ Future<void> showRuleDialog(
               Row(
                 children: [
                   Expanded(
-                    child: AppDropdownField<String>(
-                      key: const ValueKey('rule-category'),
-                      label: 'Classify as',
-                      value: id,
-                      items: [..._categoryPickerItems(ctx)],
-                      onChanged: (v) {
-                        if (v == null) return;
-                        setState(() {
-                          categoryId = v;
-                          // The second slot must stay the OPPOSITE
-                          // direction; drop it when the first pick moves
-                          // onto its side (or becomes spam, which has no
-                          // direction).
-                          final other = otherCategoryId;
-                          if (v == kSpamCategoryId ||
-                              (other != null &&
-                                  categoryById(other).type ==
-                                      categoryById(v).type)) {
-                            otherCategoryId = null;
-                          }
-                        });
-                      },
-                    ),
+                    child: page
+                        ? const LookHeading(title: 'Then it is')
+                        : AppDropdownField<String>(
+                            key: const ValueKey('rule-category'),
+                            label: 'Classify as',
+                            value: id,
+                            items: [..._categoryPickerItems(ctx)],
+                            onChanged: (v) {
+                              if (v != null) classifyAs(setState, v);
+                            },
+                          ),
                   ),
-                  const InfoTip(
-                    title: 'Classify as',
+                  InfoTip(
+                    title: page ? 'Then it is' : 'Classify as',
                     message:
                         'Saving applies the rule to past SMS rows right '
                         'away, except rows you categorised by hand. '
@@ -3475,6 +3648,11 @@ Future<void> showRuleDialog(
                   ),
                 ],
               ),
+              if (page)
+                _RuleCategory(
+                  selected: id,
+                  onPick: (v) => classifyAs(setState, v),
+                ),
               // Rules only fire for alerts moving money in the category's
               // direction (the matcher skips the rest), so one keyword
               // needs a rule per direction to classify both ways. The
@@ -3488,9 +3666,13 @@ Future<void> showRuleDialog(
                   first: true,
                   last: true,
                   child: DialogExpander(
-                    title: categoryById(id).type == TxType.income
-                        ? 'Money out goes to another category'
-                        : 'Money in goes to another category',
+                    title: switch (categoryById(id).type == TxType.income
+                        ? 'out'
+                        : 'in') {
+                      // Two lines hold it at the largest text.
+                      final way when page => 'Other category for money $way',
+                      final way => 'Money $way goes to another category',
+                    },
                     value: otherCategoryId == null
                         ? 'Not set'
                         : categoryById(otherCategoryId!).label,
@@ -3599,7 +3781,11 @@ Future<void> showRuleDialog(
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            extrasPreview(finance, target, targetTwin),
+                            extrasPreview(
+                              finance,
+                              draft(target, targetTwin),
+                              counted: !page,
+                            ),
                             key: const ValueKey('rule-extras-preview'),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
@@ -3611,6 +3797,9 @@ Future<void> showRuleDialog(
                   ),
                 ),
               ],
+              if (page)
+                if (draft(target, targetTwin) case final draft?)
+                  _WouldChange(draft: draft),
             ],
           );
         },
@@ -3725,6 +3914,14 @@ class _ConditionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (isEditorPage(context)) {
+      return LookWord(
+        isNew ? '$text, new' : text,
+        onTap: onEdit,
+        onRemove: onRemove,
+        removeTip: 'Remove "$text"',
+      );
+    }
     final chip = ConstrainedBox(
       // Wrap hands each child its full width, and ConstrainedBox keeps the
       // tighter of the two; the chip then shrinks its label to fit.

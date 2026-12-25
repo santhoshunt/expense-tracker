@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
+import 'info_tip.dart' show InfoTipTarget;
 import 'keyboard_unfocus.dart';
 import 'undo_snackbar.dart';
 
@@ -184,7 +185,7 @@ class EditorSheetBody extends StatelessWidget {
         }
       },
       child: isEditorPage(context)
-          ? _page(context)
+          ? InfoTipTarget(size: 48, child: _page(context))
           : SafeArea(
               child: Column(
                 mainAxisSize: MainAxisSize.min,

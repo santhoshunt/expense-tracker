@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../screens/app_nav.dart';
@@ -9,6 +11,8 @@ import '../services/notification_service.dart';
 import '../utils/app_theme.dart';
 import 'glossy.dart';
 import 'info_tip.dart';
+
+part '../look/notifications_page.dart';
 
 /// The alert switches of Settings, Notifications: Hide details in
 /// notifications, Budget alerts with its
@@ -64,6 +68,62 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
     if (mounted) setState(() => _notifStatus = status);
   }
 
+  /// Saves a switch, asks Android's permission when it turned on, and reads
+  /// whether alerts can show.
+  Future<void> _turn(
+    bool on,
+    Future<void> Function(bool on) save, {
+    Future<void> Function()? then,
+  }) async {
+    await save(on);
+    if (on) await NotificationService.instance.requestPermission();
+    await then?.call();
+    await _checkNotifications();
+  }
+
+  Future<void> _turnImportChecks(bool on) {
+    final finance = context.read<FinanceProvider>();
+    return _turn(
+      on,
+      context.read<SettingsProvider>().setImportChecks,
+      then: () => ImportChecks.sync(finance, enabled: on),
+    );
+  }
+
+  /// The system dialog only helps for a runtime denial; a muted channel or
+  /// a plugin failure has no in-app fix.
+  Future<void> _request() async {
+    await NotificationService.instance.requestPermission();
+    await _checkNotifications();
+  }
+
+  /// Why an alert that is on cannot show, or null. Alerts silently go
+  /// nowhere while notifications cannot be shown. Say WHICH problem it is,
+  /// since each has a different remedy and only a fresh runtime denial can
+  /// be fixed from inside the app.
+  String? _blocked(SettingsProvider settings, bool hasCap) =>
+      ((hasCap && settings.budgetAlerts) ||
+              settings.unusualAlerts ||
+              settings.weeklyDigest ||
+              settings.importChecks ||
+              settings.upcomingReminders ||
+              settings.priceRiseAlerts) &&
+          _notifStatus != null &&
+          _notifStatus != NotificationStatus.enabled
+      ? switch (_notifStatus!) {
+          NotificationStatus.appBlocked =>
+            'Notifications are turned off for this app. '
+                'Turn them on in Android Settings → Apps → '
+                'Expense Tracker → Notifications.',
+          NotificationStatus.channelBlocked =>
+            'The "Budget alerts" notification channel is '
+                'muted in Android Settings.',
+          _ =>
+            'Notifications could not be initialised on this '
+                'device, so alerts cannot be shown.',
+        }
+      : null;
+
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
@@ -73,6 +133,8 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
       (f) => f.budgets.any((b) => b.limit > 0),
     );
     final hasCap = settings.monthlyBudget > 0 || hasCustomBudgets;
+    if (settings.isNewLook) return _look(context, settings, hasCap);
+    final blocked = _blocked(settings, hasCap);
 
     return FrostedPanel(
       radius: BorderRadius.circular(AppRadius.card),
@@ -121,31 +183,11 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                 ),
                 value: settings.budgetAlerts && hasCap,
                 onChanged: hasCap
-                    ? (on) async {
-                        await context.read<SettingsProvider>().setBudgetAlerts(
-                          on,
-                        );
-                        if (on) {
-                          await NotificationService.instance
-                              .requestPermission();
-                        }
-                        await _checkNotifications();
-                      }
+                    ? (on) => _turn(on, settings.setBudgetAlerts)
                     : null,
               ),
             ),
-            // Alerts silently go nowhere while notifications cannot be
-            // shown. Say WHICH problem it is, since each has a different
-            // remedy and only a fresh runtime denial can be fixed from inside
-            // the app.
-            if (((hasCap && settings.budgetAlerts) ||
-                    settings.unusualAlerts ||
-                    settings.weeklyDigest ||
-                    settings.importChecks ||
-                    settings.upcomingReminders ||
-                    settings.priceRiseAlerts) &&
-                _notifStatus != null &&
-                _notifStatus != NotificationStatus.enabled)
+            if (blocked != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Row(
@@ -158,18 +200,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        switch (_notifStatus!) {
-                          NotificationStatus.appBlocked =>
-                            'Notifications are turned off for this app. '
-                                'Turn them on in Android Settings → Apps → '
-                                'Expense Tracker → Notifications.',
-                          NotificationStatus.channelBlocked =>
-                            'The "Budget alerts" notification channel is '
-                                'muted in Android Settings.',
-                          _ =>
-                            'Notifications could not be initialised on this '
-                                'device, so alerts cannot be shown.',
-                        },
+                        blocked,
                         // The one row here the user must not miss: bodyMedium
                         // and w600 (12px error-on-white was under AA).
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -178,15 +209,9 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                         ),
                       ),
                     ),
-                    // The system dialog only helps for a runtime denial; a
-                    // muted channel or a plugin failure has no in-app fix.
                     if (_notifStatus == NotificationStatus.appBlocked)
                       TextButton(
-                        onPressed: () async {
-                          await NotificationService.instance
-                              .requestPermission();
-                          await _checkNotifications();
-                        },
+                        onPressed: _request,
                         child: const Text('Request'),
                       ),
                   ],
@@ -231,13 +256,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 value: settings.unusualAlerts,
-                onChanged: (on) async {
-                  await context.read<SettingsProvider>().setUnusualAlerts(on);
-                  if (on) {
-                    await NotificationService.instance.requestPermission();
-                  }
-                  await _checkNotifications();
-                },
+                onChanged: (on) => _turn(on, settings.setUnusualAlerts),
               ),
             ),
             // Only the note: the digest itself always opens from the
@@ -258,13 +277,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 value: settings.weeklyDigest,
-                onChanged: (on) async {
-                  await context.read<SettingsProvider>().setWeeklyDigest(on);
-                  if (on) {
-                    await NotificationService.instance.requestPermission();
-                  }
-                  await _checkNotifications();
-                },
+                onChanged: (on) => _turn(on, settings.setWeeklyDigest),
               ),
             ),
             // Background imports only: one in front reports in its toast.
@@ -290,15 +303,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 value: settings.importChecks,
-                onChanged: (on) async {
-                  final finance = context.read<FinanceProvider>();
-                  await context.read<SettingsProvider>().setImportChecks(on);
-                  if (on) {
-                    await NotificationService.instance.requestPermission();
-                  }
-                  await ImportChecks.sync(finance, enabled: on);
-                  await _checkNotifications();
-                },
+                onChanged: _turnImportChecks,
               ),
             ),
             // Independent of the cap: card due dates and detected recurring
@@ -326,15 +331,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 value: settings.upcomingReminders,
-                onChanged: (on) async {
-                  await context.read<SettingsProvider>().setUpcomingReminders(
-                    on,
-                  );
-                  if (on) {
-                    await NotificationService.instance.requestPermission();
-                  }
-                  await _checkNotifications();
-                },
+                onChanged: (on) => _turn(on, settings.setUpcomingReminders),
               ),
             ),
             // Independent of any budget: it follows the Up mark on
@@ -360,13 +357,7 @@ class _NotificationSwitchesState extends State<NotificationSwitches>
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 value: settings.priceRiseAlerts,
-                onChanged: (on) async {
-                  await context.read<SettingsProvider>().setPriceRiseAlerts(on);
-                  if (on) {
-                    await NotificationService.instance.requestPermission();
-                  }
-                  await _checkNotifications();
-                },
+                onChanged: (on) => _turn(on, settings.setPriceRiseAlerts),
               ),
             ),
           ],

@@ -4,8 +4,27 @@ import 'package:provider/provider.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/monthly_recap.dart';
+import '../utils/dates.dart' show monthKey;
 import '../utils/format.dart';
 import 'monthly_recap_card.dart';
+import 'undo_snackbar.dart';
+
+/// Puts [month]'s recap away until the next one, with Undo.
+void hideRecap(
+  BuildContext context,
+  SettingsProvider settings,
+  DateTime month,
+) {
+  final before = settings.recapDismissed;
+  showUndoSnackBar(
+    context,
+    'Hid the ${fmtMonth(month)} recap',
+    () => settings.setRecapDismissed(before),
+    icon: Icons.check,
+    tone: AppToastTone.success,
+  );
+  settings.setRecapDismissed(monthKey(month));
+}
 
 /// A past month's recap as a sheet, opened from the Dashboard's ⋮ menu on
 /// any day of the month. The arrows step through [recapMonths] only, so a

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../screens/app_nav.dart' show reportUnsavedInput;
 import 'dispose_scope.dart';
 import 'info_tip.dart';
 
@@ -42,6 +43,9 @@ Future<String?> showOneFieldDialog(
       disposables: [ctrl],
       child: StatefulBuilder(
         builder: (ctx, setState) {
+          if (ModalRoute.of(ctx) case final route?) {
+            reportUnsavedInput(route, () => ctrl.text.trim() != initial.trim());
+          }
           final theme = Theme.of(ctx);
           final text = ctrl.text;
           final changed = text.trim() != initial.trim() || !requireChange;

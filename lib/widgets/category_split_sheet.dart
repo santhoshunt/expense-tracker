@@ -27,6 +27,7 @@ Future<bool> showCategorySplitSheet(
   final messenger = ScaffoldMessenger.maybeOf(context);
   final changed = await showEditorSheet<bool>(
     context,
+    page: true,
     builder: (ctx) => _CategorySplitForm(
       row: row,
       offerUndo:
@@ -501,12 +502,17 @@ class _CategorySplitFormState extends State<_CategorySplitForm> {
           _creditHeader(context, merchant)
         else
           Text(
-            '$merchant · ${fmtMoney(_total)} · '
-            '${fmtDateCompact(_anchor.date)}',
-            maxLines: 2,
+            [
+              merchant,
+              fmtMoney(_total),
+              fmtDateCompact(_anchor.date),
+            ].join(isEditorPage(context) ? ', ' : ' · '),
+            maxLines: isEditorPage(context) ? 4 : 2,
             overflow: TextOverflow.ellipsis,
             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
           ),
+        // Clear of the first field's floating label.
+        if (isEditorPage(context)) const SizedBox(height: 12),
         for (final p in _parts) _partRow(p, items, left),
         Align(
           alignment: AlignmentDirectional.centerStart,

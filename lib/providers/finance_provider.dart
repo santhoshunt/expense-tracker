@@ -240,6 +240,14 @@ class _AccountFigures {
   /// user-entered limit: a real credit, or a limit the bank has since raised.
   final bool alertAboveLimit;
 
+  /// A card's available limit by its newest alert and the rows since; null
+  /// with no alert.
+  final double? statedLeft;
+
+  /// What the recent alerts prove a card's limit is at least, and the alert
+  /// that does ([FinanceProvider.cardLimitAtLeast]).
+  final ({double amount, DateTime on})? limitAtLeast;
+
   const _AccountFigures({
     required this.balance,
     required this.balanceSource,
@@ -256,6 +264,8 @@ class _AccountFigures {
     required this.rowsSinceSource,
     required this.outstandingBlocker,
     required this.alertAboveLimit,
+    required this.statedLeft,
+    required this.limitAtLeast,
   });
 }
 
@@ -1244,10 +1254,7 @@ class FinanceProvider extends ChangeNotifier {
   /// canonical money-out predicate (expense-typed, non-transfer), so the
   /// days sum to the Spent card. Confirmed rows only. With [only], just the
   /// rows it [HeatmapFilter.matches].
-  Map<int, double> expenseByDayInMonth(
-    DateTime month, {
-    HeatmapFilter? only,
-  }) {
+  Map<int, double> expenseByDayInMonth(DateTime month, {HeatmapFilter? only}) {
     final rows = _byMonth[month.year * 12 + month.month];
     if (rows == null) return const {};
     final byDay = <int, double>{};
@@ -4868,7 +4875,88 @@ class FinanceProvider extends ChangeNotifier {
     String? replacingRuleId,
     ClassifierRule? twin,
     String? replacingTwinId,
-  }) {
+  }) =>
+      _ruleWalk(
+            candidate,
+            replacingRuleId: replacingRuleId,
+            twin: twin,
+            replacingTwinId: replacingTwinId,
+            // Only a rule that sets more can change these fields.
+            reads: (r) => !r.isSpamRule && r.setsMore,
+          )
+          .where(
+            (c) =>
+                c.now.payee != c.was.payee ||
+                !listEquals(c.now.tags, c.was.tags),
+          )
+          .length;
+
+  /// What saving [candidate], and with it [twin], does to past payments,
+  /// exactly: a save sorts every one of them again by all the rules
+  /// ([_reapplyRulesToHistory]), so another rule can move some too, or drop
+  /// one as spam. `changed` holds those whose category, guess, Paid to or
+  /// tags come out different, as they are and as the save leaves them, the
+  /// newest first; `byOthers` is how many of them another rule changes.
+  ///
+  /// Works through a large ledger a slice at a time, so the page stays
+  /// quick, and gives null once [wanted] says the answer is of no use: the
+  /// caller asks again after any change to the ledger or the rules.
+  Future<({List<({Tx was, Tx now})> changed, int byOthers, int dropped})?>
+  ruleOutcome(
+    ClassifierRule candidate, {
+    String? replacingRuleId,
+    ClassifierRule? twin,
+    String? replacingTwinId,
+    required bool Function() wanted,
+  }) async {
+    // Two to five ms of work on a computer, the most with many rules.
+    const slice = 50;
+    final rows = List.of(_transactions);
+    final changed = <({Tx was, Tx now})>[];
+    var byOthers = 0;
+    var dropped = 0;
+    for (var from = 0; from < rows.length; from += slice) {
+      if (from > 0) await Future<void>.delayed(Duration.zero);
+      if (!wanted()) return null;
+      for (final c in _ruleWalk(
+        candidate,
+        replacingRuleId: replacingRuleId,
+        twin: twin,
+        replacingTwinId: replacingTwinId,
+        rows: rows.skip(from).take(slice),
+      )) {
+        if (c.dropped) {
+          dropped++;
+        } else if (c.now.categoryId != c.was.categoryId ||
+            c.now.categoryGuessed != c.was.categoryGuessed ||
+            c.now.payee != c.was.payee ||
+            !listEquals(c.now.tags, c.was.tags)) {
+          changed.add((was: c.was, now: c.now));
+          if (!c.saved) byOthers++;
+        }
+      }
+    }
+    changed.sort((a, b) => b.was.date.compareTo(a.was.date));
+    return (changed: changed, byOthers: byOthers, dropped: dropped);
+  }
+
+  /// The past [rows] (all of them when null) a save of [candidate] and
+  /// [twin] could change, each as it is and as [_resorted] leaves it.
+  /// `saved`: one of the two is the last to change it. `dropped`: a spam
+  /// rule takes it out, as in [_reapplyRulesToHistory].
+  ///
+  /// With [reads], only rows a rule it accepts matches, sorted once under
+  /// both rules. Without it the walk is the save itself, step by step: the
+  /// twin is written after the rule, and each write sorts every row, so a
+  /// row can pass through another rule on its way and keep that one's tags.
+  Iterable<({Tx was, Tx now, bool saved, bool dropped})> _ruleWalk(
+    ClassifierRule candidate, {
+    required String? replacingRuleId,
+    required ClassifierRule? twin,
+    required String? replacingTwinId,
+    bool Function(ClassifierRule rule)? reads,
+    Iterable<Tx>? rows,
+  }) sync* {
     List<ClassifierRule> withRule(
       List<ClassifierRule> rules,
       ClassifierRule rule,
@@ -4879,32 +4967,48 @@ class FinanceProvider extends ChangeNotifier {
             for (final r in rules)
               if (r.id == replacing) rule else r,
           ];
-    var rules = withRule(_rules, candidate, replacingRuleId);
-    if (twin != null) rules = withRule(rules, twin, replacingTwinId);
-    // Only a rule that sets more can change these fields.
-    final setMore = [
-      for (final r in rules)
-        if (!r.isSpamRule && r.setsMore) r,
+    final first = withRule(_rules, candidate, replacingRuleId);
+    final both = twin == null ? first : withRule(first, twin, replacingTwinId);
+    final turns = [
+      if (reads == null && twin != null) (first, {candidate}),
+      (both, {if (reads != null || twin == null) candidate, ?twin}),
     ];
-    if (setMore.isEmpty) return 0;
-    var count = 0;
-    for (final t in _transactions) {
+    final read = reads == null
+        ? null
+        : [
+            for (final r in both)
+              if (reads(r)) r,
+          ];
+    if (read?.isEmpty ?? false) return;
+    for (final t in rows ?? _transactions) {
       if (t.source != TxSource.sms || t.userCategorized) continue;
       final text = t.smsBody;
       if (text.isEmpty) continue;
       final lowered = text.toLowerCase();
       // The cheap test first: the dialog asks on every change to a field.
-      if (!setMore.any((r) => r.matchesLowered(lowered))) continue;
-      final rule = _matchRuleInLowered(rules, lowered, t.type);
-      if (rule == null || rule.isSpamRule) continue;
-      final next = _resorted(
-        t,
-        rule,
-        saved: identical(rule, candidate) || identical(rule, twin),
-      );
-      if (next.payee != t.payee || !listEquals(next.tags, t.tags)) count++;
+      if (read != null && !read.any((r) => r.matchesLowered(lowered))) {
+        continue;
+      }
+      var now = t;
+      var saved = false;
+      var dropped = false;
+      for (final (rules, writes) in turns) {
+        final rule = _matchRuleInLowered(rules, lowered, t.type);
+        if (rule == null) continue;
+        if (rule.isSpamRule) {
+          dropped = t.pending || t.unseen;
+          if (dropped) break;
+          continue;
+        }
+        final next = _resorted(now, rule, saved: writes.contains(rule));
+        if (identical(next, now)) continue;
+        now = next;
+        saved = identical(rule, candidate) || identical(rule, twin);
+      }
+      if (dropped || !identical(now, t)) {
+        yield (was: t, now: now, saved: saved, dropped: dropped);
+      }
     }
-    return count;
   }
 
   // --- Custom categories --------------------------------------------------
@@ -6761,9 +6865,18 @@ class FinanceProvider extends ChangeNotifier {
     double? maxSeen;
     var ledgerTotal = 0.0;
     var spentThisMonth = 0.0;
+    ({double amount, DateTime on})? limitAtLeast;
+    final recent = now.subtract(kLimitLookback);
     for (var i = 0; i < txs.length; i++) {
       final t = txs[i];
       ledgerTotal += signed(t);
+      if (acc.isCard && t.balanceAfter != null && t.date.isAfter(recent)) {
+        // Before a purchase all of it was still available.
+        final before = t.balanceAfter! + math.max(0.0, -signed(t));
+        if (before > (limitAtLeast?.amount ?? 0)) {
+          limitAtLeast = (amount: before, on: t.date);
+        }
+      }
       if (t.balanceAfter != null) {
         anchor = t;
         anchorIndex = i;
@@ -6933,6 +7046,10 @@ class FinanceProvider extends ChangeNotifier {
           balanceSource == BalanceSource.alert &&
           !limitIsEstimated &&
           anchor!.balanceAfter! > limit! + 0.005,
+      statedLeft: acc.isCard && anchor != null
+          ? anchor.balanceAfter! + deltaAfterAnchor
+          : null,
+      limitAtLeast: limitAtLeast,
     );
   }
 
@@ -7081,6 +7198,52 @@ class FinanceProvider extends ChangeNotifier {
   /// real credit or a limit the bank has raised since: the tile asks.
   bool cardAlertAboveLimit(Account account) =>
       _figures(account).alertAboveLimit;
+
+  /// How far back [cardLimitAtLeast] looks: past one bill and its payment,
+  /// after which the most is available. Further back the bank may have
+  /// lowered the limit since.
+  static const kLimitLookback = Duration(days: 45);
+
+  /// What a card's own alerts prove its credit limit is at least, and when:
+  /// the most the bank has stated available, with the purchase that alert
+  /// was about still in it. More than the real limit only while the card is
+  /// in credit. Null with no alert that states it.
+  ({double amount, DateTime on})? cardLimitAtLeast(Account account) =>
+      _figures(account).limitAtLeast;
+
+  /// What [account] would owe with a credit limit of [limit], by its newest
+  /// alert; null when its figure does not come from one.
+  double? cardOwedWithLimit(Account account, double limit) {
+    final f = _figures(account);
+    final left = f.statedLeft;
+    return left == null || f.balanceSource != BalanceSource.alert
+        ? null
+        : limit - left;
+  }
+
+  /// The open cards whose entered limit is lower than their alerts allow, so
+  /// that they show less owed than they owe. A little over is a credit, as
+  /// after a refund. Not those in [ignored], by [cardLimitKey].
+  List<Account> cardLimitsTooLow({Set<String> ignored = const {}}) => [
+    for (final a in _cardTotalAccounts)
+      if (_figures(a) case final f
+          when !f.limitIsEstimated &&
+              f.balanceSource == BalanceSource.alert &&
+              f.limitAtLeast != null &&
+              cardLimitBelow(f.creditLimit!, f.limitAtLeast!.amount) &&
+              !ignored.contains(cardLimitKey(a)))
+        a,
+  ];
+
+  /// Whether [limit] is lower than the [least] a card's alerts show by more
+  /// than a small refund on a paid card explains.
+  static bool cardLimitBelow(double limit, double least) =>
+      least - limit > math.max(500, limit * 0.01);
+
+  /// What "It's right" on a card's limit is kept under. Another limit asks
+  /// again.
+  static String cardLimitKey(Account a) =>
+      'limit:${a.id}:${a.creditLimit?.toStringAsFixed(2)}';
 
   /// Cards whose amount owed is unknowable until the user enters their total
   /// credit limit. Surfaced in the balance breakdown so the headline figure
@@ -9897,6 +10060,7 @@ class FinanceProvider extends ChangeNotifier {
           ) ??
           false;
     }
+
     // Whether stored entry [r] and [p] are within 3 minutes. When either
     // date is the end-of-day stamp of an alert that arrived just after its
     // day ended ([SmsTxnParser.isEndOfDayStamp]), both dates fall on the
@@ -10353,8 +10517,7 @@ class FinanceProvider extends ChangeNotifier {
       Map<int, List<Tx>>? byPaise;
       Map<int, List<Tx>> pairPool() => byPaise ??= _rowsByPaise(_transactions);
       Map<String, List<Tx>>? byRef;
-      Map<String, List<Tx>> refPool() =>
-          byRef ??= _rowsByRef(_transactions);
+      Map<String, List<Tx>> refPool() => byRef ??= _rowsByRef(_transactions);
       // Earlier rows that counted at once but are the other leg of a new
       // row's possible transfer: they go back to review with it.
       final backToReview = <String>{};
@@ -10677,10 +10840,7 @@ class FinanceProvider extends ChangeNotifier {
   /// Whether another row with [row]'s direction and bank reference, from
   /// [refPool] ([_rowsByRef]), makes [row] a possible duplicate
   /// ([_refHolds]).
-  static bool _refDuplicate(
-    Tx row,
-    Map<String, List<Tx>> Function() refPool,
-  ) {
+  static bool _refDuplicate(Tx row, Map<String, List<Tx>> Function() refPool) {
     final ref = row.externalRef ?? '';
     return ref.isNotEmpty &&
         _refHolds(row, refPool()['${row.type.name}|$ref'] ?? const []);

@@ -4,9 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../screens/app_nav.dart';
+import '../screens/classifiers_screen.dart' show openTestMessage;
 import '../services/import_health.dart';
 import '../services/sms_parser.dart';
 import '../services/sms_source.dart';
@@ -186,6 +190,29 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
               : 'Their format may have changed. They are not imported until '
                     'the app can read them.');
     final more = warnings.length - 1;
+    if (watchNewLook(context)) {
+      return LookNotice(
+        title: title,
+        text: more > 0
+            ? '$detail And $more more ${more == 1 ? 'bank' : 'banks'}.'
+            : detail,
+        buttons: [
+          LookButton(
+            'See alerts',
+            main: true,
+            onTap: () => showImportHealthSheet(context, warnings),
+          ),
+          LookButton(
+            'Dismiss',
+            onTap: () {
+              // The card goes, and what is under it moves up.
+              holdTaps(Navigator.of(context));
+              _dismiss(warnings);
+            },
+          ),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Card(
@@ -290,8 +317,8 @@ class _UnknownSenderCard extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final code = warning.bank;
     final rows = <ParsedTxn>[
-      for (final s in (warning.health?.samples ?? const <UnreadSample>[])
-          .reversed)
+      for (final s
+          in (warning.health?.samples ?? const <UnreadSample>[]).reversed)
         ?SmsTxnParser.skippedAlert(
           s.sender,
           s.body,
@@ -302,6 +329,69 @@ class _UnknownSenderCard extends StatelessWidget {
     ];
     final one = warning.count == 1;
     final unlisted = warning.count - rows.length;
+    void import() {
+      // The parser's list changes before the save lands, so the scan below
+      // already imports from it. With the record full, its oldest alerts
+      // were dropped: scan all the record keeps.
+      unawaited(finance.chooseSender(code, bank: true));
+      AppNav.instance.importSmsSince(
+        context,
+        warning.count >= kMaxUnreadTimes
+            ? DateTime.now().subtract(const Duration(days: kSilenceGiveUpDays))
+            : warning.since,
+      );
+    }
+
+    void refuse() {
+      unawaited(finance.chooseSender(code, bank: false));
+      showUndoSnackBar(
+        context,
+        '$code won\'t be suggested again',
+        () => finance.clearSenderChoice(code),
+        icon: Icons.block,
+        tone: AppToastTone.removal,
+      );
+    }
+
+    final why = one
+        ? 'This payment was skipped because the app doesn\'t '
+              'know this sender.'
+        : 'These payments were skipped because the app doesn\'t '
+              'know this sender.';
+    String facts(ParsedTxn t, String dot) =>
+        // With its time: two on one day otherwise differ only by amount.
+        '${fmtDateCompact(t.date)}$dot${t.isCard ? 'Card' : 'A/c'} '
+        '••${t.acctKey!.split(':').last}';
+    String amount(ParsedTxn t) =>
+        '${t.type == TxType.income ? '+' : '−'}${fmtMoney(t.amount)}';
+    if (watchNewLook(context)) {
+      return LookNotice(
+        title: importWarningTitle(warning),
+        text: why,
+        warn: false,
+        buttons: [
+          LookButton('Import from $code', main: true, onTap: import),
+          LookButton(
+            'Not a bank',
+            onTap: () {
+              // The card goes, and what is under it moves up.
+              holdTaps(Navigator.of(context));
+              refuse();
+            },
+          ),
+        ],
+        children: [
+          for (final t in rows)
+            LookMoneyLine(
+              title: facts(t, ', '),
+              figure: amount(t),
+              figureColor: moneyColor(context, type: t.type),
+            ),
+          if (unlisted > 0)
+            LookNote('$unlisted more since ${fmtDate(warning.since)}.'),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Card(
@@ -329,11 +419,7 @@ class _UnknownSenderCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                one
-                    ? 'This payment was skipped because the app doesn\'t '
-                          'know this sender.'
-                    : 'These payments were skipped because the app doesn\'t '
-                          'know this sender.',
+                why,
                 style: text.bodyMedium?.copyWith(
                   color: scheme.onSurfaceVariant,
                 ),
@@ -351,19 +437,14 @@ class _UnknownSenderCard extends StatelessWidget {
                     children: [
                       Expanded(
                         child: Text(
-                          // With its time: two on one day otherwise
-                          // differ only by amount.
-                          '${fmtDateCompact(t.date)} · '
-                          '${t.isCard ? 'Card' : 'A/c'} '
-                          '••${t.acctKey!.split(':').last}',
+                          facts(t, ' · '),
                           style: text.bodyMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
                       ),
                       Text(
-                        '${t.type == TxType.income ? '+' : '−'}'
-                        '${fmtMoney(t.amount)}',
+                        amount(t),
                         style: text.bodyMedium?.copyWith(
                           color: moneyColor(context, type: t.type),
                         ),
@@ -387,34 +468,11 @@ class _UnknownSenderCard extends StatelessWidget {
                 runSpacing: 8,
                 children: [
                   FilledButton(
-                    onPressed: () {
-                      // The parser's list changes before the save lands,
-                      // so the scan below already imports from it. With
-                      // the record full, its oldest alerts were dropped:
-                      // scan all the record keeps.
-                      unawaited(finance.chooseSender(code, bank: true));
-                      AppNav.instance.importSmsSince(
-                        context,
-                        warning.count >= kMaxUnreadTimes
-                            ? DateTime.now().subtract(
-                                const Duration(days: kSilenceGiveUpDays),
-                              )
-                            : warning.since,
-                      );
-                    },
+                    onPressed: import,
                     child: Text('Import from $code'),
                   ),
                   TextButton(
-                    onPressed: () {
-                      unawaited(finance.chooseSender(code, bank: false));
-                      showUndoSnackBar(
-                        context,
-                        '$code won\'t be suggested again',
-                        () => finance.clearSenderChoice(code),
-                        icon: Icons.block,
-                        tone: AppToastTone.removal,
-                      );
-                    },
+                    onPressed: refuse,
                     child: const Text('Not a bank'),
                   ),
                 ],
@@ -427,12 +485,105 @@ class _UnknownSenderCard extends StatelessWidget {
   }
 }
 
+/// Why a bank is listed: what could not be read, or how long it is quiet.
+String _reason(ImportWarning w, String Function(String) say) =>
+    w.kind == ImportWarningKind.unreadable
+    ? say(
+        w.count == 1
+            ? 'An alert on ${fmtDate(w.since)} looked like a '
+                  'transaction but could not be read.'
+            : '${w.count} alerts since ${fmtDate(w.since)} '
+                  'looked like transactions but could not be '
+                  'read.',
+      )
+    : 'Last alert read on ${fmtDate(w.since)}; it usually '
+          'sends one every ${w.usualGapDays} '
+          '${w.usualGapDays == 1 ? 'day' : 'days'}.';
+
+/// The new look's page of [showImportHealthSheet]: each text can also be
+/// tested, which says why it was not read.
+class _NotImportingPage extends StatefulWidget {
+  final List<ImportWarning> warnings;
+
+  const _NotImportingPage(this.warnings);
+
+  @override
+  State<_NotImportingPage> createState() => _NotImportingPageState();
+}
+
+class _NotImportingPageState extends State<_NotImportingPage> {
+  /// Said on the button itself, not in a toast.
+  final _copied = <UnreadSample>{};
+
+  Future<void> _copy(UnreadSample s) async {
+    await Clipboard.setData(ClipboardData(text: s.body));
+    if (mounted) setState(() => _copied.add(s));
+  }
+
+  @override
+  Widget build(BuildContext context) => LookPage(
+    title: 'Not importing',
+    body: ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        for (final w in widget.warnings)
+          LookSection(
+            title: bankLabel(w.bank),
+            children: [
+              LookNote(_reason(w, payWords(context))),
+              if (w.kind == ImportWarningKind.unreadable)
+                for (final s
+                    in (w.health?.samples ?? const <UnreadSample>[]).reversed)
+                  LookNotice(
+                    title: '',
+                    warn: false,
+                    buttons: [
+                      LookButton(
+                        'Test this message',
+                        onTap: () => openTestMessage(
+                          context,
+                          sender: s.sender,
+                          body: s.body,
+                        ),
+                      ),
+                      LookButton(
+                        _copied.contains(s) ? 'Copied' : 'Copy',
+                        onTap: () => _copy(s),
+                      ),
+                    ],
+                    children: [
+                      Text(
+                        '${s.sender}, ${fmtDateTime(s.at)}',
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: LookColors.of(context).mute,
+                        ),
+                      ),
+                      // Tall enough to hold down, to copy a part of it.
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: SelectableText(s.body),
+                      ),
+                    ],
+                  ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
 /// Each warning with its reason and, for unreadable alerts, the stored
 /// sample texts, each with Copy.
 Future<void> showImportHealthSheet(
   BuildContext context,
   List<ImportWarning> warnings,
 ) {
+  if (isNewLook(context)) {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => _NotImportingPage(warnings)),
+    );
+  }
   return showModalBottomSheet<void>(
     context: context,
     useSafeArea: true,
@@ -458,16 +609,7 @@ Future<void> showImportHealthSheet(
                 Text(bankLabel(w.bank), style: text.titleSmall),
                 const SizedBox(height: 2),
                 Text(
-                  w.kind == ImportWarningKind.unreadable
-                      ? (w.count == 1
-                            ? 'An alert on ${fmtDate(w.since)} looked like a '
-                                  'transaction but could not be read.'
-                            : '${w.count} alerts since ${fmtDate(w.since)} '
-                                  'looked like transactions but could not be '
-                                  'read.')
-                      : 'Last alert read on ${fmtDate(w.since)}; it usually '
-                            'sends one every ${w.usualGapDays} '
-                            '${w.usualGapDays == 1 ? 'day' : 'days'}.',
+                  _reason(w, payWords(ctx)),
                   style: text.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),

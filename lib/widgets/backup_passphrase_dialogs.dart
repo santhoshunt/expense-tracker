@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart' show isNewLook;
 import '../services/backup_crypto.dart'
     show
         NewerBackupFormatException,
@@ -7,6 +8,7 @@ import '../services/backup_crypto.dart'
         kDamagedBackupMessage,
         kWrongPassphraseMessage;
 import '../utils/format.dart' show dayMonthFormat, fmtDate;
+import 'editor_sheet.dart';
 
 /// Why [text] cannot be a new backup passphrase, or null when it can (or is
 /// still empty). Printable ASCII only: the same visible passphrase typed on
@@ -27,11 +29,18 @@ String? passphraseProblem(String text) {
 /// Asks for a new backup passphrase, twice. Returns it on Set, null on
 /// Cancel or dismissal. Set stays disabled until the first field holds a
 /// passphrase [passphraseProblem] accepts and both fields match.
+/// The new look asks on a page.
 Future<String?> showSetPassphraseDialog(BuildContext context) =>
-    showDialog<String>(
-      context: context,
-      builder: (_) => const SetPassphraseDialog(),
-    );
+    isNewLook(context)
+    ? showEditorSheet<String>(
+        context,
+        page: true,
+        builder: (_) => const SetPassphraseDialog(),
+      )
+    : showDialog<String>(
+        context: context,
+        builder: (_) => const SetPassphraseDialog(),
+      );
 
 /// The dialog [showSetPassphraseDialog] shows.
 class SetPassphraseDialog extends StatefulWidget {
@@ -65,6 +74,60 @@ class _SetPassphraseDialogState extends State<SetPassphraseDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final children = [
+      const SizedBox(height: 8),
+      _PassphraseField(
+        key: const ValueKey('passphrase-first'),
+        controller: _first,
+        label: 'Passphrase',
+        autofocus: true,
+        shown: _shown,
+        onToggle: () => setState(() => _shown = !_shown),
+        action: TextInputAction.next,
+        errorText: passphraseProblem(_first.text),
+        onChanged: () => setState(() {}),
+      ),
+      const SizedBox(height: 12),
+      _PassphraseField(
+        key: const ValueKey('passphrase-second'),
+        controller: _second,
+        label: 'Repeat it',
+        shown: _shown,
+        action: TextInputAction.done,
+        onChanged: () => setState(() {}),
+        onSubmitted: () {
+          if (_canSet) _set();
+        },
+      ),
+      const SizedBox(height: 16),
+      // The icon carries the warning colour; the text stays plain.
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.warning_amber_rounded,
+            size: 20,
+            color: theme.colorScheme.error,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'If you forget it, backups made with it cannot be opened.',
+              style: theme.textTheme.bodyMedium,
+            ),
+          ),
+        ],
+      ),
+    ];
+    if (isEditorPage(context)) {
+      return EditorSheetBody(
+        title: 'Set a backup passphrase',
+        footerLabel: 'Set',
+        onSave: _canSet ? _set : null,
+        dirty: _first.text.isNotEmpty || _second.text.isNotEmpty,
+        children: children,
+      );
+    }
     return AlertDialog(
       // The keyboard and large text overflow a small screen without it.
       scrollable: true,
@@ -72,51 +135,7 @@ class _SetPassphraseDialogState extends State<SetPassphraseDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 8),
-          _PassphraseField(
-            key: const ValueKey('passphrase-first'),
-            controller: _first,
-            label: 'Passphrase',
-            autofocus: true,
-            shown: _shown,
-            onToggle: () => setState(() => _shown = !_shown),
-            action: TextInputAction.next,
-            errorText: passphraseProblem(_first.text),
-            onChanged: () => setState(() {}),
-          ),
-          const SizedBox(height: 12),
-          _PassphraseField(
-            key: const ValueKey('passphrase-second'),
-            controller: _second,
-            label: 'Repeat it',
-            shown: _shown,
-            action: TextInputAction.done,
-            onChanged: () => setState(() {}),
-            onSubmitted: () {
-              if (_canSet) _set();
-            },
-          ),
-          const SizedBox(height: 16),
-          // The icon carries the warning colour; the text stays plain.
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                Icons.warning_amber_rounded,
-                size: 20,
-                color: theme.colorScheme.error,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'If you forget it, backups made with it cannot be opened.',
-                  style: theme.textTheme.bodyMedium,
-                ),
-              ),
-            ],
-          ),
-        ],
+        children: children,
       ),
       actions: [
         TextButton(
@@ -253,9 +272,8 @@ class _RestorePassphraseDialogState<T>
   }
 
   /// "23 Nov" this year, "23 Nov 2025" before, as the Drive picker writes it.
-  static String _day(DateTime d) => d.year == DateTime.now().year
-      ? dayMonthFormat.format(d)
-      : fmtDate(d);
+  static String _day(DateTime d) =>
+      d.year == DateTime.now().year ? dayMonthFormat.format(d) : fmtDate(d);
 }
 
 /// A passphrase field, obscured unless [shown]: no suggestions, no

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show watchNewLook;
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../screens/add_transaction_sheet.dart';
@@ -35,12 +38,7 @@ class BalanceGapNotice extends StatelessWidget {
     if (gaps.isEmpty) return const SizedBox.shrink();
     return _GapCard(
       gap: gaps.first,
-      extra: gaps.length == 1
-          ? null
-          : TextButton(
-              onPressed: () => showGapsSheet(context),
-              child: Text('See all (${gaps.length})'),
-            ),
+      all: gaps.length == 1 ? null : gaps.length,
     );
   }
 }
@@ -49,6 +47,7 @@ class BalanceGapNotice extends StatelessWidget {
 /// that one's Undo shows on it.
 Future<void> showGapsSheet(BuildContext context) => showEditorSheet<void>(
   context,
+  page: true,
   builder: (_) => Builder(
     builder: (context) {
       final gaps = watchBalanceGaps(context);
@@ -74,11 +73,21 @@ Future<void> showGapsSheet(BuildContext context) => showEditorSheet<void>(
 /// on the nearest messenger: the page's, or the sheet's own.
 class _GapCard extends StatelessWidget {
   final BalanceGap gap;
-  final Widget? extra;
+
+  /// How many there are, for the button that lists them.
+  final int? all;
 
   /// Null is a Card's own, as the notices beside it have.
   final EdgeInsets? margin;
-  const _GapCard({super.key, required this.gap, this.extra, this.margin});
+  const _GapCard({super.key, required this.gap, this.all, this.margin});
+
+  static const _tip =
+      'Two alerts from this bank state balances that the '
+      'payments between them do not add up to. A payment '
+      'you deleted, or whose amount you changed, shows '
+      'here too. One you entered twice does not. Only '
+      'banks whose SMS states a balance are checked, for '
+      'the last 30 days. Turn it off from ';
 
   void _add(BuildContext context) {
     final messenger = ScaffoldMessenger.of(context);
@@ -124,6 +133,35 @@ class _GapCard extends StatelessWidget {
         : DateUtils.isSameDay(gap.start, gap.end)
         ? 'between $from and ${whole(fmtTime(gap.end))}'
         : 'between $from and $till';
+    final what =
+        '${account ?? 'Bank'}, $when. The bank\'s balance is '
+        '${gap.isOut ? 'lower' : 'higher'} than the payments here '
+        'add up to.';
+    if (watchNewLook(context)) {
+      return LookNotice(
+        title: balanceGapTitle(gap),
+        text: what,
+        buttons: [
+          LookButton('Add it', main: true, onTap: () => _add(context)),
+          LookButton(
+            'Ignore',
+            onTap: () {
+              // The card goes, and what is under it moves up.
+              holdTaps(Navigator.of(context));
+              _ignore(context);
+            },
+          ),
+          if (all case final n?)
+            LookButton('See all $n', onTap: () => showGapsSheet(context)),
+        ],
+        children: const [
+          LookFold(
+            title: 'How this is found',
+            text: '${_tip}Edit on the account\'s page.',
+          ),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Card(
@@ -154,14 +192,7 @@ class _GapCard extends StatelessWidget {
                     size: 48,
                     child: InfoTip(
                       title: 'Missing payment check',
-                      message:
-                          'Two alerts from this bank state balances that the '
-                          'payments between them do not add up to. A payment '
-                          'you deleted, or whose amount you changed, shows '
-                          'here too. One you entered twice does not. Only '
-                          'banks whose SMS states a balance are checked, for '
-                          'the last 30 days. Turn it off from More on the '
-                          'account.',
+                      message: '${_tip}More on the account.',
                     ),
                   ),
                 ],
@@ -169,9 +200,7 @@ class _GapCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(right: 12),
                 child: Text(
-                  '${account ?? 'Bank'}, $when. The bank\'s balance is '
-                  '${gap.isOut ? 'lower' : 'higher'} than the payments here '
-                  'add up to.',
+                  what,
                   style: text.bodyMedium?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -192,7 +221,11 @@ class _GapCard extends StatelessWidget {
                       onPressed: () => _ignore(context),
                       child: const Text('Ignore'),
                     ),
-                    ?extra,
+                    if (all case final n?)
+                      TextButton(
+                        onPressed: () => showGapsSheet(context),
+                        child: Text('See all ($n)'),
+                      ),
                   ],
                 ),
               ),

@@ -538,7 +538,11 @@ extension _EntryPage on _AddTransactionFormState {
                   'Make a rule from this message',
                   onTap: _busy
                       ? null
-                      : () => _makeRule(alertMerchantOf(tx).trim()),
+                      : () => _makeRule(switch (alertMerchantOf(tx).trim()) {
+                          // It names no merchant: its own first line.
+                          '' => rulePatternFor(tx),
+                          final merchant => merchant,
+                        }),
                 ),
               ],
             ],

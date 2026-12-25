@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show showLookMore;
 import '../models/reminder.dart';
 import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
@@ -663,6 +665,69 @@ void showReminderActions(
   final payFirst = earlierOwed == null
       ? null
       : reminderPayFirstLine(earlierOwed);
+  // As it is when paid: an alert's own mark outlives the Undo.
+  Reminder live() =>
+      finance.reminders.firstWhere((x) => x.id == r.id, orElse: () => r);
+
+  // It records its own expense: paying early means recording it now, since
+  // marking it paid alone would leave it out.
+  Future<void> addNow() async {
+    final before = live();
+    final txId = await finance.addReminderPaymentNow(r.id, due, DateTime.now());
+    if (txId == null) return;
+    showAppToastOn(
+      messenger,
+      'Added ${r.name}',
+      tone: AppToastTone.success,
+      icon: Icons.add_task,
+      actionLabel: 'Undo',
+      onAction: () async {
+        await finance.deleteTransactions([txId]);
+        await finance.updateReminder(before);
+      },
+      duration: const Duration(seconds: 5),
+    );
+  }
+
+  void markPaid() {
+    final before = live();
+    finance.markReminderPaid(r.id, due);
+    showUndoSnackBarOn(
+      messenger,
+      '${r.name} marked paid',
+      () => finance.updateReminder(before),
+      icon: Icons.task_alt,
+      tone: AppToastTone.success,
+    );
+  }
+
+  void edit() =>
+      showReminderEditor(context.mounted ? context : page, existing: r);
+  void delete() =>
+      deleteReminderWithUndo(context.mounted ? context : page, r.id);
+
+  if (isNewLook(context)) {
+    showLookMore(
+      context,
+      title: r.name,
+      actions: [
+        r.autoAdd
+            ? (
+                title: 'Add it now',
+                sub: payFirst ?? 'Paid early: records it today',
+                run: payFirst == null ? addNow : null,
+              )
+            : (
+                title: 'Mark paid',
+                sub: payFirst ?? 'Due ${fmtDate(due)}',
+                run: payFirst == null ? markPaid : null,
+              ),
+        (title: 'Edit', sub: '', run: edit),
+        (title: 'Delete', sub: 'With Undo', run: delete),
+      ],
+    );
+    return;
+  }
   showModalBottomSheet<void>(
     context: context,
     useSafeArea: true,
@@ -685,8 +750,6 @@ void showReminderActions(
                 subtitle: Text('Due ${fmtDate(due)}'),
               ),
               if (r.autoAdd)
-                // It records its own expense: paying early means recording
-                // it now, since marking it paid alone would leave it out.
                 ListTile(
                   enabled: payFirst == null,
                   leading: const Icon(Icons.add_task),
@@ -696,31 +759,9 @@ void showReminderActions(
                       const Text(
                         'Paid early: records it today, not on the due day',
                       ),
-                  onTap: () async {
+                  onTap: () {
                     Navigator.pop(ctx);
-                    // As it is now, as for Mark paid below.
-                    final before = finance.reminders.firstWhere(
-                      (x) => x.id == r.id,
-                      orElse: () => r,
-                    );
-                    final txId = await finance.addReminderPaymentNow(
-                      r.id,
-                      due,
-                      DateTime.now(),
-                    );
-                    if (txId == null) return;
-                    showAppToastOn(
-                      messenger,
-                      'Added ${r.name}',
-                      tone: AppToastTone.success,
-                      icon: Icons.add_task,
-                      actionLabel: 'Undo',
-                      onAction: () async {
-                        await finance.deleteTransactions([txId]);
-                        await finance.updateReminder(before);
-                      },
-                      duration: const Duration(seconds: 5),
-                    );
+                    addNow();
                   },
                 )
               else
@@ -731,19 +772,7 @@ void showReminderActions(
                   subtitle: whyOff,
                   onTap: () {
                     Navigator.pop(ctx);
-                    // As it is now: an alert's own mark outlives this Undo.
-                    final before = finance.reminders.firstWhere(
-                      (x) => x.id == r.id,
-                      orElse: () => r,
-                    );
-                    finance.markReminderPaid(r.id, due);
-                    showUndoSnackBarOn(
-                      messenger,
-                      '${r.name} marked paid',
-                      () => finance.updateReminder(before),
-                      icon: Icons.task_alt,
-                      tone: AppToastTone.success,
-                    );
+                    markPaid();
                   },
                 ),
               ListTile(
@@ -751,10 +780,7 @@ void showReminderActions(
                 title: const Text('Edit'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  showReminderEditor(
-                    context.mounted ? context : page,
-                    existing: r,
-                  );
+                  edit();
                 },
               ),
               // Red on the icon and its word, on the sheet's plain surface.
@@ -763,10 +789,7 @@ void showReminderActions(
                 title: Text('Delete', style: TextStyle(color: scheme.error)),
                 onTap: () {
                   Navigator.pop(ctx);
-                  deleteReminderWithUndo(
-                    context.mounted ? context : page,
-                    r.id,
-                  );
+                  delete();
                 },
               ),
               const SizedBox(height: 8),

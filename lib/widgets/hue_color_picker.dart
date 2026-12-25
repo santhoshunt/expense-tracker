@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
 import '../models/transaction.dart';
 import '../utils/contrast.dart';
 import 'color_picker_dialog.dart';
@@ -62,6 +64,9 @@ class HueColorPicker extends StatelessWidget {
     final isCustom = !isNone && !kCategoryColorChoices.contains(value);
     final columns = kCategoryHueNames.length;
     String name(Color c) => hueColorName(c, none: none, noneLabel: noneLabel);
+    if (watchNewLook(context)) {
+      return _lookBody(context, name(value), isNone, isCustom);
+    }
 
     // The whole cell answers the tap, not just the circle inside it.
     Widget swatch(Color c) => _Swatch(
@@ -156,6 +161,103 @@ class HueColorPicker extends StatelessWidget {
       ],
     );
   }
+
+  /// The new look's: the two choices as chips, then every colour as a tile,
+  /// two hues to a row, each from light to deep.
+  Widget _lookBody(
+    BuildContext context,
+    String name,
+    bool isNone,
+    bool isCustom,
+  ) {
+    final look = LookColors.of(context);
+    Widget dot(Color c) => Container(
+      width: 18,
+      height: 18,
+      decoration: BoxDecoration(
+        color: c,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: look.line),
+      ),
+    );
+    final hues = kCategoryHueNames.length;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LookHeading(title: title, trailing: name),
+        LookChoices([
+          LookChip(
+            noneLabel,
+            on: isNone,
+            leading: noneIsNeutral ? null : dot(none),
+            onTap: () => onChanged(none),
+          ),
+          LookChip(
+            'Your own',
+            spoken: 'Custom colour',
+            on: isCustom,
+            leading: isCustom ? dot(value) : null,
+            onTap: () async {
+              final c = await showColorPickerDialog(
+                context,
+                initial: isCustom ? value : none,
+                title: customTitle,
+              );
+              if (c != null) onChanged(c);
+            },
+          ),
+        ]),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (context, box) => Wrap(
+            children: [
+              for (var hue = 0; hue < hues; hue++)
+                for (var shade = 0; shade < 3; shade++)
+                  _lookTile(
+                    look,
+                    kCategoryColorChoices[shade * hues + hue],
+                    // Six across: 48 wide on the narrowest phone.
+                    (box.maxWidth / 6).floorToDouble(),
+                    on:
+                        !isNone &&
+                        value == kCategoryColorChoices[shade * hues + hue],
+                  ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _lookTile(
+    LookColors look,
+    Color c,
+    double width, {
+    required bool on,
+  }) => Semantics(
+    button: true,
+    selected: on,
+    label: hueColorName(c),
+    onTap: () => onChanged(c),
+    excludeSemantics: true,
+    child: InkWell(
+      onTap: () => onChanged(c),
+      child: Container(
+        width: width,
+        height: 48,
+        padding: const EdgeInsets.all(3),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: c,
+            borderRadius: BorderRadius.circular(9),
+            border: on ? Border.all(color: look.ink, width: 3) : null,
+          ),
+          child: on ? Icon(Icons.check, size: 22, color: onSwatch(c)) : null,
+        ),
+      ),
+    ),
+  );
 }
 
 const _rainbow = [

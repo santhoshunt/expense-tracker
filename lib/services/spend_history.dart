@@ -104,6 +104,39 @@ class SpendHistory {
 /// a stray day or time on a month never moves it into another month.
 int _monthKey(DateTime d) => d.year * 12 + d.month;
 
+/// The months of [months] a history draws: those before the ledger's first
+/// month are not on record, and their bars would read as months of nothing.
+/// A subject's own empty months after that are real information and stay.
+List<DateTime> historyMonths(FinanceProvider finance, List<DateTime> months) {
+  final first = finance.firstTransactionDate;
+  final kept = first == null
+      ? months
+      : [
+          for (final m in months)
+            if (!m.isBefore(DateTime(first.year, first.month))) m,
+        ];
+  return kept.isEmpty ? [months.last] : kept;
+}
+
+/// The counted rows of [subject] in [months], newest first: those
+/// [SpendHistory.counts] counts.
+List<Tx> historyRows(
+  FinanceProvider finance,
+  HistorySubject subject,
+  Iterable<DateTime> months,
+) {
+  final keys = {for (final m in months) _monthKey(m)};
+  return [
+    for (final t in finance.countedTransactions)
+      if (t.type == TxType.expense &&
+          keys.contains(_monthKey(t.effectiveDate)) &&
+          (subject.categoryId == null
+              ? recurringKeyOf(t) == subject.merchantKey
+              : t.categoryId == subject.categoryId))
+        t,
+  ]..sort((a, b) => b.date.compareTo(a.date));
+}
+
 /// [subject]'s spend over [months] (oldest first, at least one), measured
 /// against its usual month as of [months]' last.
 SpendHistory buildSpendHistory(

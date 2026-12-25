@@ -8,10 +8,16 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 
+import '../look/history_page.dart';
 import '../look/look_colors.dart';
 import '../look/look_nav_bar.dart';
 import '../look/look_parts.dart';
+import '../look/look_sheets.dart' show LookNotice, payWords;
 import '../look/map_month.dart';
+import '../look/month_layout.dart' show MonthPart;
+import '../look/month_page.dart';
+import '../look/recap_page.dart';
+import '../look/week_page.dart';
 import '../models/account.dart' show AccountType;
 import '../models/dashboard_layout.dart';
 import '../models/transaction.dart';
@@ -31,11 +37,11 @@ import '../services/notification_service.dart';
 import '../services/price_rise_monitor.dart';
 import '../services/sms_import_service.dart';
 import '../services/sms_source.dart';
+import '../services/spend_history.dart' show HistorySubject;
 import '../services/unusual_spend_monitor.dart';
 import '../services/upcoming_monitor.dart';
 import '../services/weekly_digest.dart';
 import '../services/update_downloader.dart';
-import '../services/update_installer.dart';
 import '../services/update_service.dart';
 import '../utils/dates.dart' show addCalendarDays;
 import '../utils/format.dart';
@@ -45,8 +51,10 @@ import '../widgets/emi_plan_editor.dart' show showEmiChargesToast;
 import '../widgets/glossy.dart';
 import '../widgets/lock_gate.dart';
 import '../widgets/motion.dart';
+import '../widgets/pdf_export_flow.dart' show exportPeriodPdf;
 import '../widgets/review_sheet.dart';
 import '../widgets/undo_snackbar.dart';
+import '../widgets/update_sheet.dart' show showWhatsNew, versionLabel;
 import 'accounts_screen.dart';
 import 'add_transaction_sheet.dart';
 import 'app_nav.dart';
@@ -312,20 +320,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // ---- The new look ----
   //
-  // The first tab has two faces there: the month as a map, and Details,
-  // which is the Dashboard, mounted all along so every link into it works.
+  // The first tab is the month as a map there, with pages of its own over it.
+  // The Dashboard is not built, so Home answers the links into it.
 
   AppLook _look = AppLook.classic;
-
-  /// Details is open on the first tab. Read only in the new look.
-  bool _detailsOpen = false;
   late DateTime _mapMonth;
   MapMonth? _mapTab;
 
-  bool get _firstTabIsMap =>
-      _look == AppLook.map && _index == kHomeTabDashboard && !_detailsOpen;
-  bool get _firstTabIsDetails =>
-      _look == AppLook.map && _index == kHomeTabDashboard && _detailsOpen;
+  bool get _onMap => _look == AppLook.map && _index == kHomeTabDashboard;
 
   /// One instance per month, for the reason the other tabs are stable.
   Widget get _mapTabWidget {
@@ -333,13 +335,87 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _mapTab = MapMonth(
         month: _mapMonth,
         player: _player,
-        onOpenDetails: _openDetails,
-        // The history sheet a category's row on the Dashboard opens, with
-        // its See transactions button.
-        onViewCategory: AppNav.instance.showCategoryHistory,
+        onOpenDetails: ({section}) => openLookMonth(context, _mapMonth),
+        onViewCategory: _openCategory,
       );
     }
     return _mapTab!;
+  }
+
+  void _openCategory(String categoryId, DateTime month) => openLookHistory(
+    context,
+    HistorySubject.category(
+      categoryId,
+      categoryById(categoryId, fallbackType: TxType.expense).label,
+    ),
+    month,
+  );
+
+  /// Last month's recap, or with no payments in it how this month goes.
+  void _openRecap() {
+    final now = recapClock();
+    final last = DateTime(now.year, now.month - 1);
+    if (context.read<FinanceProvider>().monthsWithData.contains(last)) {
+      return openLookRecap(context, last);
+    }
+    _openThisMonth(context, view: LookMonthView.trends);
+  }
+
+  /// The Month page on this month, the map behind it too, so Back lands on
+  /// it, whichever month it stood on.
+  void _openThisMonth(
+    BuildContext context, {
+    LookMonthView view = LookMonthView.month,
+    MonthPart? part,
+    String? heatmap,
+  }) {
+    final now = _thisMonth();
+    if (now != _mapMonth) _setMapMonth(now);
+    openLookMonth(context, now, view: view, part: part, heatmap: heatmap);
+  }
+
+  void _attachLinks() => AppNav.instance.attachDashboard(
+    this,
+    showRecap: _openRecap,
+    showSection: (section, {heatmapFilter}) =>
+        openLookMonth(context, _mapMonth, heatmap: heatmapFilter),
+    showCategoryHistory: _openCategory,
+    showWeeklyDigest: (week) => openLookWeek(context, week),
+    showBigBills: () => openLookBigBills(context),
+    // It ends with the page it opened.
+    endHeatmapVisit: () {},
+    showMonth: (month) {
+      if (mounted && month != _mapMonth) _setMapMonth(month);
+    },
+  );
+
+  /// The map's own entries in the ⋮ menu.
+  List<PageMenuAction> _mapMenu() {
+    final finance = context.read<FinanceProvider>();
+    final recap = recapMonths(finance.monthsWithData, recapClock()).firstOrNull;
+    return [
+      PageMenuAction(
+        icon: Icons.calendar_view_week,
+        label: 'This week',
+        onTap: () => openLookWeek(context, weekClock()),
+      ),
+      if (recap != null)
+        PageMenuAction(
+          icon: Icons.history,
+          label: '${monthFormat.format(recap)} recap',
+          onTap: () => openLookRecap(context, recap),
+        ),
+      PageMenuAction(
+        icon: Icons.picture_as_pdf_outlined,
+        label: 'Month report (PDF)',
+        onTap: () => exportPeriodPdf(context, finance, month: _mapMonth),
+      ),
+      PageMenuAction(
+        icon: Icons.dashboard_customize_outlined,
+        label: 'What shows here',
+        onTap: () => goCockpitDashboard(context, DashboardPage.breakdown),
+      ),
+    ];
   }
 
   DateTime _thisMonth() {
@@ -354,44 +430,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final look = context.read<SettingsProvider>().look;
     if (look == _look) return;
     _player.close();
+    // The Dashboard registers itself as it comes, and drops only its own.
+    look == AppLook.map
+        ? _attachLinks()
+        : AppNav.instance.detachDashboard(this);
     setState(() {
       _look = look;
-      _detailsOpen = false;
       _mapMonth = _thisMonth();
     });
-    AppNav.instance.endHeatmapVisit();
-    if (look == AppLook.map) AppNav.instance.showDashboardMonth(_mapMonth);
   }
 
-  /// The Dashboard follows the map's month, so the ⋮ entries it publishes
-  /// (the month's report) are about the month on screen.
-  void _showMapMonth(DateTime month) {
-    Haptics.tick();
+  void _setMapMonth(DateTime month) {
     _player.close();
     setState(() => _mapMonth = month);
-    AppNav.instance.showDashboardMonth(month);
   }
 
-  /// Details on the map's month, on [section] when given.
-  void _openDetails({DashboardSection? section}) {
-    setState(() => _showTab(kHomeTabDashboard));
-    AppNav.instance.showDashboardMonth(_mapMonth);
-    if (section == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      AppNav.instance.showDashboardSection(section);
-      // It lands on today's month: back to the map's, but for Ahead, which
-      // has none.
-      if (section.page != DashboardPage.ahead) {
-        AppNav.instance.showDashboardMonth(_mapMonth);
-      }
-    });
-  }
-
-  /// Back to the map. Call inside setState.
-  void _closeDetails() {
-    _detailsOpen = false;
-    AppNav.instance.endHeatmapVisit();
-    AppNav.instance.showDashboardMonth(_mapMonth);
+  void _showMapMonth(DateTime month) {
+    Haptics.tick();
+    _setMapMonth(month);
   }
 
   /// A home-screen widget's tap: the Dashboard, on [section], with the
@@ -563,6 +619,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settings!.addListener(_onUnusualSwitch);
     _look = _settings!.look;
     _mapMonth = _thisMonth();
+    if (_look == AppLook.map) _attachLinks();
     _settings!.addListener(_onLook);
     _player.addListener(_onPlayer);
   }
@@ -684,8 +741,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// First launch after an in-app update: say it worked, and point to the
-  /// switch that allowed it, which the app cannot turn off itself.
+  /// First launch after an in-app update: say it worked, with the version's
+  /// notes one tap away.
   Future<void> _reportUpdateResult() async {
     if (!mounted || !_updatesSupported) return;
     final settings = context.read<SettingsProvider>();
@@ -702,12 +759,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (UpdateService.compareVersions(version, tag) != 0) return;
     showAppToastOn(
       messenger,
-      'Updated to $tag. You can turn off Install unknown apps for Expense '
-      'Tracker again.',
+      'Updated to ${versionLabel(tag)}',
       tone: AppToastTone.success,
       icon: Icons.system_update_alt,
-      actionLabel: 'Settings',
-      onAction: ChannelUpdateInstaller.instance.openInstallSettings,
+      actionLabel: "What's new",
+      onAction: () {
+        if (mounted) showWhatsNew(context, tag);
+      },
       duration: const Duration(seconds: 10),
     );
   }
@@ -750,14 +808,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// for the Cockpit actions.
   bool _openLookPage(LaunchAction action) {
     if (!isNewLook(context)) return false;
+    void Function(BuildContext) month({
+      LookMonthView view = LookMonthView.month,
+      MonthPart? part,
+      String? heatmap,
+    }) =>
+        (context) =>
+            _openThisMonth(context, view: view, part: part, heatmap: heatmap);
+    void nothing(BuildContext context) {}
+
+    final actions = LaunchActions.instance;
     final void Function(BuildContext context)? open = switch (action) {
       LaunchAction.openBudget => openLookBudget,
       LaunchAction.openBudgets => openLookBudgets,
       LaunchAction.openUpcoming || LaunchAction.openAhead => goBills,
       LaunchAction.openBigBills => openLookBigBills,
+      LaunchAction.openRecap => (_) => _openRecap(),
+      LaunchAction.openPace => month(view: LookMonthView.trends),
+      LaunchAction.openBreakdown => month(part: MonthPart.byCategory),
+      // The Spending heatmap widget: its choice for this visit only.
+      LaunchAction.openHeatmap => month(
+        part: MonthPart.dayByDay,
+        heatmap: actions.takeHeatmapFilter() ?? '',
+      ),
+      LaunchAction.openCategoryHistory => switch (actions.takeHistory()) {
+        null => nothing,
+        final h => (_) => _openCategory(h.categoryId, h.month),
+      },
+      // The Monday note: the week it was about, however late the tap.
+      LaunchAction.openWeeklyDigest => switch (actions.takeWeek()) {
+        null => nothing,
+        final week => (context) => openLookWeek(context, week),
+      },
+      LaunchAction.openThisWeek => (context) => openLookWeek(
+        context,
+        weekClock(),
+      ),
       _ => null,
     };
     if (open == null) return false;
+    if (open == nothing) return true;
     closePagesAboveGuard(context);
     open(context);
     return true;
@@ -782,6 +872,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // Any other widget, note or shortcut ends a Spending heatmap visit.
     if (action != LaunchAction.openHeatmap) AppNav.instance.endHeatmapVisit();
     if (_openLookPage(action)) return;
+    final newLook = isNewLook(context);
+    // The new look's pages stand over the tabs: a tab changed behind one
+    // would look like a tap that did nothing. Adding opens on top.
+    if (newLook &&
+        action != LaunchAction.addExpense &&
+        action != LaunchAction.addIncome &&
+        !_onTop(action)) {
+      closePagesAboveGuard(context);
+    }
     switch (action) {
       case LaunchAction.addExpense:
         showAddTransactionSheet(context);
@@ -901,11 +1000,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       case LaunchAction.openSearch:
         // Already open: a second one would need a second Back.
-        if (SearchScreen.isOpen) break;
-        Navigator.push(
-          context,
-          MaterialPageRoute<void>(builder: (_) => const SearchScreen()),
-        );
+        if (newLook ? _onTop(action) : SearchScreen.isOpen) break;
+        _openSearch();
       // The Cash in hand widget: Count cash over Accounts, once at a time.
       // With no Cash account left the dialog returns at once, leaving
       // Accounts.
@@ -922,9 +1018,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // The Who owes you widget: already open, a second one would need a
       // second Back.
       case LaunchAction.openPeople:
-        if (PeopleScreen.isOpen) break;
+        if (newLook ? _onTop(action) : PeopleScreen.isOpen) break;
         goPeople(context);
     }
+  }
+
+  void _openSearch() => Navigator.push(
+    context,
+    MaterialPageRoute<void>(
+      settings: const RouteSettings(arguments: kSearchPage),
+      builder: (_) => const SearchScreen(),
+    ),
+  );
+
+  /// Whether the page [action] opens is the one in front already. Open under
+  /// another, it is out of sight.
+  bool _onTop(LaunchAction action) {
+    final page = switch (action) {
+      LaunchAction.openSearch => kSearchPage,
+      LaunchAction.openPeople => kPeoplePage,
+      _ => null,
+    };
+    return page != null &&
+        topRouteOf(Navigator.of(context))?.settings.arguments == page;
   }
 
   /// The booking last sent to the plugin, so the per-change calls below
@@ -1020,7 +1136,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     LaunchActions.instance.pending.removeListener(_scheduleLaunchAction);
     appLocked.removeListener(_scheduleLaunchAction);
-    AppNav.instance.detachHome(this);
+    AppNav.instance
+      ..detachHome(this)
+      ..detachDashboard(this);
     final keepPort = _keepPort;
     if (keepPort != null) ImportChecks.stopListening(keepPort);
     WidgetsBinding.instance.removeObserver(this);
@@ -1478,7 +1596,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           messenger,
           finance,
           parts.isEmpty
-              ? 'No new transactions found in '
+              ? '${_look == AppLook.classic ? 'No new transactions' : 'No new payments'} found in '
                     '${result.scanned} scanned message${result.scanned == 1 ? '' : 's'}.'
               : parts.join(' · '),
           tone: parts.isEmpty ? AppToastTone.info : AppToastTone.success,
@@ -1569,19 +1687,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     _index = i;
     _fabExtended = true;
-    // Every link onto the first tab is about something on the Dashboard, so
-    // in the new look it opens Details; only the bar's Month shows the map
-    // ([_onLookTab]). Leaving the tab keeps Details for the way back.
-    if (i == kHomeTabDashboard) _detailsOpen = true;
   }
 
-  /// A tab tapped in the new look's bar.
-  void _onLookTab(int i) {
-    if (i != _index || _detailsOpen) Haptics.tick();
-    setState(() {
-      _showTab(i);
-      if (i == kHomeTabDashboard) _closeDetails();
-    });
+  /// A tab tapped in either look's bar.
+  void _onTab(int i) {
+    if (i != _index) Haptics.tick();
+    setState(() => _showTab(i));
   }
 
   /// Tabs left behind, newest last. Tab switches (a tap, a donut slice's
@@ -1591,7 +1702,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final List<int> _tabHistory = [];
 
   /// What Back does on this page before it retraces a tab or leaves.
-  VoidCallback? get _backStep => _firstTabIsMap && _playerOpen
+  VoidCallback? get _backStep => _onMap && _playerOpen
       ? _player.close
       : _index == kHomeTabTransactions
       ? _paymentsBack.value
@@ -1599,7 +1710,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _back() {
     if (_backStep case final step?) return step();
-    if (_firstTabIsDetails) return setState(_closeDetails);
     if (_tabHistory.isEmpty) return;
     setState(() {
       _index = _tabHistory.removeLast();
@@ -1636,7 +1746,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (f) => f.reviewCount(dismissed),
     );
     final newLook = _look != AppLook.classic;
-    final onMap = _firstTabIsMap;
+    final onMap = _onMap;
     final mapBackground = onMap ? LookColors.of(context).bg : null;
     // The new look's Payments and Accounts draw their own top.
     final ownTop = newLook && _index != kHomeTabDashboard;
@@ -1660,10 +1770,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Each tab gets a third of the width, so every label fits.
       labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
       selectedIndex: _index,
-      onDestinationSelected: (i) {
-        if (i != _index) Haptics.tick();
-        setState(() => _showTab(i));
-      },
+      onDestinationSelected: _onTab,
       destinations: [
         const NavigationDestination(
           icon: Icon(Icons.dashboard_outlined),
@@ -1699,7 +1806,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         // Locked, the lock gate turns tickers off beneath it: back then must
         // not switch tabs out of sight.
         canPop:
-            (_tabHistory.isEmpty && !_firstTabIsDetails && _backStep == null) ||
+            (_tabHistory.isEmpty && _backStep == null) ||
             !TickerMode.valuesOf(context).enabled,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _back();
@@ -1716,13 +1823,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? null
               : AppBar(
                   backgroundColor: mapBackground,
-                  leading: _firstTabIsDetails
-                      ? IconButton(
-                          tooltip: 'Back to the map',
-                          icon: const Icon(Icons.arrow_back),
-                          onPressed: _back,
-                        )
-                      : null,
                   // Deliberately NOT animated. Two rounds of AnimatedSwitcher tuning
                   // (sequential fade-through, then a start-anchored layoutBuilder)
                   // still left short titles visibly entering offset and sliding into
@@ -1740,7 +1840,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ? MapTitle(
                           month: _mapMonth,
                           onMonth: _showMapMonth,
-                          onOpenDetails: _openDetails,
+                          onOpenDetails: () =>
+                              openLookMonth(context, _mapMonth),
                         )
                       : _index == kHomeTabDashboard
                       ? const DashboardMonthTitle()
@@ -1788,7 +1889,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           // The shown tab's own entries, then Cockpit and Who owes who.
                           HomeMenu(
                             tab: _index,
-                            onDetails: onMap ? _openDetails : null,
+                            page: onMap ? _mapMenu : null,
                             onPlay: canPlay ? _playMonth : null,
                           ),
                         ],
@@ -1805,12 +1906,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: NotificationListener<UserScrollNotification>(
                   onNotification: _onUserScroll,
                   child: _FadeThroughIndexedStack(
-                    index: onMap ? 3 : _index,
+                    index: _index,
                     children: [
-                      _dashboardTab,
+                      newLook ? _mapTabWidget : _dashboardTab,
                       _transactionsTabWidget,
                       _accountsTab,
-                      if (newLook) _mapTabWidget,
                     ],
                   ),
                 ),
@@ -1844,14 +1944,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       tab: _index,
                       reviews: reviewCount,
                       addLabel: onAccounts ? 'New account' : 'Add',
-                      onTab: _onLookTab,
+                      onTab: _onTab,
                       onAdd: add,
-                      onSearch: () => Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => const SearchScreen(),
-                        ),
-                      ),
+                      onSearch: _openSearch,
                     ),
                   ],
                 )
@@ -1921,65 +2016,68 @@ class _StorageWarningBannersState extends State<_StorageWarningBanners> {
         if (w.isNotEmpty && !(olderCopy && w == 'some transactions')) w,
     ].join(', ');
     final scheme = Theme.of(context).colorScheme;
-    // Plain text on the surface; the red icon carries the warning.
+    final newLook = watchNewLook(context);
+    // Plain text on the surface; the red icon carries the warning, or in
+    // the new look the red edge.
+    Widget banner(String text, List<(String, VoidCallback)> actions) => newLook
+        ? Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: LookNotice(
+              title: '',
+              text: text,
+              buttons: [
+                for (final (label, run) in actions)
+                  LookButton(
+                    label,
+                    onTap: () {
+                      // It goes, and what is under it moves up.
+                      holdTaps(Navigator.of(context));
+                      run();
+                    },
+                  ),
+              ],
+            ),
+          )
+        : MaterialBanner(
+            backgroundColor: scheme.surfaceContainerHigh,
+            leading: Icon(Icons.error_outline, color: scheme.error),
+            content: Text(text),
+            actions: [
+              for (final (label, run) in actions)
+                TextButton(onPressed: run, child: Text(label)),
+            ],
+          );
     return Column(
       children: [
         if (asideNames != null && !_accountsWarningDismissed)
-          MaterialBanner(
-            backgroundColor: scheme.surfaceContainerHigh,
-            leading: Icon(Icons.error_outline, color: scheme.error),
-            content: Text(
-              setAsideAccountsMessage([
-                for (final n in jsonDecode(asideNames) as List) n as String?,
-              ]),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => openBackupAndData(context),
-                child: const Text('Backup and data'),
-              ),
-              TextButton(
-                onPressed: () =>
-                    setState(() => _accountsWarningDismissed = true),
-                child: const Text('Dismiss'),
+          banner(
+            setAsideAccountsMessage([
+              for (final n in jsonDecode(asideNames) as List) n as String?,
+            ]),
+            [
+              ('Backup and data', () => openBackupAndData(context)),
+              (
+                'Dismiss',
+                () => setState(() => _accountsWarningDismissed = true),
               ),
             ],
           ),
         if (others.isNotEmpty && !_loadWarningDismissed)
-          MaterialBanner(
-            backgroundColor: scheme.surfaceContainerHigh,
-            leading: Icon(Icons.error_outline, color: scheme.error),
-            content: Text(
-              olderCopy
-                  ? 'Transactions were read from an older copy, so the '
-                        'newest ones may be missing.'
-                        '${rest.isEmpty ? '' : ' Other stored data could not '
-                                  'be read and was skipped ($rest).'} '
-                        'Restore from a backup if needed.'
-                  : 'Some stored data could not be read and was skipped '
-                        '($others). Restore from a backup if needed.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => setState(() => _loadWarningDismissed = true),
-                child: const Text('Dismiss'),
-              ),
-            ],
+          banner(
+            olderCopy
+                ? '${payWords(context)('Transactions')} were read from an older '
+                      'copy, so the newest ones may be missing.'
+                      '${rest.isEmpty ? '' : ' Other stored data could not '
+                                'be read and was skipped ($rest).'} '
+                      'Restore from a backup if needed.'
+                : 'Some stored data could not be read and was skipped '
+                      '($others). Restore from a backup if needed.',
+            [('Dismiss', () => setState(() => _loadWarningDismissed = true))],
           ),
         if (persistFailed)
-          MaterialBanner(
-            backgroundColor: scheme.surfaceContainerHigh,
-            leading: Icon(Icons.error_outline, color: scheme.error),
-            content: const Text(
-              'Changes are not being saved. Storage writes are failing.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => context.read<FinanceProvider>().retryPersist(),
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
+          banner('Changes are not being saved. Storage writes are failing.', [
+            ('Retry', () => context.read<FinanceProvider>().retryPersist()),
+          ]),
       ],
     );
   }
@@ -2019,9 +2117,6 @@ class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
         ..add(oldWidget.index)
         ..remove(widget.index);
     }
-    // Classic has no map tab: its fade never ends, and would keep the map
-    // laid out once the new look is back.
-    _fadingOut.removeWhere((i) => i >= widget.children.length);
   }
 
   @override

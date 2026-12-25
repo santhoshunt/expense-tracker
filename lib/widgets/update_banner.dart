@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show watchNewLook;
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart' show LookNotice;
 import '../providers/settings_provider.dart';
 import '../services/update_service.dart';
 import 'update_sheet.dart';
@@ -30,6 +33,30 @@ class UpdateBanner extends StatelessWidget {
         final newest = updates!.newer.first.tag;
         final scheme = Theme.of(context).colorScheme;
         final n = updates.newer.length;
+        if (watchNewLook(context)) {
+          return LookNotice(
+            title: 'Update available: $newest',
+            text: n == 1
+                ? 'A newer version is on GitHub.'
+                : '$n newer versions on GitHub.',
+            warn: false,
+            buttons: [
+              LookButton(
+                'See versions',
+                main: true,
+                onTap: () => showUpdateSheet(context, updates),
+              ),
+              LookButton(
+                'Not now',
+                onTap: () {
+                  // The card goes, and what is under it moves up.
+                  holdTaps(Navigator.of(context));
+                  context.read<SettingsProvider>().dismissUpdate(newest);
+                },
+              ),
+            ],
+          );
+        }
         return Padding(
           padding: const EdgeInsets.only(bottom: 16),
           child: Card(

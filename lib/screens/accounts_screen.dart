@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../look/block_rows.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
+import '../look/look_sheets.dart' show payWords;
 import '../look/map_layout.dart' show kMapGap;
 import '../models/account.dart';
 import '../models/transaction.dart';
@@ -15,6 +16,7 @@ import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/card_bill.dart';
 import '../services/card_rewards.dart' show cardCycleOf;
+import '../widgets/card_limit_card.dart';
 import '../widgets/card_spend_chart.dart';
 import '../services/notification_service.dart';
 import '../services/savings_goal.dart';
@@ -48,7 +50,7 @@ import 'card_rewards_page.dart';
 import 'dashboard_screen.dart'
     show markCardPaid, markCardUnpaid, showCardPaymentDialog;
 import 'home_app_bar.dart' show HomeMenu;
-import 'transactions_screen.dart' show TxFilterRequest;
+import 'transactions_screen.dart' show TxFilterRequest, openLookPayments;
 
 part '../look/accounts_page.dart';
 
@@ -1736,6 +1738,9 @@ Future<void> _countCash(BuildContext context, {Account? initial}) async {
       disposables: [ctrl],
       child: StatefulBuilder(
         builder: (ctx, setState) {
+          if (ModalRoute.of(ctx) case final route?) {
+            reportUnsavedInput(route, () => ctrl.text.trim().isNotEmpty);
+          }
           final scheme = Theme.of(ctx).colorScheme;
           final cash = [
             for (final a in finance.openAccounts)
@@ -1905,6 +1910,12 @@ Future<void> showCreditLimitDialog(
     helperOf: (_) => 'Leave blank to clear',
     initial: account.creditLimit?.toStringAsFixed(0) ?? '',
     problem: (t) => _positiveAmountProblem(t, 'Enter a number, e.g. 300000'),
+    below: (t) {
+      final line = cardLimitLine(finance, account, parseAmount(t.trim()));
+      return line == null
+          ? null
+          : Padding(padding: const EdgeInsets.only(top: 12), child: Text(line));
+    },
   );
   if (text == null) return;
   final before = finance.accountById(account.id) ?? account;
@@ -1918,6 +1929,23 @@ Future<void> showCreditLimitDialog(
     () => finance.restoreAccount(before),
     icon: Icons.credit_card,
   );
+}
+
+/// What a credit limit of [limit] would mean for [card]: that its alerts
+/// show a higher one, else what is then owed. Null with no such figure.
+String? cardLimitLine(FinanceProvider finance, Account card, double? limit) {
+  if (limit == null || limit <= 0) return null;
+  final least = finance.cardLimitAtLeast(card);
+  if (least != null && FinanceProvider.cardLimitBelow(limit, least.amount)) {
+    return 'Looks too low: on ${fmtDateCompact(least.on)} the card had '
+        '${fmtMoneyTidy(least.amount)} available.';
+  }
+  final owed = finance.cardOwedWithLimit(card, limit);
+  return owed == null
+      ? null
+      : owed < -0.005
+      ? 'The bank then owes you ${fmtMoneyTidy(-owed)}.'
+      : 'You then owe ${fmtMoneyTidy(owed)}.';
 }
 
 /// The credit limit and goal rule: empty clears, an unreadable entry says
@@ -2852,10 +2880,11 @@ class _AccountMenu extends StatelessWidget {
                     ? (n == 1
                           ? '1 transaction on it stops counting in spending '
                                 'and income. You can count it again from its '
-                                'edit sheet.'
+                                '${isNewLook(context) ? 'page' : 'edit sheet'}.'
                           : '$n transactions on it stop counting in spending '
                                 'and income. You can count any of them again '
-                                'from their edit sheets.')
+                                'from their '
+                                '${isNewLook(context) ? 'pages' : 'edit sheets'}.')
                     : (n == 1
                           ? '1 transaction on it starts counting in spending '
                                 'and income.'
@@ -3704,8 +3733,10 @@ Future<void> deleteAccountFlow(BuildContext context, Account account) async {
       title: Text('Delete "${account.displayName}"?'),
       content: Text(
         [
-          'The account is removed. Its transactions stay but become '
-              'unassigned. This does not delete any transactions.',
+          payWords(ctx)(
+            'The account is removed. Its transactions stay but become '
+            'unassigned. This does not delete any transactions.',
+          ),
           if (uncounted == 1)
             '1 of them is out of spending and income now and would count '
                 'once unassigned.',

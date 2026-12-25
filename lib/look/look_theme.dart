@@ -249,6 +249,12 @@ ThemeData _build(Brightness brightness, LookColors look) {
         shape: WidgetStatePropertyAll(round(AppRadius.control)),
       ),
     ),
+    // Flutter's own track is secondaryContainer, here the bar's own colour: a
+    // bar at a tenth looked full.
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: look.main,
+      linearTrackColor: look.thin,
+    ),
     dividerTheme: DividerThemeData(color: look.thin),
     listTileTheme: ListTileThemeData(iconColor: look.mute),
     snackBarTheme: SnackBarThemeData(

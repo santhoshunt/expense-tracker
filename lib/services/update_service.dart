@@ -143,17 +143,75 @@ class UpdateService {
     return 0;
   }
 
+  /// The HTML GitHub lets through in Markdown, by name: "a <b and c> d" is
+  /// no tag.
+  static final _htmlTag = RegExp(
+    r'</?(a|b|blockquote|br|center|code|dd|del|details|div|dl|dt|em|font|'
+    r'h[1-6]|hr|i|img|input|ins|kbd|li|ol|p|picture|pre|q|s|small|source|'
+    r'span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|'
+    r'tt|u|ul|video)'
+    r'''(\s+([\w:-]+\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)|open|checked|disabled))*'''
+    r'\s*/?>',
+    caseSensitive: false,
+  );
+
   /// GitHub's release body is Markdown ("**Full Changelog**: …", "* Fix by
   /// @x in …"); the sheet shows plain text, so the markup goes: bold and
   /// code marks, heading hashes, `[text](url)` down to its text, and list
-  /// markers become bullets.
+  /// markers become bullets. Pictures, HTML, rules, code fences, task boxes
+  /// and a table's lines go too; a table row becomes its cells with commas.
   static String plainNotes(String markdown) {
     final lines = <String>[];
-    for (var line in markdown.replaceAll('\r\n', '\n').split('\n')) {
-      line = line.trimRight();
+    final source = markdown
+        .replaceAll('\r\n', '\n')
+        .replaceAll(RegExp(r'<!--.*?-->', dotAll: true), '')
+        .replaceAll(RegExp(r'!\[[^\]]*\](\([^)]*\)|\[[^\]]*\])'), '')
+        // What a picture that was a link leaves.
+        .replaceAll(RegExp(r'\[\s*\]\([^)]*\)'), '')
+        .replaceAllMapped(RegExp(r'<(https?://[^>\s]+)>'), (m) => m[1]!)
+        .replaceAll(_htmlTag, '')
+        .split('\n');
+    final fence = RegExp(r'^\s*(```|~~~)');
+    final tableRule = RegExp(
+      r'^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$',
+    );
+    var code = false;
+    var table = false;
+    for (final (i, raw) in source.indexed) {
+      if (fence.hasMatch(raw)) {
+        code = !code;
+        continue;
+      }
+      var line = raw.trimRight();
+      if (code) {
+        lines.add(line);
+        continue;
+      }
+      if (!line.contains('|')) {
+        table = false;
+      } else {
+        table =
+            table ||
+            line.trimLeft().startsWith('|') ||
+            (i + 1 < source.length &&
+                source[i + 1].contains('|') &&
+                tableRule.hasMatch(source[i + 1]));
+        if (table && tableRule.hasMatch(line)) continue;
+      }
+      if (table) {
+        line = [
+          for (final cell in line.split(RegExp(r'(?<!\\)\|')))
+            if (cell.trim().isNotEmpty) cell.trim(),
+        ].join(', ');
+      }
+      // A line across the page, or the one under a heading.
+      if (RegExp(r'^\s{0,3}(([-*_])(\s*\2){2,}|=+)\s*$').hasMatch(line)) {
+        continue;
+      }
+      line = line.replaceFirst(RegExp(r'^\s{0,3}(>\s?)+'), '');
       line = line.replaceFirst(RegExp(r'^\s{0,3}#{1,6}\s+'), '');
       line = line.replaceFirstMapped(
-        RegExp(r'^(\s*)[*+-]\s+'),
+        RegExp(r'^(\s*)[*+-](?:\s+|$)(\[[ xX]\]\s+)?'),
         (m) => '${m[1]}• ',
       );
       line = line.replaceAllMapped(
@@ -166,10 +224,86 @@ class UpdateService {
         RegExp(r'(?<!\w)(\*\*|__)(?=\S)(.+?)(?<=\S)\1(?!\w)'),
         (m) => m[2]!,
       );
+      line = line.replaceAllMapped(
+        RegExp(r'(?<![\w*_])([*_])(?=[^\s*_])([^*_]+?)(?<=\S)\1(?![\w*_])'),
+        (m) => m[2]!,
+      );
+      line = line.replaceAllMapped(
+        RegExp(r'~~(?=\S)(.+?)(?<=\S)~~'),
+        (m) => m[1]!,
+      );
       line = line.replaceAllMapped(RegExp(r'`([^`]*)`'), (m) => m[1]!);
+      line = line.replaceAllMapped(
+        RegExp(r'\\([\\`*_{}\[\]()#+\-.!|<>~])'),
+        (m) => m[1]!,
+      );
+      for (final (code, char) in const [
+        ('&nbsp;', ' '),
+        ('&lt;', '<'),
+        ('&gt;', '>'),
+        ('&quot;', '"'),
+        ('&#39;', "'"),
+        ('&amp;', '&'),
+      ]) {
+        line = line.replaceAll(code, char);
+      }
+      // Nothing left of a line that was only a picture or a tag.
+      if (line.trim() == '•' ||
+          (line.trim().isEmpty && raw.trim().isNotEmpty)) {
+        continue;
+      }
       lines.add(line);
     }
     return lines.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  }
+
+  /// What [notes] says, one entry per list item or line. A list item's
+  /// wrapped lines join it. GitHub's own heading and its bare "Full
+  /// Changelog" link say nothing about the version, so they are left out.
+  static List<String> noteLines(String notes) {
+    final out = <String>[];
+    for (final line in notes.split('\n')) {
+      final text = line.trim();
+      if (text.isEmpty ||
+          RegExp(
+            r"^(full changelog:?\s*\S*|what['’]s (changed|new):?)$",
+            caseSensitive: false,
+          ).hasMatch(text)) {
+        continue;
+      }
+      if (text.startsWith('• ')) {
+        out.add(text.substring(2).trim());
+      } else if (line.startsWith(' ') && out.isNotEmpty) {
+        out.last = '${out.last} $text';
+      } else {
+        out.add(text);
+      }
+    }
+    return out;
+  }
+
+  /// The notes of the release [tag], as [plainNotes] gives them; null when
+  /// GitHub does not answer with them.
+  Future<String?> notesOf(String tag) async {
+    if (!_tagPattern.hasMatch(tag)) return null;
+    final client = _clientFactory();
+    try {
+      final response = await client
+          .get(
+            Uri.parse('https://api.github.com/repos/$repo/releases/tags/$tag'),
+            headers: const {'Accept': 'application/vnd.github+json'},
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body);
+      if (data is! Map) return null;
+      final body = data['body'];
+      return body is String ? plainNotes(body) : '';
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
   }
 
   /// The releases in a GitHub `/releases` response that the app may offer,

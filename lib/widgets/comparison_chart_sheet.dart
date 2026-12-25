@@ -422,14 +422,14 @@ class _ReadoutBubble extends StatelessWidget {
 
     final by = _spendBy(s, d);
     final ref = reference;
-    final refAt = _referenceBy(ref, d, s.days);
+    final refAt = referenceBy(ref, d, s.days);
     final String refLabel;
     if (usual) {
       refLabel = 'Usual';
     } else if (d >= s.days) {
       refLabel = 'All ${shortMonthFormat.format(prev)}';
     } else {
-      // As _referenceBy reads it: a shorter last month stops at its end.
+      // As referenceBy reads it: a shorter last month stops at its end.
       final refDay = math.min(d, ref?.length ?? d);
       refLabel = shortMonthDayFormat.format(
         DateTime(prev.year, prev.month, refDay),
@@ -804,14 +804,6 @@ double? _spendBy(ComparisonSeries s, int day) {
   return s.actual[day - 1];
 }
 
-/// The reference month by [day], as its dotted line draws it: its whole
-/// total on this month's last day.
-double? _referenceBy(List<double>? ref, int day, int days) {
-  if (ref == null || ref.isEmpty) return null;
-  if (day >= days) return ref.last;
-  return ref[(day - 1).clamp(0, ref.length - 1)];
-}
-
 class _ComparisonChartPainter extends CustomPainter {
   final ComparisonSeries series;
   final List<double>? reference;
@@ -948,7 +940,7 @@ class _ComparisonChartPainter extends CustomPainter {
           ..color = referenceColor
           ..strokeWidth = 1,
       );
-      final refAt = _referenceBy(ref, sel, s.days);
+      final refAt = referenceBy(ref, sel, s.days);
       if (refAt != null) {
         canvas.drawCircle(
           Offset(gx, y(refAt)),

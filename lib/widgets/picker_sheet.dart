@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
+import '../look/look_colors.dart';
 import '../utils/app_theme.dart';
 import 'dispose_scope.dart';
 
@@ -193,9 +194,7 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
                           : _rowMinHeight + _rowPadding.vertical),
                 )
           : p.pixels + p.viewportDimension;
-      p.jumpTo(
-        target.clamp(p.minScrollExtent, p.maxScrollExtent).toDouble(),
-      );
+      p.jumpTo(target.clamp(p.minScrollExtent, p.maxScrollExtent).toDouble());
       WidgetsBinding.instance
         ..addPostFrameCallback((_) => step(attempt + 1))
         ..ensureVisualUpdate();
@@ -246,6 +245,7 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final visible = _visible;
+    final newLook = watchNewLook(context);
 
     return DisposeScope(
       disposables: [_searchCtrl, _scroll],
@@ -257,11 +257,11 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
             child: Text(
               widget.title,
-              maxLines: 1,
+              maxLines: newLook ? 2 : 1,
               overflow: TextOverflow.ellipsis,
-              style: textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
+              style: newLook
+                  ? const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)
+                  : textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
             ),
           ),
           if (widget.subtitle != null)
@@ -326,19 +326,89 @@ class _PickerSheetBodyState<T> extends State<_PickerSheetBody<T>> {
                             ? Padding(
                                 padding: _headerPadding,
                                 child: Text(
-                                  item.label.toUpperCase(),
-                                  style: textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    letterSpacing: 1.2,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                                  newLook
+                                      ? item.label
+                                      : item.label.toUpperCase(),
+                                  style: newLook
+                                      ? TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                          color: scheme.onSurfaceVariant,
+                                        )
+                                      : textTheme.labelSmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                          letterSpacing: 1.2,
+                                          fontWeight: FontWeight.w700,
+                                        ),
                                 ),
                               )
+                            : newLook
+                            ? _lookRow(context, item)
                             : _row(item, scheme),
                     ],
                   ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// A row of the new look: larger words over a hairline, a tick at the end
+  /// of the one chosen.
+  Widget _lookRow(BuildContext context, PickerItem<T> item) {
+    final look = LookColors.of(context);
+    final isSelected = _isSelected(item);
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      child: InkWell(
+        key: isSelected ? _selectedKey : null,
+        onTap: () => Navigator.pop(context, PickerResult<T>(item.value)),
+        child: Container(
+          // The least a row takes in Classic too: the steps down to the
+          // chosen one count on it.
+          constraints: BoxConstraints(
+            minHeight: _rowMinHeight + _rowPadding.vertical,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: look.thin)),
+          ),
+          child: Row(
+            spacing: 12,
+            children: [
+              ?item.leading,
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: look.ink,
+                      ),
+                    ),
+                    if (item.subtitle case final sub?)
+                      Text(
+                        sub,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, color: look.mute),
+                      ),
+                  ],
+                ),
+              ),
+              if (isSelected) Icon(Icons.check, size: 22, color: look.ink),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -22,6 +22,47 @@ import 'delta_note.dart';
 import 'figure_tile.dart';
 import 'undo_snackbar.dart';
 
+/// The earliest week the digest steps back to: the records' first, and last
+/// week always, since the Monday note books for it even when the records
+/// start this week (a first row added Monday morning).
+DateTime firstWeekOf(FinanceProvider finance, DateTime now) {
+  final current = weekStartOf(now);
+  final first = finance.firstTransactionDate;
+  if (first == null) return current;
+  final last = DateTime(current.year, current.month, current.day - 7);
+  final start = weekStartOf(first);
+  return start.isAfter(last) ? last : start;
+}
+
+/// A week against the usual one, in words. [current]: it still runs.
+String weekAgainstUsual(WeekDigest d, {required bool current}) {
+  final usual = d.usual;
+  if (usual == null) return 'Not enough weeks yet for a usual week';
+  final diff = d.spent - usual;
+  final end =
+      'your usual week${current ? ' so far' : ''} (${fmtMoneyWhole(usual)})';
+  // Under a rupee is the same, as the recap's = mark has it.
+  return negligibleDelta(diff)
+      ? 'The same as $end'
+      : '${fmtMoneyWhole(diff.abs())} ${diff > 0 ? 'more' : 'less'} than $end';
+}
+
+/// What is due in the next 7 days, overdue included.
+List<UpcomingItem> weekDue(
+  FinanceProvider finance, {
+  required List<RecurringHit> hits,
+  required Set<String> hidden,
+  required DateTime now,
+}) => [
+  for (final u in buildUpcomingItems(
+    finance,
+    hits: hits,
+    hidden: hidden,
+    now: now,
+  ))
+    if (!u.muted && u.days <= 7) u,
+];
+
 /// Last week (or any week) at a glance: spent against the usual week, a
 /// bar per day, the top categories, the biggest payments, what is due and
 /// what waits for review. Opened from the Overview's This week row, the
@@ -76,18 +117,12 @@ Future<void> showWeeklyDigestSheet(
         final settings = ctx.watch<SettingsProvider>();
         final now = weekClock();
         final current = weekStartOf(now);
-        final first = finance.firstTransactionDate;
         final lastWeekStart = DateTime(
           current.year,
           current.month,
           current.day - 7,
         );
-        // Last week always: the Monday note books for it even when the
-        // records start this week (a first row added Monday morning).
-        final recordsStart = first == null ? current : weekStartOf(first);
-        final firstWeek = first != null && recordsStart.isAfter(lastWeekStart)
-            ? lastWeekStart
-            : recordsStart;
+        final firstWeek = firstWeekOf(finance, now);
         // Never past this week, never before the records start.
         final week = shown.isAfter(current)
             ? current
@@ -119,33 +154,15 @@ Future<void> showWeeklyDigestSheet(
         }
 
         final usual = d.usual;
-        final soFar = isCurrent ? ' so far' : '';
-        final String compareLine;
-        if (usual == null) {
-          compareLine = 'Not enough weeks yet for a usual week';
-        } else {
-          final diff = d.spent - usual;
-          final usualText = fmtMoneyWhole(usual);
-          // Under a rupee is the same, as the recap's = mark has it.
-          compareLine = negligibleDelta(diff)
-              ? 'The same as your usual week$soFar ($usualText)'
-              : diff > 0
-              ? '${fmtMoneyWhole(diff)} more than your usual week$soFar '
-                    '($usualText)'
-              : '${fmtMoneyWhole(-diff)} less than your usual week$soFar '
-                    '($usualText)';
-        }
+        final compareLine = weekAgainstUsual(d, current: isCurrent);
 
         final due = (isCurrent || week == lastWeek)
-            ? [
-                for (final u in buildUpcomingItems(
-                  finance,
-                  hits: hits,
-                  hidden: settings.hiddenUpcoming,
-                  now: now,
-                ))
-                  if (!u.muted && u.days <= 7) u,
-              ]
+            ? weekDue(
+                finance,
+                hits: hits,
+                hidden: settings.hiddenUpcoming,
+                now: now,
+              )
             : const <UpcomingItem>[];
 
         // The sheet's 20dp sides go on each child but the day bars, which
@@ -182,7 +199,7 @@ Future<void> showWeeklyDigestSheet(
                               child: Column(
                                 children: [
                                   Text(
-                                    _weekTitle(week, now),
+                                    weekTitle(week, now),
                                     style: text.titleLarge,
                                     textAlign: TextAlign.center,
                                   ),
@@ -554,7 +571,7 @@ class _UndoBar extends StatelessWidget {
 }
 
 /// "Week of 12 Oct", with the year when it is not this one.
-String _weekTitle(DateTime week, DateTime now) =>
+String weekTitle(DateTime week, DateTime now) =>
     'Week of ${week.year == now.year ? dayMonthFormat.format(week) : fmtDate(week)}';
 
 /// Monday to Sunday, one bar each on one scale. A day after today draws

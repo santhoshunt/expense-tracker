@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../look/day_page.dart';
-import '../look/look_colors.dart';
 import '../models/heatmap_filter.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -14,9 +12,8 @@ import '../utils/money_colors.dart';
 import 'picker_sheet.dart';
 import 'reminder_editor_dialog.dart';
 
-/// The clock the heatmap reads today from. Tests pin it; nothing else
-/// should.
-@visibleForTesting
+/// The clock the heatmap reads today from, in either look. Tests pin it;
+/// nothing else should.
 DateTime Function() heatmapClock = DateTime.now;
 
 /// A heatmap choice as it shows: its filter, its label ("Food & Dining",
@@ -68,6 +65,57 @@ List<TagUse> heatmapOfferedTags(FinanceProvider finance) => [
   for (final u in finance.allTags)
     if (finance.heatmapTagKeys.contains(tagKey(u.tag))) u,
 ];
+
+/// Asks what the heatmap shades by: All spending, the spending categories,
+/// then the tags (when there are any), the current [choice] marked.
+/// [onPick] gets a pick, null for All spending.
+Future<void> pickHeatmapFilter(
+  BuildContext context, {
+  required HeatmapChoice? choice,
+  required ValueChanged<String?> onPick,
+}) async {
+  final finance = context.read<FinanceProvider>();
+  final tags = heatmapOfferedTags(finance);
+  final result = await showPickerSheet<String>(
+    context: context,
+    title: 'Show on the heatmap',
+    items: [
+      // The icons' width, so its name lines up with the rest.
+      const PickerItem(label: 'All spending', leading: SizedBox(width: 20)),
+      const PickerItem.header('Categories'),
+      for (final c in allCategories)
+        if (heatmapOffers(c))
+          PickerItem(
+            value: HeatmapFilter.category(c.id).stored,
+            label: c.label,
+            leading: Icon(c.icon, color: c.color, size: 20),
+          ),
+      if (tags.isNotEmpty) ...[
+        const PickerItem.header('Tags'),
+        for (final u in tags)
+          PickerItem(
+            value: HeatmapFilter.tag(u.tag).stored,
+            label: '# ${u.tag}',
+            // Its colour dot, as the Filters sheet shows a tag, in the
+            // icons' width so the names line up.
+            leading: SizedBox(
+              width: 20,
+              child: switch (finance.tagColor(u.tag)) {
+                null => null,
+                final c => Center(
+                  child: CircleAvatar(radius: 5, backgroundColor: c),
+                ),
+              },
+            ),
+          ),
+      ],
+    ],
+    selected: choice?.filter.stored,
+    // All spending is the null-valued row.
+    selectedIsSet: choice == null,
+  );
+  if (result != null) onPick(result.value);
+}
 
 /// The line over the grid for a month's spend by day ([byDay]):
 /// "₹4,820 on 9 days", or "Nothing spent". The count stays with its word
@@ -355,9 +403,7 @@ class SpendingHeatmap extends StatelessWidget {
         LayoutBuilder(
           builder: (context, constraints) => Row(
             children: [
-              Expanded(
-                child: Text(heatmapTotalLine(byDay), style: muted),
-              ),
+              Expanded(child: Text(heatmapTotalLine(byDay), style: muted)),
               const SizedBox(width: 8),
               ConstrainedBox(
                 constraints: BoxConstraints(
@@ -365,7 +411,11 @@ class SpendingHeatmap extends StatelessWidget {
                 ),
                 child: _FilterPill(
                   choice: choice,
-                  onTap: () => _pickFilter(context, finance, choice),
+                  onTap: () => pickHeatmapFilter(
+                    context,
+                    choice: choice,
+                    onPick: (f) => onFilterChanged?.call(f),
+                  ),
                 ),
               ),
             ],
@@ -485,58 +535,6 @@ class SpendingHeatmap extends StatelessWidget {
     );
   }
 
-  /// The pill's sheet: All spending, the spending categories, then the
-  /// tags (when there are any), the current choice marked.
-  Future<void> _pickFilter(
-    BuildContext context,
-    FinanceProvider finance,
-    HeatmapChoice? choice,
-  ) async {
-    final tags = heatmapOfferedTags(finance);
-    final result = await showPickerSheet<String>(
-      context: context,
-      title: 'Show on the heatmap',
-      items: [
-        // The icons' width, so its name lines up with the rest.
-        const PickerItem(
-          label: 'All spending',
-          leading: SizedBox(width: 20),
-        ),
-        const PickerItem.header('Categories'),
-        for (final c in allCategories)
-          if (heatmapOffers(c))
-            PickerItem(
-              value: HeatmapFilter.category(c.id).stored,
-              label: c.label,
-              leading: Icon(c.icon, color: c.color, size: 20),
-            ),
-        if (tags.isNotEmpty) ...[
-          const PickerItem.header('Tags'),
-          for (final u in tags)
-            PickerItem(
-              value: HeatmapFilter.tag(u.tag).stored,
-              label: '# ${u.tag}',
-              // Its colour dot, as the Filters sheet shows a tag, in the
-              // icons' width so the names line up.
-              leading: SizedBox(
-                width: 20,
-                child: switch (finance.tagColor(u.tag)) {
-                  null => null,
-                  final c => Center(
-                    child: CircleAvatar(radius: 5, backgroundColor: c),
-                  ),
-                },
-              ),
-            ),
-        ],
-      ],
-      selected: choice?.filter.stored,
-      // All spending is the null-valued row.
-      selectedIsSet: choice == null,
-    );
-    if (result != null) onFilterChanged?.call(result.value);
-  }
-
   /// One day's money-out rows, then the bills due that day; a row tap
   /// opens the normal edit sheet, a reminder's bill its actions. A day
   /// still [ahead] lists its bills, or says none are due, and offers a
@@ -550,20 +548,6 @@ class SpendingHeatmap extends StatelessWidget {
     required bool ahead,
     required HeatmapChoice? choice,
   }) {
-    if (isNewLook(context)) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => LookDayPage(
-            now: heatmapClock(),
-            day: day,
-            bills: dayBills,
-            ahead: ahead,
-            choice: choice,
-          ),
-        ),
-      );
-      return;
-    }
     final finance = context.read<FinanceProvider>();
     showModalBottomSheet<void>(
       context: context,

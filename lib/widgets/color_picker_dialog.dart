@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+
 /// Colour picker sheet: a shade square (saturation across, brightness
 /// down) under a hue slider, a hex field that can be typed or pasted, and a
 /// row of saved colours. Returns the chosen colour, or null when dismissed.
@@ -12,20 +15,28 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Any colour can be chosen. One that is hard to read as text (the accent
 /// is used for headline figures) gets a warning line, never a disabled
 /// button.
+///
+/// The new look opens it as a page.
 Future<Color?> showColorPickerDialog(
   BuildContext context, {
   required Color initial,
   String title = 'Pick a colour',
-}) => showModalBottomSheet<Color>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  showDragHandle: true,
-  // Only the handle drags the sheet: a vertical drag on the shade square
-  // must change brightness, not pull the sheet down.
-  enableDrag: false,
-  builder: (_) => _ColorPickerSheet(initial: initial, title: title),
-);
+}) => isNewLook(context)
+    ? Navigator.of(context).push<Color>(
+        MaterialPageRoute(
+          builder: (_) => _ColorPickerSheet(initial: initial, title: title),
+        ),
+      )
+    : showModalBottomSheet<Color>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        // Only the handle drags the sheet: a vertical drag on the shade
+        // square must change brightness, not pull the sheet down.
+        enableDrag: false,
+        builder: (_) => _ColorPickerSheet(initial: initial, title: title),
+      );
 
 /// Saved colours are shared by every picker (accent and categories) and
 /// kept on this device.
@@ -143,6 +154,95 @@ class _ColorPickerSheetState extends State<_ColorPickerSheet> {
     _storeSaved();
   }
 
+  /// The colour now, its hex to type or paste, and a copy button.
+  Widget _hexRow(ColorScheme scheme, Color color) => Row(
+    children: [
+      Container(
+        width: 36,
+        height: 36,
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          border: Border.all(color: scheme.outlineVariant, width: 2),
+        ),
+      ),
+      const SizedBox(width: 12),
+      Expanded(
+        child: TextField(
+          controller: _hex,
+          focusNode: _hexFocus,
+          decoration: const InputDecoration(
+            labelText: 'Hex',
+            prefixText: '#',
+            counterText: '',
+          ),
+          maxLength: 7,
+          textCapitalization: TextCapitalization.characters,
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp('[0-9a-fA-F#]')),
+          ],
+          onChanged: _onHexChanged,
+          onSubmitted: (_) => _hex.text = _hexOf(_hsv.toColor()),
+        ),
+      ),
+      IconButton(
+        tooltip: 'Copy hex',
+        icon: const Icon(Icons.copy_outlined, size: 20),
+        onPressed: () =>
+            Clipboard.setData(ClipboardData(text: '#${_hexOf(color)}')),
+      ),
+    ],
+  );
+
+  Widget _lookPage(BuildContext context, Color color, String? warning) =>
+      LookPage(
+        title: widget.title,
+        dock: [
+          LookButton('Save colour', onTap: _save),
+          LookButton(
+            'Select',
+            main: true,
+            onTap: () => Navigator.pop(context, color),
+          ),
+        ],
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(kLookSide, 6, kLookSide, 20),
+          children: [
+            _ShadeSquare(hsv: _hsv, onChanged: _drag),
+            const SizedBox(height: 12),
+            _HueSlider(hue: _hsv.hue, onChanged: (h) => _drag(_hsv.withHue(h))),
+            const SizedBox(height: 12),
+            _hexRow(Theme.of(context).colorScheme, color),
+            if (warning != null) LookNote(warning),
+            const SizedBox(height: 12),
+            const LookHeading(title: 'Saved'),
+            if (_saved.isEmpty)
+              const LookNote(
+                'Save colour keeps this colour here for next time.',
+              )
+            else ...[
+              Wrap(
+                children: [
+                  for (final c in _saved)
+                    SizedBox.square(
+                      dimension: 48,
+                      child: Center(
+                        child: _SavedSwatch(
+                          color: c,
+                          selected: c.toARGB32() == color.toARGB32(),
+                          onTap: () => _pick(c),
+                          onRemove: () => _unsave(c),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const LookNote('Long-press a saved colour to remove it.'),
+            ],
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -159,6 +259,7 @@ class _ColorPickerSheetState extends State<_ColorPickerSheet> {
               'light theme.'
         : null;
     final current = color.toARGB32();
+    if (watchNewLook(context)) return _lookPage(context, color, warning);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -186,51 +287,7 @@ class _ColorPickerSheetState extends State<_ColorPickerSheet> {
                     onChanged: (h) => _drag(_hsv.withHue(h)),
                   ),
                   const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: color,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: scheme.outlineVariant,
-                            width: 2,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: _hex,
-                          focusNode: _hexFocus,
-                          decoration: const InputDecoration(
-                            labelText: 'Hex',
-                            prefixText: '#',
-                            counterText: '',
-                          ),
-                          maxLength: 7,
-                          textCapitalization: TextCapitalization.characters,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.allow(
-                              RegExp('[0-9a-fA-F#]'),
-                            ),
-                          ],
-                          onChanged: _onHexChanged,
-                          onSubmitted: (_) =>
-                              _hex.text = _hexOf(_hsv.toColor()),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Copy hex',
-                        icon: const Icon(Icons.copy_outlined, size: 20),
-                        onPressed: () => Clipboard.setData(
-                          ClipboardData(text: '#${_hexOf(color)}'),
-                        ),
-                      ),
-                    ],
-                  ),
+                  _hexRow(scheme, color),
                   if (warning != null) ...[
                     const SizedBox(height: 8),
                     Row(

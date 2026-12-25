@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/update_service.dart';
 import 'balance_gap_card.dart';
+import 'card_limit_card.dart';
 import 'import_health_banner.dart';
 import 'update_banner.dart';
 
@@ -21,7 +22,7 @@ class NoticeStack extends StatefulWidget {
 
 class _NoticeStackState extends State<NoticeStack> {
   /// The notice paged to: 0 the update, 1 the import warning, 2 a missing
-  /// payment. Its place in the pager moves as others come and go.
+  /// payment, 3 a card's limit. Its place in the pager moves as others come and go.
   late int _chosen = widget.importFirst ? 1 : 0;
 
   @override
@@ -53,6 +54,7 @@ class _NoticeStackState extends State<NoticeStack> {
   @override
   Widget build(BuildContext context) {
     final gaps = watchBalanceGaps(context);
+    final limits = watchLowLimits(context);
     return ValueListenableBuilder<UpdateList?>(
       valueListenable: availableUpdate,
       builder: (context, updates, _) => ValueListenableBuilder<bool>(
@@ -61,6 +63,7 @@ class _NoticeStackState extends State<NoticeStack> {
           final up = [
             if (UpdateBanner.showing(context, updates)) 0,
             if (importShowing) 1,
+            if (limits.isNotEmpty) 3,
             if (gaps.isNotEmpty) 2,
           ];
           final at = up.contains(_chosen) ? up.indexOf(_chosen) : 0;
@@ -73,6 +76,7 @@ class _NoticeStackState extends State<NoticeStack> {
               Offstage(offstage: shown != 0, child: const UpdateBanner()),
               Offstage(offstage: shown != 1, child: const ImportHealthBanner()),
               Offstage(offstage: shown != 2, child: BalanceGapNotice(gaps)),
+              Offstage(offstage: shown != 3, child: CardLimitNotice(limits)),
               if (up.length > 1)
                 // Pulls up into the shown card's bottom gap.
                 Transform.translate(

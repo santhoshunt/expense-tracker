@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart';
 import '../models/account.dart';
 import '../models/emi_plan.dart';
 import '../providers/finance_provider.dart';
@@ -805,6 +807,54 @@ Future<void> showEmiBillsSheet(
   EmiPlan plan, {
   required DateTime now,
 }) {
+  final today = DateTime(now.year, now.month, now.day);
+  double sum(double Function(EmiBill) of) =>
+      plan.bills.fold(0.0, (s, b) => s + of(b));
+  // The split the charges row's note uses: the fee on its own, GST as the
+  // bill's whole GST.
+  List<String> madeOf(EmiBill b) => [
+    'EMI ${fmtMoneyWhole(b.emi)} '
+        '(interest ${fmtMoneyWhole(b.interest)})',
+    'GST ${fmtMoneyWhole(b.gst)}',
+    if (b.fee > 0) 'fee ${fmtMoneyWhole(b.fee)}',
+  ];
+  final totals = [
+    ('Purchase', plan.principal),
+    ('Interest', sum((b) => b.interest)),
+    ('Processing fee', plan.fee),
+    ('GST', sum((b) => b.gst)),
+    ('Cost in all', sum((b) => b.total)),
+  ];
+  if (isNewLook(context)) {
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => LookPage(
+          title: 'Every bill',
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 24),
+            children: [
+              if (plan.label.trim().isNotEmpty) LookNote(plan.label.trim()),
+              for (final b in plan.bills)
+                LookMoneyLine(
+                  key: ValueKey('emi-bill-${b.number}'),
+                  title: b.date.isAfter(today)
+                      ? fmtDate(b.date)
+                      : '${fmtDate(b.date)}, billed',
+                  sub:
+                      '${madeOf(b).join(', ')}\n'
+                      'Not billed after this ${fmtMoneyWhole(b.balanceAfter)}',
+                  figure: fmtMoneyWhole(b.total),
+                ),
+              const SizedBox(height: 18),
+              const LookHeading(title: 'In all'),
+              for (final (label, value) in totals)
+                LookMoneyLine(title: label, figure: fmtMoneyWhole(value)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -816,9 +866,6 @@ Future<void> showEmiBillsSheet(
       final muted = theme.textTheme.bodySmall?.copyWith(
         color: scheme.onSurfaceVariant,
       );
-      final today = DateTime(now.year, now.month, now.day);
-      double sum(double Function(EmiBill) of) =>
-          plan.bills.fold(0.0, (s, b) => s + of(b));
       return DraggableScrollableSheet(
         expand: false,
         initialChildSize: 0.85,
@@ -867,17 +914,7 @@ Future<void> showEmiBillsSheet(
                         ),
                       ],
                     ),
-                    // The split the charges row's note uses: the fee on
-                    // its own, GST as the bill's whole GST.
-                    Text(
-                      joinFacts([
-                        'EMI ${fmtMoneyWhole(b.emi)} '
-                            '(interest ${fmtMoneyWhole(b.interest)})',
-                        'GST ${fmtMoneyWhole(b.gst)}',
-                        if (b.fee > 0) 'fee ${fmtMoneyWhole(b.fee)}',
-                      ]),
-                      style: muted,
-                    ),
+                    Text(joinFacts(madeOf(b)), style: muted),
                     Text(
                       'Not billed after this ${fmtMoneyWhole(b.balanceAfter)}',
                       style: muted,
@@ -886,15 +923,12 @@ Future<void> showEmiBillsSheet(
                 ),
               ),
             const Divider(height: 24),
-            _FigureRow('Purchase', fmtMoneyWhole(plan.principal)),
-            _FigureRow('Interest', fmtMoneyWhole(sum((b) => b.interest))),
-            _FigureRow('Processing fee', fmtMoneyWhole(plan.fee)),
-            _FigureRow('GST', fmtMoneyWhole(sum((b) => b.gst))),
-            _FigureRow(
-              'Cost in all',
-              fmtMoneyWhole(sum((b) => b.total)),
-              bold: true,
-            ),
+            for (final (i, (label, value)) in totals.indexed)
+              _FigureRow(
+                label,
+                fmtMoneyWhole(value),
+                bold: i == totals.length - 1,
+              ),
           ],
         ),
       );

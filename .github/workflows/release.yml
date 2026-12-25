@@ -181,10 +181,25 @@ jobs:
     permissions:
       contents: write # create the release and upload assets
     steps:
+      # Only the release's notes: What's new on the app's update page.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: notes
+      - name: Take this version's notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -s "notes/$TAG.md" ]; then
+            cp "notes/$TAG.md" release-notes.md
+          else
+            echo "::warning::No notes/$TAG.md; the release says so."
+            echo "- Fixes and small changes" > release-notes.md
+          fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: apk
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
           files: app-release.apk
-          generate_release_notes: true
+          body_path: release-notes.md

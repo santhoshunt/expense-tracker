@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/transaction.dart';
@@ -106,7 +107,8 @@ class _CardSpendSectionState extends State<CardSpendSection> {
                   message: monthWords
                       ? 'Spending on this card in the current calendar month, '
                             'by the date each payment happened, whatever month '
-                            'the dashboard shows. Transfers are left out.'
+                            '${isNewLook(context) ? 'the month map' : 'the dashboard'} '
+                            'shows. Transfers are left out.'
                       : 'Spending on this card from the day after its last '
                             'statement to its next statement day, by the date '
                             'each payment happened. Transfers are left out.',

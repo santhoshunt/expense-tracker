@@ -54,14 +54,16 @@ class LookBlocks extends StatelessWidget {
         lookTextSize(context, word, style).width / kLookHair + _pad * 2,
   ].fold(0.0, math.max);
 
-  /// The least height of [t] at [width].
+  /// The least height of [t] at [width], its amount on one line.
   double _height(BuildContext context, LookTile t, double width) => [
     for (final (text, style) in _words(t))
       lookTextSize(
         context,
         text,
         style,
-        width: math.max(1, (width - _pad * 2) * kLookHair),
+        width: identical(style, _money)
+            ? double.infinity
+            : math.max(1, (width - _pad * 2) * kLookHair),
       ).height.ceilToDouble(),
   ].fold(_pad * 2 + 1, (s, h) => s + h);
 
@@ -205,7 +207,19 @@ class LookBlocks extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           for (final (text, style) in _words(t))
-            Text(text, style: style.copyWith(color: ink)),
+            // An amount is made smaller, never broken over two lines.
+            if (identical(style, _money))
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  style: style.copyWith(color: ink),
+                ),
+              )
+            else
+              Text(text, style: style.copyWith(color: ink)),
         ],
       ),
     );

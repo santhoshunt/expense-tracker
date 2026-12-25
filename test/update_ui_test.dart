@@ -224,8 +224,8 @@ void main() {
     expect(installer.installs, 1);
   });
 
-  testWidgets('the first launch on the new version says so and points at '
-      'the switch', (tester) async {
+  testWidgets('the first launch on the new version says so, with its notes '
+      'behind What\'s new', (tester) async {
     SharedPreferences.setMockInitialValues({
       'update_installing_tag_v1': 'v1.20.0',
       // A check already ran today: no network in this test.
@@ -254,7 +254,8 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('Updated to v1.20.0'), findsOneWidget);
+    expect(find.text('Updated to v1.20.0'), findsOneWidget);
+    expect(find.text("What's new"), findsOneWidget);
     expect(settings.updateInstallingTag, isNull, reason: 'said once');
   });
 }

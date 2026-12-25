@@ -2,13 +2,22 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../screens/app_nav.dart';
 import '../screens/transactions_screen.dart' show TxFilterRequest;
 import 'dispose_scope.dart';
+import 'editor_sheet.dart';
 import 'hue_color_picker.dart';
 import 'undo_snackbar.dart';
+
+/// A dialog, or in the new look a page: the builder asks [isEditorPage].
+Future<T?> _open<T>(BuildContext context, WidgetBuilder builder) =>
+    isNewLook(context)
+    ? showEditorSheet<T>(context, page: true, builder: builder)
+    : showDialog<T>(context: context, builder: builder);
 
 /// Edits one tag everywhere it is used: its name (renaming to an existing
 /// tag merges the two), its colour, or deletes it; it also opens the tag's
@@ -41,6 +50,7 @@ Future<void> showTagEditor(
       .where((x) => x.tag != null && tagKey(x.tag!) == tagKey(tag))
       .length;
   final rowsText = count == 1 ? '1 transaction' : '$count transactions';
+  final paymentsText = count == 1 ? '1 payment' : '$count payments';
   final budgetsText = budgets == 1 ? '1 budget' : '$budgets budgets';
   // "On 3 transactions · 1 budget" and what Delete does, each part left
   // out at 0.
@@ -50,9 +60,9 @@ Future<void> showTagEditor(
     if (budgets > 0) 'deletes $budgetsText',
   ];
 
-  final result = await showDialog<({String? name, Color colour})>(
-    context: context,
-    builder: (ctx) => DisposeScope(
+  final result = await _open<({String? name, Color colour})>(
+    context,
+    (ctx) => DisposeScope(
       disposables: [ctrl],
       child: StatefulBuilder(
         builder: (ctx, setState) {
@@ -66,6 +76,83 @@ Future<void> showTagEditor(
           final quiet = theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           );
+          final page = isEditorPage(ctx);
+          void see() {
+            Navigator.pop(ctx);
+            AppNav.instance.openTransactions(
+              context,
+              TxFilterRequest(tag: tag),
+            );
+          }
+
+          final field = TextField(
+            controller: ctrl,
+            // On a page the keyboard would cover what the page shows.
+            autofocus: !page,
+            maxLength: kMaxTagLength,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Name',
+              // A name that normalises to nothing (blank, or only
+              // "|") says why Save is off.
+              helperText: name == null
+                  ? 'Enter a name'
+                  : merges == null
+                  ? null
+                  : 'Merges with the existing tag "$merges"',
+              helperMaxLines: 2,
+            ),
+            onChanged: (_) => setState(() {}),
+            // The keyboard's done key saves, as Save would.
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) {
+              if (changed) {
+                Navigator.pop(ctx, (name: name, colour: colour));
+              }
+            },
+          );
+          final colours = HueColorPicker(
+            value: colour,
+            noneLabel: 'Default',
+            customTitle: 'Tag colour',
+            onChanged: (c) => setState(() => colour = c),
+          );
+          if (page) {
+            return EditorSheetBody(
+              title: 'Edit tag',
+              menu: [
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text(
+                    'Delete tag',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ),
+              ],
+              menuTooltip: 'Tag actions',
+              onMenu: (_) => Navigator.pop(ctx, (name: null, colour: colour)),
+              footerLabel: merges == null ? 'Save' : 'Merge',
+              onSave: changed
+                  ? () => Navigator.pop(ctx, (name: name, colour: colour))
+                  : null,
+              dirty: ctrl.text != tag || colour != startColour,
+              children: [
+                field,
+                const SizedBox(height: 8),
+                colours,
+                const SizedBox(height: 12),
+                if (usedOn.isNotEmpty)
+                  LookNote(
+                    'On ${[if (count > 0) paymentsText, if (budgets > 0) budgetsText].join(' and ')}. '
+                    'Deleting the tag '
+                    '${[if (count > 0) 'takes it off them', if (budgets > 0) 'deletes $budgetsText'].join(' and ')}'
+                    ', with Undo.',
+                  ),
+                if (count > 0)
+                  LookLine(title: 'See $paymentsText', opens: true, onTap: see),
+              ],
+            );
+          }
           return AlertDialog(
             title: const Text('Edit tag'),
             scrollable: true,
@@ -80,51 +167,16 @@ Future<void> showTagEditor(
                     child: TextButton.icon(
                       icon: const Icon(Icons.list_alt),
                       label: Text('See $rowsText'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        AppNav.instance.openTransactions(
-                          context,
-                          TxFilterRequest(tag: tag),
-                        );
-                      },
+                      onPressed: see,
                     ),
                   ),
                 if (usedOn.isNotEmpty)
                   Text('On ${usedOn.join(' · ')}', style: quiet),
                 // Keeps the floating "Name" label inside the dialog.
                 const SizedBox(height: 8),
-                TextField(
-                  controller: ctrl,
-                  autofocus: true,
-                  maxLength: kMaxTagLength,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(
-                    labelText: 'Name',
-                    // A name that normalises to nothing (blank, or only
-                    // "|") says why Save is off.
-                    helperText: name == null
-                        ? 'Enter a name'
-                        : merges == null
-                        ? null
-                        : 'Merges with the existing tag "$merges"',
-                    helperMaxLines: 2,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                  // The keyboard's done key saves, as Save would.
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) {
-                    if (changed) {
-                      Navigator.pop(ctx, (name: name, colour: colour));
-                    }
-                  },
-                ),
+                field,
                 const SizedBox(height: 8),
-                HueColorPicker(
-                  value: colour,
-                  noneLabel: 'Default',
-                  customTitle: 'Tag colour',
-                  onChanged: (c) => setState(() => colour = c),
-                ),
+                colours,
                 // Delete acts at once, with Undo: say what it takes first.
                 if (deletes.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -189,7 +241,8 @@ Future<void> showTagEditor(
       before.isEmpty
           ? 'Deleted tag "$tag"$budgetText'
           : 'Deleted tag "$tag" from ${before.length} '
-                '${before.length == 1 ? 'transaction' : 'transactions'}'
+                '${isNewLook(context) ? 'payment' : 'transaction'}'
+                '${before.length == 1 ? '' : 's'}'
                 '$budgetText',
       () async {
         await finance.restoreEditedTransactions(before);
@@ -254,9 +307,9 @@ Future<void> showNewTagDialog(BuildContext context) async {
   ];
   final ctrl = TextEditingController();
   var colour = kNoCategoryColor;
-  final result = await showDialog<({String name, Color colour})>(
-    context: context,
-    builder: (ctx) => DisposeScope(
+  final result = await _open<({String name, Color colour})>(
+    context,
+    (ctx) => DisposeScope(
       disposables: [ctrl],
       child: StatefulBuilder(
         builder: (ctx, setState) {
@@ -264,58 +317,62 @@ Future<void> showNewTagDialog(BuildContext context) async {
           final taken = name == null
               ? null
               : existing.where((e) => tagKey(e) == tagKey(name)).firstOrNull;
+          final save = name != null && taken == null
+              ? () => Navigator.pop(ctx, (name: name, colour: colour))
+              : null;
+          final children = [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              maxLength: kMaxTagLength,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                labelText: 'Name',
+                // A name that normalises to nothing (blank, or only
+                // "|") says why Save is off.
+                helperText: name == null
+                    ? 'Enter a name'
+                    : taken == null
+                    ? null
+                    : 'A tag named "$taken" already exists',
+                helperMaxLines: 2,
+              ),
+              onChanged: (_) => setState(() {}),
+              // The keyboard's done key saves, as Save would.
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => save?.call(),
+            ),
+            const SizedBox(height: 8),
+            HueColorPicker(
+              value: colour,
+              noneLabel: 'Default',
+              customTitle: 'Tag colour',
+              onChanged: (c) => setState(() => colour = c),
+            ),
+          ];
+          if (isEditorPage(ctx)) {
+            return EditorSheetBody(
+              title: 'New tag',
+              footerLabel: 'Save',
+              onSave: save,
+              dirty: ctrl.text.isNotEmpty || colour != kNoCategoryColor,
+              children: children,
+            );
+          }
           return AlertDialog(
             title: const Text('New tag'),
             scrollable: true,
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: ctrl,
-                  autofocus: true,
-                  maxLength: kMaxTagLength,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: InputDecoration(
-                    labelText: 'Name',
-                    // A name that normalises to nothing (blank, or only
-                    // "|") says why Save is off.
-                    helperText: name == null
-                        ? 'Enter a name'
-                        : taken == null
-                        ? null
-                        : 'A tag named "$taken" already exists',
-                    helperMaxLines: 2,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                  // The keyboard's done key saves, as Save would.
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) {
-                    if (name != null && taken == null) {
-                      Navigator.pop(ctx, (name: name, colour: colour));
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                HueColorPicker(
-                  value: colour,
-                  noneLabel: 'Default',
-                  customTitle: 'Tag colour',
-                  onChanged: (c) => setState(() => colour = c),
-                ),
-              ],
+              children: children,
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
                 child: const Text('Cancel'),
               ),
-              FilledButton(
-                onPressed: name != null && taken == null
-                    ? () => Navigator.pop(ctx, (name: name, colour: colour))
-                    : null,
-                child: const Text('Save'),
-              ),
+              FilledButton(onPressed: save, child: const Text('Save')),
             ],
           );
         },

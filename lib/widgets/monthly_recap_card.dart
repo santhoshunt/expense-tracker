@@ -71,14 +71,6 @@ class MonthlyRecapCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     final monthName = monthFormat.format(recap.month);
-    final prevShort = shortMonthFormat.format(
-      DateTime(recap.month.year, recap.month.month - 1),
-    );
-    final compare = recap.vsPrevious;
-    final showDelta = compare.state == CompareState.ok;
-    final deltaText = compare.negligible
-        ? 'About the same as $prevShort'
-        : deltaPhrase(compare, than: ' than $prevShort');
     final merchant = recap.topMerchant;
 
     // No margin: the Overview spaces its cards itself, and the default 4dp
@@ -110,8 +102,8 @@ class MonthlyRecapCard extends StatelessWidget {
                   child: _Stat(
                     label: 'Spent',
                     value: fmtMoneyWhole(recap.spent),
-                    note: showDelta ? deltaText : null,
-                    noteCompare: compare,
+                    note: recapChange(recap),
+                    noteCompare: recap.vsPrevious,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -186,6 +178,74 @@ class MonthlyRecapCard extends StatelessWidget {
   }
 }
 
+/// A recap's spending against the month before, in words; null with no fair
+/// comparison.
+String? recapChange(MonthlyRecap recap) {
+  final compare = recap.vsPrevious;
+  if (compare.state != CompareState.ok) return null;
+  final before = shortMonthFormat.format(
+    DateTime(recap.month.year, recap.month.month - 1),
+  );
+  return compare.negligible
+      ? 'About the same as $before'
+      : deltaPhrase(compare, than: ' than $before');
+}
+
+/// The words of a month against the one before it. [window] says which days
+/// are compared, or that not enough is on record. [note] is what came of it,
+/// null when there is nothing to compare; a change to colour when [marked].
+/// [full] is all of last month, while this one runs.
+({String window, String? note, bool marked, String? full}) paceWords(
+  MonthComparison c,
+) {
+  final monthName = monthFormat.format(c.month);
+  final short = shortMonthFormat.format(c.month);
+  final prevShort = shortMonthFormat.format(c.previousMonth);
+  final prevLong = monthFormat.format(c.previousMonth);
+  final byDay = c.partial ? ' by this day' : '';
+  final prev = c.vsPrevious;
+  final compared = prev.state != CompareState.notEnoughHistory;
+  // A shorter last month is taken whole once today passes its length:
+  // on 30 March the reference is all of February, not "1 till 30 Feb".
+  final prevDays = daysInMonth(c.previousMonth.year, c.previousMonth.month);
+  final prevWindow = c.throughDay >= prevDays
+      ? 'all of $prevShort'
+      : '1 till ${c.throughDay} $prevShort';
+  return (
+    window: !compared
+        ? 'Not enough of $prevShort on record to compare'
+        : c.partial
+        ? '1 till ${c.throughDay} $short against $prevWindow'
+        : 'All of $short against all of $prevShort',
+    marked: !prev.empty && prev.state == CompareState.ok,
+    note: prev.empty
+        ? c.partial
+              ? 'Nothing recorded this month or in $prevLong.'
+              : 'Nothing recorded in $monthName or in $prevLong.'
+        : switch (prev.state) {
+            CompareState.ok =>
+              prev.negligible
+                  ? 'About the same as $prevShort$byDay'
+                  : deltaPhrase(prev, than: ' than $prevShort$byDay'),
+            CompareState.newThisMonth =>
+              c.partial
+                  ? 'All of it new. Nothing in $prevLong by this day.'
+                  : 'All of it new. Nothing in all of $prevLong.',
+            CompareState.noneThisMonth =>
+              c.partial
+                  ? 'Nothing yet this month. $prevLong had reached '
+                        '${fmtMoneyWhole(prev.reference)} by now.'
+                  : 'Nothing in $monthName. $prevLong came to '
+                        '${fmtMoneyWhole(prev.reference)}.',
+            CompareState.notEnoughHistory => null,
+          },
+    // While the month runs, all of last month for scale.
+    full: c.partial && compared && !prev.empty && prev.referenceFull > 0
+        ? 'All of $prevLong: ${fmtMoneyWhole(prev.referenceFull)}'
+        : null,
+  );
+}
+
 /// Trends' month against the one before it, for any month in Month view:
 /// spending through today (or the whole month once it has ended) against
 /// the same days of the previous month, the gap between them, and while the
@@ -208,27 +268,13 @@ class MonthPaceCard extends StatelessWidget {
     final monthName = monthFormat.format(month);
     final short = shortMonthFormat.format(month);
     final prevShort = shortMonthFormat.format(c.previousMonth);
-    final prevLong = monthFormat.format(c.previousMonth);
-    final byDay = c.partial ? ' by this day' : '';
+    final words = paceWords(c);
     final prev = c.vsPrevious;
     final compared = prev.state != CompareState.notEnoughHistory;
     // Both bars share one scale, so their lengths compare.
     final top = compared && prev.reference > prev.actual
         ? prev.reference
         : prev.actual;
-    // A shorter last month is taken whole once today passes its length:
-    // on 30 March the reference is all of February, not "1 till 30 Feb".
-    final prevDays = daysInMonth(c.previousMonth.year, c.previousMonth.month);
-    final prevWindow = c.throughDay >= prevDays
-        ? 'all of $prevShort'
-        : '1 till ${c.throughDay} $prevShort';
-    final window = c.partial
-        ? '1 till ${c.throughDay} $short against $prevWindow'
-        : 'All of $short against all of $prevShort';
-    // While the month runs, all of last month for scale.
-    final fullLine = c.partial && compared && prev.referenceFull > 0
-        ? 'All of $prevLong: ${fmtMoneyWhole(prev.referenceFull)}'
-        : null;
 
     // No margin, as the recap card.
     return Card(
@@ -266,20 +312,10 @@ class MonthPaceCard extends StatelessWidget {
                 ),
               ),
             ),
-            Text(
-              compared
-                  ? window
-                  : 'Not enough of $prevShort on record to compare',
-              style: muted,
-            ),
+            Text(words.window, style: muted),
             if (prev.empty) ...[
               const SizedBox(height: 8),
-              Text(
-                c.partial
-                    ? 'Nothing recorded this month or in $prevLong.'
-                    : 'Nothing recorded in $monthName or in $prevLong.',
-                style: muted,
-              ),
+              Text(words.note!, style: muted),
             ] else ...[
               const SizedBox(height: 10),
               _PaceBar(
@@ -297,44 +333,22 @@ class MonthPaceCard extends StatelessWidget {
                   color: scheme.outline,
                 ),
               ],
-              switch (prev.state) {
-                CompareState.ok => Padding(
+              if (words.note case final note?)
+                Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: DeltaNote(
-                    text: prev.negligible
-                        ? 'About the same as $prevShort$byDay'
-                        : deltaPhrase(prev, than: ' than $prevShort$byDay'),
-                    delta: prev.delta,
-                    style: text.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+                  child: words.marked
+                      ? DeltaNote(
+                          text: note,
+                          delta: prev.delta,
+                          style: text.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : Text(note, style: muted),
                 ),
-                CompareState.newThisMonth => Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    c.partial
-                        ? 'All of it new. Nothing in $prevLong by this day.'
-                        : 'All of it new. Nothing in all of $prevLong.',
-                    style: muted,
-                  ),
-                ),
-                CompareState.noneThisMonth => Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    c.partial
-                        ? 'Nothing yet this month. $prevLong had reached '
-                              '${fmtMoneyWhole(prev.reference)} by now.'
-                        : 'Nothing in $monthName. $prevLong came to '
-                              '${fmtMoneyWhole(prev.reference)}.',
-                    style: muted,
-                  ),
-                ),
-                CompareState.notEnoughHistory => const SizedBox.shrink(),
-              },
-              if (fullLine != null) ...[
+              if (words.full case final full?) ...[
                 Divider(height: 20, color: scheme.outlineVariant),
-                Text(fullLine, style: muted),
+                Text(full, style: muted),
               ],
               if (onSeeChart case final see?)
                 Align(

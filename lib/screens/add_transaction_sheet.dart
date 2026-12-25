@@ -37,7 +37,7 @@ import '../widgets/undo_snackbar.dart';
 import 'app_nav.dart' show reportUnsavedInput;
 import 'card_rewards_page.dart'
     show everythingElseLabel, rewardGroupLabel, wholeHundredsNote;
-import 'classifiers_screen.dart' show showRuleDialog;
+import 'classifiers_screen.dart' show rulePatternFor, showRuleDialog;
 import 'transactions_screen.dart' show txDayName;
 
 part '../look/entry_page.dart';

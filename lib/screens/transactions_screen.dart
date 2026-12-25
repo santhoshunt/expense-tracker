@@ -8,6 +8,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
+import '../look/look_sheets.dart' show payWords;
 import '../look/payment_row.dart';
 import '../models/account.dart';
 import '../models/saved_filter.dart';
@@ -168,11 +169,16 @@ class TransactionsScreen extends StatefulWidget {
   /// Told what Back does first here, in the new look: it ends a selection.
   final ValueNotifier<VoidCallback?>? backStep;
 
+  /// On a page of its own over the one that asked ([openLookPayments]), what
+  /// its back arrow does; it shows [request] from the start. Null on the tab.
+  final VoidCallback? onBack;
+
   const TransactionsScreen({
     super.key,
     this.request,
     this.filterToken = 0,
     this.backStep,
+    this.onBack,
   });
 
   @override
@@ -578,52 +584,60 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.onBack != null) _takeRequest();
+  }
+
+  @override
   void didUpdateWidget(TransactionsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.filterToken != oldWidget.filterToken) {
-      final req = widget.request;
-      // Reset-then-apply: a stale chip from a previous visit must not AND
-      // with the incoming request.
-      _filter = switch (req?.type) {
-        TxType.income => _Filter.income,
-        TxType.expense => _Filter.expense,
-        null => _Filter.all,
-      };
-      _categoryFilter.clear();
-      _groupFilter.clear();
-      _budgetFilter.clear();
-      _tagFilter.clear();
-      _minAmount = null;
-      _maxAmount = null;
-      // Cancel any in-flight debounce or it re-applies the pre-reset text
-      // ~250ms after the deep-link lands.
-      _searchDebounce?.cancel();
-      _search = req?.query ?? '';
-      _searchCtrl.text = _search;
-      // A deep-link is a navigation, not an edit — leftover multi-select
-      // mode would greet it with a selection bar nobody asked for.
-      _selected.clear();
-      _selectMode = false;
-      _accountId = req?.accountId;
-      _rangeFilter = req?.range;
-      _rangeCounted = req?.range != null && req!.rangeCounted;
-      _rangeLabel = req?.range != null ? req!.rangeLabel : null;
-      _monthFilter = _rangeFilter == null ? req?.month : null;
-      if (req?.categoryId != null) _categoryFilter.add(req!.categoryId!);
-      if (req?.groupId != null) _groupFilter.add(req!.groupId!);
-      if (req?.budgetId != null) _budgetFilter.add(req!.budgetId!);
-      if (req?.tag != null) _tagFilter.add(tagKey(req!.tag!));
-      _idFilter = req?.ids;
-      // A deep-link is a jump, not a sideways step. Post-frame because
-      // didUpdateWidget runs during build and a synchronous jumpToPage
-      // would mutate scroll positions mid-build.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _pageCtrl.hasClients) {
-          _pageCtrl.jumpToPage(_filter.index);
-        }
-        if (mounted && (req?.openFilters ?? false)) _openFilterSheet();
-      });
-    }
+    if (widget.filterToken != oldWidget.filterToken) _takeRequest();
+  }
+
+  void _takeRequest() {
+    final req = widget.request;
+    // Reset-then-apply: a stale chip from a previous visit must not AND
+    // with the incoming request.
+    _filter = switch (req?.type) {
+      TxType.income => _Filter.income,
+      TxType.expense => _Filter.expense,
+      null => _Filter.all,
+    };
+    _categoryFilter.clear();
+    _groupFilter.clear();
+    _budgetFilter.clear();
+    _tagFilter.clear();
+    _minAmount = null;
+    _maxAmount = null;
+    // Cancel any in-flight debounce or it re-applies the pre-reset text
+    // ~250ms after the deep-link lands.
+    _searchDebounce?.cancel();
+    _search = req?.query ?? '';
+    _searchCtrl.text = _search;
+    // A deep-link is a navigation, not an edit — leftover multi-select
+    // mode would greet it with a selection bar nobody asked for.
+    _selected.clear();
+    _selectMode = false;
+    _accountId = req?.accountId;
+    _rangeFilter = req?.range;
+    _rangeCounted = req?.range != null && req!.rangeCounted;
+    _rangeLabel = req?.range != null ? req!.rangeLabel : null;
+    _monthFilter = _rangeFilter == null ? req?.month : null;
+    if (req?.categoryId != null) _categoryFilter.add(req!.categoryId!);
+    if (req?.groupId != null) _groupFilter.add(req!.groupId!);
+    if (req?.budgetId != null) _budgetFilter.add(req!.budgetId!);
+    if (req?.tag != null) _tagFilter.add(tagKey(req!.tag!));
+    _idFilter = req?.ids;
+    // A deep-link is a jump, not a sideways step. Post-frame because
+    // didUpdateWidget runs during build and a synchronous jumpToPage
+    // would mutate scroll positions mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageCtrl.hasClients) {
+        _pageCtrl.jumpToPage(_filter.index);
+      }
+      if (mounted && (req?.openFilters ?? false)) _openFilterSheet();
+    });
   }
 
   Timer? _searchDebounce;
@@ -636,6 +650,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       if (mounted) setState(() => _search = v);
     });
   }
+
+  /// Whose ⋮ menu its entries are: a page of its own leaves the tab's alone,
+  /// and those of a page beneath it.
+  late final int _menuTab = widget.onBack == null
+      ? kHomeTabTransactions
+      : --_lastMenuPage;
+
+  static int _lastMenuPage = 0;
 
   /// The ⋮ menu entries' labels as last published, joined.
   String? _menuLabels;
@@ -679,7 +701,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     _menuLabels = labels;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      AppNav.instance.pageMenu.publish(this, kHomeTabTransactions, entries);
+      AppNav.instance.pageMenu.publish(this, _menuTab, entries);
     });
   }
 
@@ -1566,10 +1588,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           // The floating button adds; the empty list offers the import.
           ? EmptyState(
               icon: Icons.receipt_long_outlined,
-              message: AppNav.instance.canImportSms
-                  ? 'No transactions yet.\n\nImport your bank SMS '
-                        'to bring in past payments.'
-                  : 'No transactions yet.',
+              message: payWords(context)(
+                AppNav.instance.canImportSms
+                    ? 'No transactions yet.\n\nImport your bank SMS '
+                          'to bring in past payments.'
+                    : 'No transactions yet.',
+              ),
               actionLabel: AppNav.instance.canImportSms ? 'Import SMS' : null,
               actionIcon: Icons.sms_outlined,
               onAction: AppNav.instance.canImportSms
@@ -1610,10 +1634,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     showAppToast(
       context,
       changed == 0
-          ? 'No rows changed.'
+          ? isNewLook(context)
+                ? 'No payments changed.'
+                : 'No rows changed.'
           : done ??
-                '$what set on $changed transaction'
-                    '${changed == 1 ? '' : 's'}.',
+                payWords(context)(
+                  '$what set on $changed transaction'
+                  '${changed == 1 ? '' : 's'}.',
+                ),
       tone: changed == 0 ? AppToastTone.info : AppToastTone.change,
       icon: changed == 0 ? null : icon,
       duration: const Duration(seconds: 5),
@@ -1690,9 +1718,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       context: context,
       title: 'Set category',
       subtitle: [
-        'On $n transaction${n == 1 ? '' : 's'}.',
+        payWords(context)('On $n transaction${n == 1 ? '' : 's'}.'),
         if (types.length > 1)
-          'Mixed selection: the category applies only to rows of its own '
+          'Mixed selection: the category applies only to '
+              '${isNewLook(context) ? 'payments' : 'rows'} of its own '
               'type, income or expense.',
       ].join(' '),
       items: [
@@ -1768,9 +1797,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final result = await showPickerSheet<String>(
       context: context,
       title: 'Assign to account',
-      subtitle:
-          'Moves $count transaction${count == 1 ? '' : 's'}. '
-          'This cannot be undone.',
+      subtitle: payWords(context)(
+        'Moves $count transaction${count == 1 ? '' : 's'}. '
+        'This cannot be undone.',
+      ),
       items: [
         for (final a in accounts)
           PickerItem(
@@ -1786,10 +1816,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final n = _selected.length;
     // No Undo here: assignment also rewrites account key sets, which a row
     // snapshot cannot restore — the dialog carries the weight instead.
+    final say = payWords(context);
     if (!await _confirmBulk(
-      'Assign $n transaction${n == 1 ? '' : 's'}?',
-      'The selected transactions move to "${target.displayName}". Any stated '
-          'balance they carry for another account is dropped.',
+      say('Assign $n transaction${n == 1 ? '' : 's'}?'),
+      '${say('The selected transactions move to ')}"${target.displayName}". '
+      'Any stated balance they carry for another account is dropped.',
     )) {
       return;
     }
@@ -1806,6 +1837,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final moved = _selectedSnapshot(finance).any((t) => t.countIn != null);
     final stamp = await showEditorSheet<DateTime>(
       context,
+      page: true,
       builder: (ctx) =>
           _BulkDateTimeSheet(count: _selected.length, moved: moved),
     );
@@ -1847,6 +1879,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final shared = months.length == 1 ? months.single : null;
     final result = await showEditorSheet<({DateTime? month})>(
       context,
+      page: true,
       builder: (ctx) => _BulkCountInSheet(
         // The 12 months before the newest row's month to 2 after it,
         // newest first, as the month picker lists them.
@@ -1870,7 +1903,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   /// [stamp] null puts the moved rows back on their own dates. No confirm:
   /// the toast's Undo puts every row back.
   Future<void> _applyCountIn(FinanceProvider finance, DateTime? stamp) async {
-    String rows(int n) => '$n transaction${n == 1 ? '' : 's'}';
+    final say = payWords(context);
+    String rows(int n) => say('$n transaction${n == 1 ? '' : 's'}');
     // A split part's siblings move with it, so Undo restores them too.
     final snapshot = finance.withSplitSiblings(_selected);
     final changed = await finance.setCountInForMany(Set.of(_selected), stamp);
@@ -1903,6 +1937,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final result =
         await showEditorSheet<({Set<String> add, Set<String> remove})>(
           context,
+          page: true,
           builder: (ctx) => _BulkTagSheet(
             present: present,
             suggestions: finance.tagSuggestions,
@@ -1959,6 +1994,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // text no longer push the cycles off the screen.
     final cycle = await showEditorSheet<SubscriptionCycle>(
       context,
+      page: true,
       builder: (ctx) => _BulkSubscriptionSheet(
         labels: labels.values.toList(),
         skipped: skipped,
@@ -2035,7 +2071,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Delete $count transaction${count == 1 ? '' : 's'}?'),
+        title: Text(
+          payWords(ctx)('Delete $count transaction${count == 1 ? '' : 's'}?'),
+        ),
         content: const Text(
           'They are removed from the ledger. Undo restores them.',
         ),
@@ -2061,7 +2099,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     setState(_selected.clear);
     showUndoSnackBar(
       context,
-      'Deleted ${removed.length} transaction${removed.length == 1 ? '' : 's'}',
+      payWords(context)(
+        'Deleted ${removed.length} transaction'
+        '${removed.length == 1 ? '' : 's'}',
+      ),
       () => finance.restoreTransactions(removed),
       icon: Icons.delete_sweep_outlined,
       tone: AppToastTone.removal,
@@ -3527,26 +3568,37 @@ class _BulkSubscriptionSheetState extends State<_BulkSubscriptionSheet> {
         Text(
           [
             if (skipped > 0)
-              '$skipped row${skipped == 1 ? '' : 's'} skipped '
+              '$skipped ${isEditorPage(context) ? 'payment' : 'row'}'
+                  '${skipped == 1 ? '' : 's'} skipped '
                   '(income, transfers, or no merchant).',
             'Every payment to ${n == 1 ? 'it' : 'them'} counts.',
-          ].join(' · '),
+          ].join(isEditorPage(context) ? ' ' : ' · '),
           style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
         const SizedBox(height: 16),
-        Wrap(
-          key: const ValueKey('bulk-subscription-cycle'),
-          spacing: 8,
-          runSpacing: 4,
-          children: [
+        if (isEditorPage(context))
+          LookChoices([
             for (final c in SubscriptionCycle.values)
-              ChoiceChip(
-                label: Text(c.label),
-                selected: c == _cycle,
-                onSelected: (_) => setState(() => _cycle = c),
+              LookChip(
+                c.label,
+                on: c == _cycle,
+                onTap: () => setState(() => _cycle = c),
               ),
-          ],
-        ),
+          ])
+        else
+          Wrap(
+            key: const ValueKey('bulk-subscription-cycle'),
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final c in SubscriptionCycle.values)
+                ChoiceChip(
+                  label: Text(c.label),
+                  selected: c == _cycle,
+                  onSelected: (_) => setState(() => _cycle = c),
+                ),
+            ],
+          ),
       ],
     );
   }
@@ -3600,16 +3652,24 @@ class _BulkTagSheetState extends State<_BulkTagSheet> {
     final add = pendingTagsOf(_add, _ctrl).toSet();
     final changed = add.isNotEmpty || _remove.isNotEmpty;
     final n = widget.count;
+    final page = isEditorPage(context);
+    final what = page ? 'payment' : 'transaction';
+    void toggle(String t) => setState(
+      () => _remove.contains(t) ? _remove.remove(t) : _remove.add(t),
+    );
     return EditorSheetBody(
       title: 'Tags',
-      footerLabel: 'Apply to $n transaction${n == 1 ? '' : 's'}',
+      footerLabel: 'Apply to $n $what${n == 1 ? '' : 's'}',
       onSave: changed
           ? () => Navigator.pop(context, (add: add, remove: Set.of(_remove)))
           : null,
       footerReason: changed ? null : 'Add or remove a tag',
       dirty: changed,
       children: [
-        Text('Add tags', style: text.titleSmall),
+        if (page)
+          const LookHeading(title: 'Add tags')
+        else
+          Text('Add tags', style: text.titleSmall),
         const SizedBox(height: 8),
         TagInput(
           key: const ValueKey('bulk-tags-add'),
@@ -3618,7 +3678,27 @@ class _BulkTagSheetState extends State<_BulkTagSheet> {
           suggestions: widget.suggestions,
           onChanged: (t) => setState(() => _add = t),
         ),
-        if (widget.present.isNotEmpty) ...[
+        if (widget.present.isNotEmpty && page) ...[
+          const SizedBox(height: 18),
+          const LookHeading(title: 'On these payments'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final t in widget.present)
+                LookChip(
+                  _remove.contains(t) ? '# $t, taken off' : '# $t',
+                  spoken: _remove.contains(t)
+                      ? 'Tag $t, taken off'
+                      : 'Tag $t, on',
+                  on: !_remove.contains(t),
+                  onTap: () => toggle(t),
+                ),
+            ],
+          ),
+          const LookNote('Tap one to take it off.'),
+        ],
+        if (widget.present.isNotEmpty && !page) ...[
           const SizedBox(height: 16),
           Text('On these rows', style: text.titleSmall),
           const SizedBox(height: 8),
@@ -3651,8 +3731,7 @@ class _BulkTagSheetState extends State<_BulkTagSheet> {
                       : Text('# $t', semanticsLabel: 'Tag $t'),
                   selected: !_remove.contains(t),
                   tooltip: _remove.contains(t) ? 'Keep $t' : 'Remove $t',
-                  onSelected: (keep) =>
-                      setState(() => keep ? _remove.remove(t) : _remove.add(t)),
+                  onSelected: (_) => toggle(t),
                 ),
             ],
           ),
@@ -3749,7 +3828,9 @@ class _BulkDateTimeSheetState extends State<_BulkDateTimeSheet> {
     final theme = Theme.of(context);
     final n = widget.count;
     return EditorSheetBody(
-      title: 'Set date & time on $n transaction${n == 1 ? '' : 's'}',
+      title: isEditorPage(context)
+          ? 'Date and time'
+          : 'Set date & time on $n transaction${n == 1 ? '' : 's'}',
       footerLabel: 'Apply',
       onSave: () => Navigator.pop(context, _stamp),
       children: [
@@ -3784,6 +3865,7 @@ class _BulkDateTimeSheetState extends State<_BulkDateTimeSheet> {
         ),
         const SizedBox(height: 12),
         Text(
+          '${isEditorPage(context) ? 'On $n payment${n == 1 ? '' : 's'}. ' : ''}'
           'Their original dates are replaced'
           '${widget.moved ? ', and any Count in date is removed' : ''}.',
           style: theme.textTheme.bodySmall?.copyWith(
@@ -3859,7 +3941,7 @@ class _BulkCountInSheetState extends State<_BulkCountInSheet> {
         const SizedBox(height: 12),
         Text(
           "Their own dates stay, so account balances don't change. Monthly "
-          'totals, budgets, the recap, Trends and Breakdown count them in '
+          'totals, budgets, the recap${isEditorPage(context) ? ' and Trends' : ', Trends and Breakdown'} count them in '
           '${fmtMonth(_month)}.',
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,

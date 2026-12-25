@@ -43,17 +43,7 @@ Future<void> showSpendHistorySheet(
     builder: (_) => Builder(
       builder: (ctx) {
         final finance = ctx.watch<FinanceProvider>();
-        // Months before the ledger's first month are not on record: their
-        // bars would read as months of nothing. A category's own empty
-        // months after that are real information and stay.
-        final first = finance.firstTransactionDate;
-        final kept = first == null
-            ? months
-            : [
-                for (final m in months)
-                  if (!m.isBefore(DateTime(first.year, first.month))) m,
-              ];
-        final shown = kept.isEmpty ? [months.last] : kept;
+        final shown = historyMonths(finance, months);
         final label = yearView || shown.length == months.length
             ? windowLabel
             : shown.length == 1
@@ -83,7 +73,7 @@ Future<void> showSpendHistorySheet(
         final title =
             alias ??
             (openAlias != null
-                ? _detectedLabel(finance, key!, identity!)
+                ? detectedMerchantLabel(finance, key!, identity!)
                 : subject.label);
 
         return SafeArea(
@@ -222,7 +212,11 @@ Future<void> showSpendHistorySheet(
 
 /// A merchant's name without the user's own: what Top merchants shows for
 /// its rows ([merchantDisplayLabel]), or [identity] when it has none.
-String _detectedLabel(FinanceProvider finance, String key, String identity) {
+String detectedMerchantLabel(
+  FinanceProvider finance,
+  String key,
+  String identity,
+) {
   for (final t in finance.countedTransactions) {
     if (recurringKeyOf(t) == key) return merchantDisplayLabel(t);
   }

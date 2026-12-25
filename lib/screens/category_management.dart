@@ -3,6 +3,10 @@ import 'dart:math' show max;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
+import '../look/look_theme.dart' show kLookRadius;
 import '../models/category_group.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -19,7 +23,11 @@ import '../widgets/row_chevron.dart';
 import '../widgets/glossy.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/section_header.dart';
+import '../widgets/tag_editor_dialog.dart' show showNewTagDialog;
 import '../widgets/undo_snackbar.dart';
+import 'cockpit_tabs.dart' show TagsTab;
+
+part '../look/categories_page.dart';
 
 /// Category and group management: the Categories tab beside the Rules, and
 /// the Groups tab beside Tags, in the Cockpit.
@@ -52,6 +60,8 @@ class _CategoriesTabState extends State<CategoriesTab> {
     _searchCtrl.dispose();
     super.dispose();
   }
+
+  void _onSearch(String v) => setState(() => _search = v);
 
   /// Label match only; the tile's subtitle still shows the group.
   bool _matches(TxCategory c, String q) =>
@@ -97,6 +107,19 @@ class _CategoriesTabState extends State<CategoriesTab> {
         // placeholder the import manages, so it is not edited here.
         if (!isToSortCategory(c.id) && _matches(categoryById(c.id), q)) c,
     ];
+    if (watchNewLook(context)) {
+      return _look(
+        context,
+        finance,
+        order: order,
+        custom: custom,
+        builtIn: [
+          for (final c in builtIn)
+            if (c.id != kSpamCategoryId) categoryById(c.id),
+        ],
+        searching: searching,
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final large = isLargeTextScale(context);
 
@@ -267,6 +290,7 @@ class GroupsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
+    if (watchNewLook(context)) return _look(context, finance);
     final scheme = Theme.of(context).colorScheme;
 
     return ListView(
@@ -371,6 +395,50 @@ Future<String?> showGroupDialog(
   };
   bool isTaken() => taken.contains(labelCtrl.text.trim().toLowerCase());
 
+  void save(BuildContext ctx) {
+    final label = labelCtrl.text.trim();
+    final finance = ctx.read<FinanceProvider>();
+    if (existing == null) {
+      saved = finance.addGroup(label: label, color: color);
+    } else {
+      finance.updateGroup(
+        CategoryGroup(id: existing.id, label: label, color: color),
+      );
+      saved = Future.value(existing.id);
+    }
+    Navigator.pop(ctx);
+  }
+
+  if (isNewLook(context)) {
+    await showEditorSheet<void>(
+      context,
+      page: true,
+      builder: (_) => DisposeScope(
+        disposables: [labelCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setState) => _lookGroup(
+            ctx,
+            existing: existing,
+            name: labelCtrl,
+            color: color,
+            taken: isTaken(),
+            onChanged: () => setState(() {}),
+            onColor: (c) => setState(() => color = c),
+            onDelete: () {
+              deleteRequested = true;
+              Navigator.pop(ctx);
+            },
+            onSave: () => save(ctx),
+          ),
+        ),
+      ),
+    );
+    if (deleteRequested && existing != null && context.mounted) {
+      await _deleteGroupWithUndo(context, existing);
+    }
+    return saved;
+  }
+
   await showDialog(
     context: context,
     builder: (ctx) => DisposeScope(
@@ -446,23 +514,7 @@ Future<String?> showGroupDialog(
             FilledButton(
               onPressed: labelCtrl.text.trim().isEmpty || isTaken()
                   ? null
-                  : () {
-                      final label = labelCtrl.text.trim();
-                      final finance = ctx.read<FinanceProvider>();
-                      if (existing == null) {
-                        saved = finance.addGroup(label: label, color: color);
-                      } else {
-                        finance.updateGroup(
-                          CategoryGroup(
-                            id: existing.id,
-                            label: label,
-                            color: color,
-                          ),
-                        );
-                        saved = Future.value(existing.id);
-                      }
-                      Navigator.pop(ctx);
-                    },
+                  : () => save(ctx),
               child: Text(existing == null ? 'Create' : 'Save'),
             ),
           ],
@@ -495,16 +547,21 @@ Future<void> _deleteGroupWithUndo(BuildContext context, CategoryGroup g) async {
 
 /// "2 transactions move to Other. 1 rule loses it.": what deleting a
 /// category does, each part left out at 0; empty when nothing moves.
-String _deleteCountLine(int rows, String target, int rules, int budgets) {
+String _deleteCountLine(
+  String Function(String) say,
+  int rows,
+  String target,
+  int rules,
+  int budgets,
+) {
   final losing = [
     if (rules > 0) rules == 1 ? '1 rule' : '$rules rules',
     if (budgets > 0) budgets == 1 ? '1 budget' : '$budgets budgets',
   ];
   return [
     if (rows > 0)
-      rows == 1
-          ? '1 transaction moves to $target.'
-          : '$rows transactions move to $target.',
+      '${say(rows == 1 ? '1 transaction moves' : '$rows transactions move')} '
+          'to $target.',
     if (losing.isNotEmpty)
       '${losing.join(' and ')} ${rules + budgets == 1 ? 'loses' : 'lose'} it.',
   ].join(' ');
@@ -545,12 +602,14 @@ Future<void> _confirmDeleteCategory(
         t,
   ];
   var moveTo = fallbackId;
+  final say = payWords(context);
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) {
         final scheme = Theme.of(ctx).colorScheme;
         final counts = _deleteCountLine(
+          say,
           rows,
           categoryById(moveTo).label,
           rules,
@@ -565,10 +624,12 @@ Future<void> _confirmDeleteCategory(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text(
-                'Its transactions move to the category below. Rules '
-                'targeting it are removed, and it leaves its group and any '
-                'budgets it was in.',
+              Text(
+                say(
+                  'Its transactions move to the category below. Rules '
+                  'targeting it are removed, and it leaves its group and any '
+                  'budgets it was in.',
+                ),
               ),
               if (counts.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -576,7 +637,7 @@ Future<void> _confirmDeleteCategory(
               ],
               const SizedBox(height: 16),
               AppDropdownField<String>(
-                label: 'Move transactions to',
+                label: say('Move transactions to'),
                 items: [
                   for (final t in targets)
                     PickerItem(
@@ -618,7 +679,7 @@ Future<void> _confirmDeleteCategory(
   showUndoSnackBarOn(
     messenger,
     'Deleted category "${c.label}"'
-    '${moved == 0 ? '' : ' · $moved transaction${moved == 1 ? '' : 's'} '
+    '${moved == 0 ? '' : ' · ${say('$moved transaction${moved == 1 ? '' : 's'}')} '
               'moved to ${categoryById(moveTo).label}'}',
     () => finance.restoreCategory(d),
     icon: Icons.delete_outline,
@@ -919,11 +980,13 @@ Future<void> showCategoryDialog(
       context: ctx,
       builder: (dCtx) => AlertDialog(
         title: Text('Reset "${existing!.label}"?'),
-        content: const Text(
-          'The built-in name, icon, colour and direction '
-          'come back. If you changed its direction, its '
-          'transactions switch back too, and the category '
-          'is removed from its group and any budgets.',
+        content: Text(
+          payWords(dCtx)(
+            'The built-in name, icon, colour and direction '
+            'come back. If you changed its direction, its '
+            'transactions switch back too, and the category '
+            'is removed from its group and any budgets.',
+          ),
         ),
         actions: [
           TextButton(
@@ -958,6 +1021,7 @@ Future<void> showCategoryDialog(
 
   await showEditorSheet<void>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: [labelCtrl],
       child: StatefulBuilder(
@@ -968,6 +1032,7 @@ Future<void> showCategoryDialog(
           final groupable =
               !neverGrouped && (type == TxType.expense || isTransfer);
           final reason = reasonOf();
+          final page = isEditorPage(ctx);
           return EditorSheetBody(
             title: existing == null ? 'New category' : 'Edit category',
             // Built-in categories cannot be deleted, only reset.
@@ -1020,62 +1085,78 @@ Future<void> showCategoryDialog(
                 children: [
                   // The category as it will look; the icon grid and the
                   // colours open from it in one sheet.
-                  _pickerTarget(
-                    Semantics(
-                      button: true,
-                      label: 'Icon and colour',
-                      // excludeSemantics drops the InkWell's own tap
-                      // action too, so it is exposed here for screen
-                      // readers.
-                      onTap: () => pickLook(ctx, setState),
-                      excludeSemantics: true,
-                      child: InkWell(
-                        key: const ValueKey('category-look'),
-                        customBorder: const CircleBorder(),
+                  // On a page both stand below, and this only shows them.
+                  if (page)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: CategoryMark(
+                        TxCategory(
+                          id: '',
+                          label: '',
+                          type: type,
+                          icon: icon,
+                          color: color,
+                        ),
+                        size: 48,
+                      ),
+                    )
+                  else
+                    _pickerTarget(
+                      Semantics(
+                        button: true,
+                        label: 'Icon and colour',
+                        // excludeSemantics drops the InkWell's own tap
+                        // action too, so it is exposed here for screen
+                        // readers.
                         onTap: () => pickLook(ctx, setState),
-                        // The pencil says the circle opens a picker.
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: color.withValues(alpha: 0.2),
-                                border: Border.all(color: color, width: 1.5),
-                              ),
-                              child: Icon(
-                                icon,
-                                size: 20,
-                                color: categoryGlyphColor(ctx, color),
-                              ),
-                            ),
-                            Positioned(
-                              right: 0,
-                              bottom: 0,
-                              child: Container(
-                                width: 16,
-                                height: 16,
+                        excludeSemantics: true,
+                        child: InkWell(
+                          key: const ValueKey('category-look'),
+                          customBorder: const CircleBorder(),
+                          onTap: () => pickLook(ctx, setState),
+                          // The pencil says the circle opens a picker.
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: scheme.surface,
-                                  border: Border.all(
-                                    color: scheme.outlineVariant,
-                                  ),
+                                  color: color.withValues(alpha: 0.2),
+                                  border: Border.all(color: color, width: 1.5),
                                 ),
                                 child: Icon(
-                                  Icons.edit,
-                                  size: 10,
-                                  color: scheme.onSurfaceVariant,
+                                  icon,
+                                  size: 20,
+                                  color: categoryGlyphColor(ctx, color),
                                 ),
                               ),
-                            ),
-                          ],
+                              Positioned(
+                                right: 0,
+                                bottom: 0,
+                                child: Container(
+                                  width: 16,
+                                  height: 16,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: scheme.surface,
+                                    border: Border.all(
+                                      color: scheme.outlineVariant,
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    Icons.edit,
+                                    size: 10,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     // The duplicate name is the footer's reason,
@@ -1106,7 +1187,7 @@ Future<void> showCategoryDialog(
               ),
               // Only while creating: an existing category's circle
               // already shows its own icon and colour.
-              if (existing == null)
+              if (existing == null && !page)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Text(
@@ -1138,7 +1219,16 @@ Future<void> showCategoryDialog(
                     style: Theme.of(ctx).textTheme.bodySmall,
                   ),
                 ),
-              if (!isFallback) ...[
+              if (!isFallback && page)
+                ..._lookCountsAs(
+                  type: type,
+                  isTransfer: isTransfer,
+                  onPick: (t, moves) => setState(() {
+                    type = t;
+                    isTransfer = moves;
+                  }),
+                )
+              else if (!isFallback) ...[
                 // A label row of its own, outside the segment, so
                 // the "i" is tapped alone.
                 InfoLabel(
@@ -1251,6 +1341,23 @@ Future<void> showCategoryDialog(
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
+                ),
+              ],
+              if (page) ...[
+                const SizedBox(height: 18),
+                HueColorPicker(
+                  value: color,
+                  onChanged: (c) => setState(() => color = c),
+                ),
+                const SizedBox(height: 18),
+                const LookHeading(title: 'Icon'),
+                LookIcons(
+                  selected: kCategoryIconChoices.entries
+                      .where((e) => e.value == icon)
+                      .firstOrNull
+                      ?.key,
+                  onPick: (k) =>
+                      setState(() => icon = kCategoryIconChoices[k]!),
                 ),
               ],
             ],

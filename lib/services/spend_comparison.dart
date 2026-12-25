@@ -169,6 +169,35 @@ double median(List<double> values) {
       : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+/// What a month of [months] cost on average, over those that have ended by
+/// [thisMonth] and are fully on record: a running month, one before the
+/// records, one they start part-way through or one with nothing recorded (an
+/// import gap) would drag it down. Null when none qualifies.
+double? averageOfFinishedMonths(
+  FinanceProvider finance,
+  List<DateTime> months, {
+  required DateTime thisMonth,
+}) {
+  final oldest = finance.firstTransactionDate;
+  if (oldest == null) return null;
+  final firstMonth = DateTime(
+    oldest.year,
+    oldest.month + (oldest.day == 1 ? 0 : 1),
+  );
+  final recorded = finance.monthsWithData.toSet();
+  final finished = [
+    for (final m in months)
+      if (m.isBefore(thisMonth) &&
+          !m.isBefore(firstMonth) &&
+          recorded.contains(m))
+        m,
+  ];
+  return finished.isEmpty
+      ? null
+      : finished.fold<double>(0, (s, m) => s + finance.expenseInMonth(m)) /
+            finished.length;
+}
+
 /// The unbroken run of complete months on record behind [month], newest
 /// first, up to [kUsualWindowMonths].
 ///

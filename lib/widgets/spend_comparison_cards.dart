@@ -118,6 +118,86 @@ String usualShortfallNote(int months) =>
     '${months == 1 ? 'is 1 such month' : 'are $months such months'} so '
     'far, so this fills in as you keep importing.';
 
+/// How many months the usual figure comes from.
+String usualSource(int months) =>
+    'The middle of your last $months complete '
+    '${months == 1 ? 'month' : 'months'}, so one unusual bill does not '
+    'move it.';
+
+/// The words of a month against a usual one: [line] beside the bar, and
+/// [full], a whole usual month, while this one runs.
+({String line, String? full}) usualWords(MonthComparison comparison) {
+  final c = comparison.vsUsual;
+  return (
+    line: c.empty
+        ? 'Nothing recorded this month, and nothing usually.'
+        : switch (c.state) {
+            CompareState.newThisMonth =>
+              'All of it new. You do not usually spend by this day.',
+            CompareState.noneThisMonth =>
+              'Nothing yet this month. You usually reach '
+                  '${fmtMoneyWhole(c.reference)} by now.',
+            _ =>
+              'Usually ${fmtMoneyWhole(c.reference)} '
+                  '${comparison.partial ? 'by this day' : 'in a month'}',
+          },
+    full: comparison.partial && c.referenceFull > 0
+        ? 'Usually ${fmtMoneyWhole(c.referenceFull)} in a full month'
+        : null,
+  );
+}
+
+/// What a category's line says of its usual month.
+String usualLine(CategoryCompare c) => switch (c.state) {
+  CompareState.newThisMonth => 'New this month',
+  CompareState.noneThisMonth =>
+    'Nothing yet, usually ${fmtMoneyWhole(c.usual)}',
+  _ => 'Usually ${fmtMoneyWhole(c.usual)}',
+};
+
+/// What a category's line says of last year ([CategoryCompare.usual] there).
+String lastYearLine(CategoryCompare c) => switch (c.state) {
+  CompareState.newThisMonth => 'Nothing last year',
+  CompareState.noneThisMonth =>
+    'Nothing this year, ${fmtMoneyWhole(c.usual)} last year',
+  _ => 'Last year ${fmtMoneyWhole(c.usual)}',
+};
+
+/// "+₹900" or "−₹900", null where the change is none to speak of.
+String? signedChange(CategoryCompare c) =>
+    c.state == CompareState.ok && !c.negligible
+    ? '${c.delta > 0 ? '+' : '−'}${fmtMoneyWhole(c.delta.abs())}'
+    : null;
+
+/// The words of a year against last year: how it went, then both figures,
+/// or the one line that says why there is nothing to compare.
+({String headline, String? figures}) yearWords(YearComparison comparison) {
+  final c = comparison.total;
+  if (c.state == CompareState.notEnoughHistory) {
+    return (
+      headline:
+          '${comparison.previousLabel} is not fully on record, so there is '
+          'no fair comparison yet.',
+      figures: null,
+    );
+  }
+  if (c.empty) {
+    return (
+      headline: 'Nothing recorded this year or last year.',
+      figures: null,
+    );
+  }
+  return (
+    headline: c.negligible
+        ? 'About the same as last year'
+        : deltaPhrase(c, than: ' than last year'),
+    figures:
+        'This year ${fmtMoneyWhole(c.actual)}, last year '
+        '${fmtMoneyWhole(c.reference)}'
+        '${comparison.partial ? ' by the same day' : ''}',
+  );
+}
+
 class UsualSpendCard extends StatelessWidget {
   final MonthComparison comparison;
 
@@ -151,24 +231,8 @@ class UsualSpendCard extends StatelessWidget {
       tip: tip,
       example: example,
       onTap: onTap,
-      subtitle:
-          'The middle of your last $months complete '
-          '${months == 1 ? 'month' : 'months'}, so one unusual bill does not '
-          'move it.',
-      child: _CompareBody(
-        comparison: comparison,
-        compare: c,
-        referenceLine: comparison.partial
-            ? 'Usually ${fmtMoneyWhole(c.reference)} by this day'
-            : 'Usually ${fmtMoneyWhole(c.reference)} in a month',
-        fullReferenceLine:
-            'Usually ${fmtMoneyWhole(c.referenceFull)} in a full month',
-        emptyLine: 'Nothing recorded this month, and nothing usually.',
-        newLine: 'All of it new. You do not usually spend by this day.',
-        noneLine:
-            'Nothing yet this month. You usually reach '
-            '${fmtMoneyWhole(c.reference)} by now.',
-      ),
+      subtitle: usualSource(months),
+      child: _CompareBody(comparison: comparison),
     );
   }
 }
@@ -177,33 +241,19 @@ class UsualSpendCard extends StatelessWidget {
 /// full reference month while this one is still running.
 class _CompareBody extends StatelessWidget {
   final MonthComparison comparison;
-  final SpendCompare compare;
-  final String referenceLine;
 
-  /// The whole reference month, under the bar while the month runs.
-  final String fullReferenceLine;
-  final String emptyLine;
-  final String newLine;
-  final String noneLine;
-
-  const _CompareBody({
-    required this.comparison,
-    required this.compare,
-    required this.referenceLine,
-    required this.fullReferenceLine,
-    required this.emptyLine,
-    required this.newLine,
-    required this.noneLine,
-  });
+  const _CompareBody({required this.comparison});
 
   @override
   Widget build(BuildContext context) {
+    final compare = comparison.vsUsual;
+    final words = usualWords(comparison);
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
 
     if (compare.empty) {
-      return Text(emptyLine, style: muted);
+      return Text(words.line, style: muted);
     }
 
     final tone = _toneFor(context, compare.delta);
@@ -286,15 +336,11 @@ class _CompareBody extends StatelessWidget {
           // The key only earns its place while there is a notch to explain.
           marked: compare.reference > 0,
           style: muted,
-          text: switch (compare.state) {
-            CompareState.newThisMonth => newLine,
-            CompareState.noneThisMonth => noneLine,
-            _ => referenceLine,
-          },
+          text: words.line,
         ),
-        if (comparison.partial && compare.referenceFull > 0) ...[
+        if (words.full case final full?) ...[
           const Divider(height: 20),
-          Text(fullReferenceLine, style: muted),
+          Text(full, style: muted),
         ],
       ],
     );
@@ -519,22 +565,14 @@ class _CategoryCompareRow extends StatelessWidget {
                         child: _ReferenceLine(
                           marked: compare.usual > 0,
                           style: muted,
-                          text: switch (compare.state) {
-                            CompareState.newThisMonth => 'New this month',
-                            CompareState.noneThisMonth =>
-                              'Nothing yet, usually '
-                                  '${fmtMoneyWhole(compare.usual)}',
-                            _ => 'Usually ${fmtMoneyWhole(compare.usual)}',
-                          },
+                          text: usualLine(compare),
                         ),
                       ),
-                      if (compare.state == CompareState.ok &&
-                          !compare.negligible)
+                      if (signedChange(compare) case final change?)
                         // The sign says which way, the colour how it went:
                         // red for more than usual, green for less.
                         Text(
-                          '${compare.delta > 0 ? '+' : '−'}'
-                          '${fmtMoneyWhole(compare.delta.abs())}',
+                          change,
                           style: text.bodySmall?.copyWith(
                             color: _toneFor(context, compare.delta),
                             fontWeight: FontWeight.w600,
@@ -611,36 +649,18 @@ class YearComparisonCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     String? example() => _yearExample(comparison);
+    final words = yearWords(comparison);
+    final figures = words.figures;
 
     // Records that start part-way through last year (or later) leave no
     // fair "same span" figure; say so rather than compare a few months.
-    if (c.state == CompareState.notEnoughHistory) {
+    if (figures == null) {
       return _Section(
         title: _yearTitle,
         tip: _yearTip,
-        child: Text(
-          '${comparison.previousLabel} is not fully on record, so there is '
-          'no fair comparison yet.',
-          style: muted,
-        ),
+        child: Text(words.headline, style: muted),
       );
     }
-
-    if (c.empty) {
-      return _Section(
-        title: _yearTitle,
-        tip: _yearTip,
-        child: Text('Nothing recorded this year or last year.', style: muted),
-      );
-    }
-
-    final headline = c.negligible
-        ? 'About the same as last year'
-        : deltaPhrase(c, than: ' than last year');
-    final figures =
-        'This year ${fmtMoneyWhole(c.actual)}, last year '
-        '${fmtMoneyWhole(c.reference)}'
-        '${comparison.partial ? ' by the same day' : ''}';
 
     return _Section(
       title: _yearTitle,
@@ -660,7 +680,7 @@ class YearComparisonCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  headline,
+                  words.headline,
                   style: text.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
                     color: c.negligible ? null : _toneFor(context, c.delta),
@@ -710,7 +730,6 @@ class _YearCategoryRow extends StatelessWidget {
     final cat = compare.category;
     // As in the month card: the row opens history, worth a look either way.
     final tappable = onView != null;
-    final showDelta = compare.state == CompareState.ok && !compare.negligible;
 
     return InkWell(
       borderRadius: BorderRadius.circular(AppRadius.control),
@@ -760,15 +779,9 @@ class _YearCategoryRow extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(switch (compare.state) {
-                          CompareState.newThisMonth => 'Nothing last year',
-                          CompareState.noneThisMonth =>
-                            'Nothing this year, '
-                                '${fmtMoneyWhole(compare.usual)} last year',
-                          _ => 'Last year ${fmtMoneyWhole(compare.usual)}',
-                        }, style: muted),
+                        child: Text(lastYearLine(compare), style: muted),
                       ),
-                      if (showDelta) ...[
+                      if (signedChange(compare) case final change?) ...[
                         const SizedBox(width: 8),
                         Icon(
                           _trendIcon(compare.delta),
@@ -777,8 +790,7 @@ class _YearCategoryRow extends StatelessWidget {
                         ),
                         const SizedBox(width: 2),
                         Text(
-                          '${compare.delta > 0 ? '+' : '−'}'
-                          '${fmtMoneyWhole(compare.delta.abs())}',
+                          change,
                           style: text.bodySmall?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),

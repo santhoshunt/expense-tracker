@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../providers/finance_provider.dart';
 import '../services/backup_service.dart';
+import '../utils/fiscal_year.dart';
+import '../utils/format.dart';
 import 'export_sheet.dart';
 import 'undo_snackbar.dart';
 
@@ -49,6 +51,38 @@ Future<void> exportPdfWithRange(
       tone: AppToastTone.success,
       icon: Icons.download_done,
     );
+  }
+}
+
+/// The report of [month], or with [yearStart] (a year's first month) of the
+/// year holding it, then a toast that says it was saved or that it failed.
+Future<void> exportPeriodPdf(
+  BuildContext context,
+  FinanceProvider finance, {
+  required DateTime month,
+  int? yearStart,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final year = yearStart == null ? null : yearStartOf(month, yearStart);
+  try {
+    final path = await BackupService.exportPdf(
+      finance,
+      year: year,
+      month: year == null ? month : null,
+      startMonth: yearStart ?? 1,
+    );
+    if (path == null) return;
+    showAppToastOn(
+      messenger,
+      'Saved report '
+      '${year == null ? fmtMonth(month) : yearLabel(year, yearStart!)}',
+      tone: AppToastTone.success,
+      icon: Icons.picture_as_pdf_outlined,
+    );
+  } catch (e) {
+    // The plugin's exception text is not for the screen.
+    debugPrint('PDF export failed: $e');
+    showAppToastOn(messenger, 'Export failed.', tone: AppToastTone.error);
   }
 }
 

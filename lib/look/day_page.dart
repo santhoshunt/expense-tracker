@@ -11,6 +11,26 @@ import 'look_colors.dart';
 import 'look_parts.dart';
 import 'payment_row.dart';
 
+/// Opens [day], as its cell on the month's grid shows it.
+void openLookDay(
+  BuildContext context,
+  DateTime day, {
+  required DateTime now,
+  List<DueBill> bills = const [],
+  bool ahead = false,
+  HeatmapChoice? choice,
+}) => openLookPage(
+  context,
+  'day $day',
+  (_) => LookDayPage(
+    now: now,
+    day: day,
+    bills: bills,
+    ahead: ahead,
+    choice: choice,
+  ),
+);
+
 /// One day of the month: what it cost, large, its payments, the bills due
 /// on it, and a payment to add there, or a reminder on a day still [ahead].
 /// With a [choice] of the heatmap, only its rows.

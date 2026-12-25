@@ -1,19 +1,35 @@
 part of 'settings_screen.dart';
 
 /// One Settings group on its own page, framed like the Settings root: the
-/// ambient backdrop, a titled app bar and the same padded list.
+/// ambient backdrop, a titled app bar and the same padded list. In the new
+/// look a [LookPage], whose children keep their own sides, with [dock] at
+/// its bottom.
 class SettingsGroupPage extends StatelessWidget {
   final String title;
   final List<Widget> children;
+  final List<Widget> dock;
 
   const SettingsGroupPage({
     super.key,
     required this.title,
     required this.children,
+    this.dock = const [],
   });
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) {
+      return LookPage(
+        title: title,
+        dock: dock,
+        body: ListView(
+          // Every child laid out, for the reason below.
+          scrollCacheExtent: const ScrollCacheExtent.pixels(100000),
+          padding: const EdgeInsets.only(bottom: 24),
+          children: children,
+        ),
+      );
+    }
     return AmbientBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -183,6 +199,32 @@ class _LookTile extends StatelessWidget {
   }
 }
 
+const _themeModes = [
+  (ThemeMode.system, 'System'),
+  (ThemeMode.light, 'Light'),
+  (ThemeMode.dark, 'Dark'),
+];
+
+String _themeModeLine(ThemeMode m) => switch (m) {
+  ThemeMode.system => "Follows your phone's light or dark setting",
+  ThemeMode.light => 'Always light, whatever the phone uses',
+  ThemeMode.dark => 'Always dark, whatever the phone uses',
+};
+
+String _yearStartLine(YearStart y) => switch (y) {
+  YearStart.january => 'Calendar year, January till December',
+  YearStart.april => 'Financial year, April till March',
+};
+
+String _autoImportLine(AutoImportFrequency f) => switch (f) {
+  AutoImportFrequency.off => 'Never scans on its own',
+  AutoImportFrequency.everyOpen => 'Each time you open or return to the app',
+  AutoImportFrequency.daily => 'First open each day',
+  AutoImportFrequency.weekly => '7 days after the last automatic scan',
+  AutoImportFrequency.everySms =>
+    'Each new SMS, about a minute after it arrives',
+};
+
 /// Look, theme, dark theme, accent colour, the tilt glow, the app icon and
 /// the month the year starts in.
 class _AppearancePage extends StatelessWidget {
@@ -193,6 +235,7 @@ class _AppearancePage extends StatelessWidget {
     // Watched here, not in the Settings root: a pushed route is built once,
     // so values read by the root would go stale on this page.
     final settings = context.watch<SettingsProvider>();
+    if (settings.isNewLook) return _look(context, settings);
 
     return SettingsGroupPage(
       title: 'Appearance',
@@ -203,8 +246,7 @@ class _AppearancePage extends StatelessWidget {
             title: 'Look',
             message:
                 'New opens on this month as blocks, one per category, sized '
-                'by what it spent. The dashboard is one tap away, on the '
-                'month name. Classic opens on the dashboard.',
+                'by what it spent. Classic opens on the dashboard.',
           ),
         ),
         const SizedBox(height: 8),
@@ -231,18 +273,10 @@ class _AppearancePage extends StatelessWidget {
           ),
         ),
         _RadioSetting<ThemeMode>(
-          options: const [
-            (ThemeMode.system, 'System'),
-            (ThemeMode.light, 'Light'),
-            (ThemeMode.dark, 'Dark'),
-          ],
+          options: _themeModes,
           selected: settings.mode,
           onChanged: (m) => context.read<SettingsProvider>().setMode(m),
-          subtitle: (m) => switch (m) {
-            ThemeMode.system => "Follows your phone's light or dark setting",
-            ThemeMode.light => 'Always light, whatever the phone uses',
-            ThemeMode.dark => 'Always dark, whatever the phone uses',
-          },
+          subtitle: _themeModeLine,
         ),
         const SizedBox(height: 24),
         _PageHeading(
@@ -353,10 +387,7 @@ class _AppearancePage extends StatelessWidget {
           options: [for (final y in YearStart.values) (y, y.label)],
           selected: settings.yearStart,
           onChanged: (y) => context.read<SettingsProvider>().setYearStart(y),
-          subtitle: (y) => switch (y) {
-            YearStart.january => 'Calendar year, January till December',
-            YearStart.april => 'Financial year, April till March',
-          },
+          subtitle: _yearStartLine,
         ),
       ],
     );
@@ -394,6 +425,14 @@ class _SmsImportPage extends StatelessWidget {
       (f) => f.importRules.length,
     );
     final atmAuto = context.select<FinanceProvider, bool>((f) => f.atmAutoMove);
+    if (watchNewLook(context)) {
+      return _look(
+        context,
+        autoImport: autoImport,
+        filters: filters,
+        atmAuto: atmAuto,
+      );
+    }
 
     return SettingsGroupPage(
       title: 'SMS import',
@@ -430,16 +469,7 @@ class _SmsImportPage extends StatelessWidget {
           onChanged: (f) => _choose(context, f),
           // The heading's tip has the detail: background checks, the
           // permission, the review sheet.
-          subtitle: (f) => switch (f) {
-            AutoImportFrequency.off => 'Never scans on its own',
-            AutoImportFrequency.everyOpen =>
-              'Each time you open or return to the app',
-            AutoImportFrequency.daily => 'First open each day',
-            AutoImportFrequency.weekly =>
-              '7 days after the last automatic scan',
-            AutoImportFrequency.everySms =>
-              'Each new SMS, about a minute after it arrives',
-          },
+          subtitle: _autoImportLine,
         ),
         const SizedBox(height: 12),
         // The import rules, on the Cockpit's Import tab.
@@ -490,6 +520,22 @@ class NotificationsPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) {
+      return const SettingsGroupPage(
+        title: 'Notifications',
+        children: [
+          NotificationSwitches(),
+          LookSection(
+            children: [
+              LookNote(
+                'Checked when the app opens and about every 6 hours while it '
+                'is closed.',
+              ),
+            ],
+          ),
+        ],
+      );
+    }
     return SettingsGroupPage(
       title: 'Notifications',
       children: [
@@ -516,6 +562,7 @@ class _CardRewardsListPage extends StatelessWidget {
         .openAccounts
         .where((a) => a.isCard)
         .toList();
+    if (watchNewLook(context)) return _look(context, cards);
     final theme = Theme.of(context);
     return SettingsGroupPage(
       title: 'Card rewards',
@@ -565,6 +612,9 @@ class _BackupDataPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // The new look's page is the Drive section's: its state holds the
+    // button at the bottom.
+    if (watchNewLook(context)) return const _DriveBackupSection();
     return SettingsGroupPage(
       title: 'Backup and data',
       children: [
@@ -608,6 +658,12 @@ class _PrivacyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) {
+      return const SettingsGroupPage(
+        title: 'Privacy',
+        children: [_PrivacySection()],
+      );
+    }
     return SettingsGroupPage(
       title: 'Privacy',
       children: [

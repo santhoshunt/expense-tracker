@@ -6,6 +6,7 @@ import '../look/look_parts.dart' show LookChip, LookChoices;
 import '../models/spend_budget.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
+import '../services/budget.dart' show singleCategoryBudget;
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
 import '../utils/dates.dart';
@@ -62,6 +63,20 @@ Future<void> showBudgetDialog(
     _deleteWithUndo(context, finance, existing);
   }
 }
+
+/// [category]'s own budget: the one that caps it alone, else a new one filled
+/// in for it.
+Future<void> showCategoryBudget(BuildContext context, TxCategory category) =>
+    showBudgetDialog(
+      context,
+      existing: singleCategoryBudget(
+        context.read<FinanceProvider>().budgets,
+        category.id,
+      ),
+      presetName: category.label,
+      presetMode: BudgetMode.include,
+      presetCategoryIds: {category.id},
+    );
 
 enum _BudgetKind { monthly, trip }
 

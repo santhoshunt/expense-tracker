@@ -460,12 +460,18 @@ class _SearchScreenState extends State<SearchScreen> {
     final query = _query.trim();
     final q = normalizeSearchText(_query);
     Widget none(String kind) => ListView(
+      padding: _newLook
+          ? const EdgeInsets.symmetric(horizontal: kLookSide)
+          : null,
       children: [
-        EmptyState(
-          compact: true,
-          icon: Icons.search_off,
-          message: 'No $kind match "$query".',
-        ),
+        if (_newLook)
+          LookNote('No $kind match "$query".')
+        else
+          EmptyState(
+            compact: true,
+            icon: Icons.search_off,
+            message: 'No $kind match "$query".',
+          ),
       ],
     );
     final body = switch (_chip) {
@@ -547,14 +553,65 @@ class _SearchScreenState extends State<SearchScreen> {
     children: children,
   );
 
-  List<Widget> _grouped(List<Widget> tiles) => [
-    for (var i = 0; i < tiles.length; i++)
-      GroupedSurface(
-        first: i == 0,
-        last: i == tiles.length - 1,
-        child: tiles[i],
+  List<Widget> _grouped(List<Widget> tiles) => _newLook
+      ? tiles
+      : [
+          for (var i = 0; i < tiles.length; i++)
+            GroupedSurface(
+              first: i == 0,
+              last: i == tiles.length - 1,
+              child: tiles[i],
+            ),
+        ];
+
+  /// One thing found: a list tile, or a line of the new look. [category]
+  /// draws its mark in place of [icon].
+  Widget _row(
+    BuildContext context, {
+    IconData? icon,
+    TxCategory? category,
+    required String title,
+    required String sub,
+    int? subLines,
+    ({String text, Color? color})? figure,
+    required VoidCallback onTap,
+  }) {
+    if (_newLook) {
+      final mute = LookColors.of(context).mute;
+      return LookMoneyLine(
+        leading: category == null
+            ? Icon(icon, color: mute)
+            : CategoryMark(category),
+        title: title,
+        sub: sub,
+        figure: figure?.text ?? '',
+        figureColor: figure == null ? null : figure.color ?? mute,
+        onTap: onTap,
+      );
+    }
+    return ListTile(
+      leading: category == null
+          ? Icon(icon)
+          : CategoryTileIcon(category: category),
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        sub,
+        maxLines: subLines,
+        overflow: subLines == null ? null : TextOverflow.ellipsis,
       ),
-  ];
+      trailing: figure == null
+          ? null
+          : _figure(context, figure.text, figure.color),
+      onTap: onTap,
+    );
+  }
+
+  Widget _label(String text) => _newLook
+      ? Padding(
+          padding: const EdgeInsets.only(top: 18),
+          child: LookHeading(title: text),
+        )
+      : SectionLabel(text);
 
   /// A figure at a row's end; muted when [color] is null.
   Widget _figure(BuildContext context, String text, Color? color) => Text(
@@ -571,18 +628,17 @@ class _SearchScreenState extends State<SearchScreen> {
       const SizedBox(height: 8),
       ..._grouped([
         for (final m in merchants)
-          ListTile(
-            leading: const Icon(Icons.storefront_outlined),
-            title: Text(m.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              m.count == 0
-                  ? 'None this year'
-                  : m.count == 1
-                  ? '1 payment this year'
-                  : '${m.count} payments this year',
-            ),
-            trailing: m.spent > 0
-                ? _figure(context, fmtMoneyWhole(m.spent), expense)
+          _row(
+            context,
+            icon: Icons.storefront_outlined,
+            title: m.label,
+            sub: m.count == 0
+                ? 'None this year'
+                : m.count == 1
+                ? '1 payment this year'
+                : '${m.count} payments this year',
+            figure: m.spent > 0
+                ? (text: fmtMoneyWhole(m.spent), color: expense)
                 : null,
             onTap: () {
               _remember();
@@ -614,28 +670,28 @@ class _SearchScreenState extends State<SearchScreen> {
         for (final c in categories)
           () {
             final year = _catYear[c.id] ?? (count: 0, sum: 0.0);
-            final Widget? figure = c.isTransfer || year.sum <= 0
-                ? null
-                : c.type == TxType.income && hideIncome
-                ? _figure(context, kMaskedAmount, null)
-                : _figure(
-                    context,
-                    fmtMoneyWhole(year.sum),
-                    moneyColor(context, type: c.type),
-                  );
-            return ListTile(
-              leading: CategoryTileIcon(category: c),
-              title: Text(
-                c.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                year.count == 1
-                    ? '1 transaction this year'
-                    : '${year.count} transactions this year',
-              ),
-              trailing: figure,
+            final word = _newLook ? 'payment' : 'transaction';
+            return _row(
+              context,
+              category: c,
+              // Two of one name, such as To sort, say which way they go.
+              title:
+                  _newLook &&
+                      categories.any((o) => o != c && o.label == c.label)
+                  ? '${c.label}, money '
+                        '${c.type == TxType.income ? 'in' : 'out'}'
+                  : c.label,
+              sub: year.count == 1
+                  ? '1 $word this year'
+                  : '${year.count} ${word}s this year',
+              figure: c.isTransfer || year.sum <= 0
+                  ? null
+                  : c.type == TxType.income && hideIncome
+                  ? (text: kMaskedAmount, color: null)
+                  : (
+                      text: fmtMoneyWhole(year.sum),
+                      color: moneyColor(context, type: c.type),
+                    ),
               onTap: () => _push(
                 SearchPaymentsPage(
                   title: c.label,
@@ -657,24 +713,22 @@ class _SearchScreenState extends State<SearchScreen> {
       const SizedBox(height: 8),
       ..._grouped([
         for (final p in people)
-          ListTile(
-            leading: const Icon(Icons.person_outline),
-            title: Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              p.owed > 0
-                  ? 'Owes you'
-                  : p.credit > 0
-                  ? 'You owe'
-                  : p.open.isNotEmpty
-                  ? 'Even'
-                  : 'Settled',
-            ),
-            trailing: p.owed > 0 || p.credit > 0
-                ? _figure(
-                    context,
+          _row(
+            context,
+            icon: Icons.person_outline,
+            title: p.name,
+            sub: p.owed > 0
+                ? 'Owes you'
+                : p.credit > 0
+                ? 'You owe'
+                : p.open.isNotEmpty
+                ? 'Even'
+                : 'Settled',
+            figure: p.owed > 0 || p.credit > 0
+                ? (
                     // One of the two is always 0.
-                    fmtMoneyWhole(p.owed + p.credit),
-                    signedMoneyColor(context, p.owed - p.credit),
+                    text: fmtMoneyWhole(p.owed + p.credit),
+                    color: signedMoneyColor(context, p.owed - p.credit),
                   )
                 : null,
             onTap: () {
@@ -694,48 +748,38 @@ class _SearchScreenState extends State<SearchScreen> {
   ) {
     return _list(context, [
       if (rules.isNotEmpty) ...[
-        const SectionLabel('Rules'),
+        _label('Rules'),
         ..._grouped([
           for (final r in rules)
             () {
               final sib = directionSiblingOf(r, f.rules);
               final cat = r.isSpamRule ? null : categoryById(r.categoryId);
-              return ListTile(
-                leading: cat == null
-                    ? const Icon(Icons.block)
-                    : CategoryTileIcon(category: cat),
-                title: Text(
-                  r.patterns.join(', '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  cat == null
-                      ? 'Marks as spam'
-                      : 'Sets ${cat.label}'
-                            '${sib == null ? '' : ' or ${categoryById(sib.categoryId).label}'}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              return _row(
+                context,
+                icon: Icons.block,
+                category: cat,
+                title: r.patterns.join(', '),
+                sub: cat == null
+                    ? 'Marks as spam'
+                    : 'Sets ${cat.label}'
+                          '${sib == null ? '' : ' or ${categoryById(sib.categoryId).label}'}',
+                subLines: 1,
                 onTap: () => showRuleDialog(context, existing: r, sibling: sib),
               );
             }(),
         ]),
       ],
       if (accounts.isNotEmpty) ...[
-        const SectionLabel('Accounts'),
+        _label('Accounts'),
         ..._grouped([
           for (final a in accounts)
-            ListTile(
-              leading: Icon(a.icon),
-              title: Text(
-                a.displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                a.isClosed ? '${a.typeLabel} · closed' : a.typeLabel,
-              ),
+            _row(
+              context,
+              icon: a.icon,
+              title: a.displayName,
+              sub: !a.isClosed
+                  ? a.typeLabel
+                  : '${a.typeLabel}${_newLook ? ', ' : ' · '}closed',
               onTap: () => _push(
                 SearchPaymentsPage(
                   title: a.displayName,

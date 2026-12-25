@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult, BoxParentData;
 import 'package:flutter/services.dart';
 
 import '../models/transaction.dart';
@@ -115,6 +116,253 @@ String? moneyWay(TxCategory c) => !c.isTransfer
 /// [c] named in full, with [moneyWay]: "Refund" and "To savings" alone do
 /// not say which way they go.
 String categoryWords(TxCategory c) => [c.label, ?moneyWay(c)].join(', ');
+
+/// Words that wrap between words only. [keep] are phrases that go to the next
+/// line whole, a tag of two words among them; one longer than the line ends
+/// in dots.
+class LookWords extends StatelessWidget {
+  final String text;
+  final TextStyle style;
+  final int maxLines;
+  final Iterable<String> keep;
+
+  /// What a screen reader hears; the words themselves when null.
+  final String? spoken;
+
+  const LookWords(
+    this.text, {
+    super.key,
+    required this.style,
+    required this.maxLines,
+    this.keep = const [],
+    this.spoken,
+  });
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final room = box.maxWidth - 0.5;
+      bool fits(String part) =>
+          lookTextSize(context, part, style).width <= room;
+      String cut(String word) {
+        final letters = word.characters;
+        var low = 0;
+        var high = letters.length;
+        while (low < high) {
+          final mid = (low + high + 1) ~/ 2;
+          fits('${letters.take(mid)}…') ? low = mid : high = mid - 1;
+        }
+        return '${letters.take(low)}…';
+      }
+
+      var shown = text;
+      if (!fits(text)) {
+        for (final phrase in keep) {
+          shown = shown.replaceAll(phrase, phrase.replaceAll(' ', '\u{00A0}'));
+        }
+        // The dot between two things goes with the word before it, never
+        // onto a line of its own.
+        shown = shown.replaceAll(' · ', '\u{00A0}· ');
+        shown = [
+          for (final word in shown.split(' ')) fits(word) ? word : cut(word),
+        ].join(' ');
+        // A line may otherwise end between a minus and its amount.
+        shown = shown.replaceAll('−₹', '−\u{2060}₹');
+      }
+      return Text(
+        shown,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        semanticsLabel: spoken ?? (shown == text ? null : text),
+        style: style,
+      );
+    },
+  );
+}
+
+/// Buttons under this are drawn low, their tap area as tall as ever.
+class _LowButtons extends InheritedWidget {
+  const _LowButtons({required super.child});
+
+  /// How far the tap area reaches past what is drawn, above and below.
+  static const double reach = 7;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_LowButtons>() != null;
+
+  @override
+  bool updateShouldNotify(_LowButtons old) => false;
+}
+
+enum _Slot { mark, name, figure, sub, button, more }
+
+/// The one shape of a row with an amount and a button: the name and the
+/// amount on a line, what is said of it beside the button on the next, then
+/// [more] at the full width. With large text the button goes last.
+class LookTwoLines extends StatelessWidget {
+  final Widget? mark;
+  final Widget name;
+  final Widget? figure;
+  final Widget? sub;
+  final Widget? button;
+  final Widget? more;
+
+  const LookTwoLines({
+    super.key,
+    this.mark,
+    required this.name,
+    this.figure,
+    this.sub,
+    this.button,
+    this.more,
+  });
+
+  @override
+  Widget build(BuildContext context) => _TwoLines(
+    under: MediaQuery.textScalerOf(context).scale(16) / 16 > 1.3,
+    parts: {
+      _Slot.mark: ?mark,
+      _Slot.name: name,
+      _Slot.figure: ?figure,
+      _Slot.sub: ?sub,
+      if (button case final button?) _Slot.button: _LowButtons(child: button),
+      _Slot.more: ?more,
+    },
+  );
+}
+
+class _TwoLines extends SlottedMultiChildRenderObjectWidget<_Slot, RenderBox> {
+  final Map<_Slot, Widget> parts;
+  final bool under;
+
+  const _TwoLines({required this.parts, required this.under});
+
+  @override
+  Iterable<_Slot> get slots => _Slot.values;
+
+  @override
+  Widget? childForSlot(_Slot slot) => parts[slot];
+
+  @override
+  _RenderTwoLines createRenderObject(BuildContext context) =>
+      _RenderTwoLines(under);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderTwoLines render) =>
+      render.under = under;
+}
+
+class _RenderTwoLines extends RenderBox
+    with SlottedContainerRenderObjectMixin<_Slot, RenderBox> {
+  _RenderTwoLines(this._under);
+
+  bool _under;
+  set under(bool value) {
+    if (value == _under) return;
+    _under = value;
+    markNeedsLayout();
+  }
+
+  static const double _gap = 8;
+
+  /// Between the last line and the edge.
+  static const double _end = 7;
+
+  @override
+  void performLayout() {
+    Size lay(_Slot slot, double width) {
+      final child = childForSlot(slot);
+      child?.layout(
+        BoxConstraints(maxWidth: math.max(0, width)),
+        parentUsesSize: true,
+      );
+      return child?.size ?? Size.zero;
+    }
+
+    final at = <_Slot, Offset>{};
+    final mark = lay(_Slot.mark, constraints.maxWidth);
+    final left = mark.width == 0 ? 0.0 : mark.width + 10;
+    final wide = constraints.maxWidth - left;
+
+    final figure = lay(_Slot.figure, wide * 0.5);
+    final name = lay(
+      _Slot.name,
+      wide - (figure.width == 0 ? 0 : figure.width + _gap),
+    );
+    at[_Slot.name] = Offset(left, _end);
+    at[_Slot.figure] = Offset(constraints.maxWidth - figure.width, _end);
+    final line = _end + math.max(name.height, figure.height);
+
+    // The button's tap area starts beside the amount and ends at the row's
+    // own edge, so a full one costs a plain row next to nothing.
+    const reach = _LowButtons.reach;
+    final button = lay(_Slot.button, _under ? wide : wide * 0.46);
+    final beside = button.width > 0 && !_under;
+    final sub = lay(_Slot.sub, wide - (beside ? button.width + _gap : 0));
+    var end = line + (sub.height == 0 ? 0 : 1 + sub.height);
+    var tapEnd = 0.0;
+    at[_Slot.sub] = Offset(left, line + 1);
+    if (beside) {
+      final top = line + 2 - reach;
+      at[_Slot.button] = Offset(constraints.maxWidth - button.width, top);
+      tapEnd = top + button.height;
+      final middle = top + (button.height - sub.height) / 2;
+      final subTop = math.max(line + 1, middle);
+      at[_Slot.sub] = Offset(left, subTop);
+      end = math.max(subTop + sub.height, tapEnd - reach);
+    }
+    at[_Slot.mark] = Offset(
+      0,
+      _end + math.max(0, end - _end - mark.height) / 2,
+    );
+    end = math.max(end, at[_Slot.mark]!.dy + mark.height);
+    final more = lay(_Slot.more, wide);
+    if (more.height > 0) {
+      at[_Slot.more] = Offset(left, end + 2);
+      end += 2 + more.height;
+    }
+    if (button.width > 0 && _under) {
+      at[_Slot.button] = Offset(left, end + 4 - reach);
+      tapEnd = end + 4 - reach + button.height;
+      end = tapEnd - reach;
+    }
+
+    final height = math.max(end + _end, tapEnd);
+    size = constraints.constrain(Size(constraints.maxWidth, height));
+    final down = Offset(0, math.max(0, size.height - height) / 2);
+    for (final MapEntry(key: slot, value: offset) in at.entries) {
+      if (childForSlot(slot) case final child?) {
+        (child.parentData! as BoxParentData).offset = offset + down;
+      }
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    for (final child in children) {
+      context.paintChild(
+        child,
+        offset + (child.parentData! as BoxParentData).offset,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    // The button first: its tap area reaches over the lines beside it.
+    for (final slot in _Slot.values.reversed) {
+      final child = childForSlot(slot);
+      if (child == null) continue;
+      final hit = result.addWithPaintOffset(
+        offset: (child.parentData! as BoxParentData).offset,
+        position: position,
+        hitTest: (result, at) => child.hitTest(result, position: at),
+      );
+      if (hit) return true;
+    }
+    return false;
+  }
+}
 
 /// A rounded, filled button that reads as one thing to a screen reader: a
 /// block of the map, a tile, a box.
@@ -348,6 +596,80 @@ class _FittedTitle extends StatelessWidget {
   );
 }
 
+/// A page's name when it is the month, year or week shown: written [short]
+/// where the arrows and buttons beside it leave too little room. With [onTap]
+/// another can be picked.
+class LookPeriodTitle extends StatelessWidget {
+  final String name;
+  final String short;
+  final String? hint;
+  final VoidCallback? onTap;
+
+  const LookPeriodTitle(
+    this.name, {
+    super.key,
+    required this.short,
+    this.hint,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final wide = lookTextSize(
+        context,
+        name,
+        const TextStyle(fontSize: 25, fontWeight: FontWeight.w600),
+      ).width;
+      return Semantics(
+        header: true,
+        button: onTap != null,
+        hint: onTap == null ? null : hint,
+        label: name,
+        onTap: onTap,
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: _FittedTitle(
+                box.maxWidth >= wide * 0.8 ? name : short,
+                LookColors.of(context).ink,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// The arrows beside a [LookPeriodTitle]; off where there is nothing to step
+/// to. [what] is "month", "year", "week" or "recap".
+List<Widget> lookSteps(
+  BuildContext context, {
+  required String what,
+  required VoidCallback? onPrevious,
+  required VoidCallback? onNext,
+}) => [
+  for (final (icon, tip, onTap) in [
+    (Icons.chevron_left, 'Previous $what', onPrevious),
+    (Icons.chevron_right, 'Next $what', onNext),
+  ])
+    IconButton(
+      tooltip: tip,
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      color: LookColors.of(context).ink,
+      onPressed: onTap,
+      icon: Icon(icon),
+    ),
+];
+
 /// A whole page: its header, a scrolling [body], and buttons held at the
 /// bottom, above the keyboard. A toast shows over the buttons, never on
 /// them.
@@ -360,6 +682,9 @@ class LookPage extends StatelessWidget {
   /// The back arrow's own action; a plain pop when null.
   final VoidCallback? onBack;
 
+  /// In the title's place: a [LookPeriodTitle].
+  final Widget? lead;
+
   const LookPage({
     super.key,
     required this.title,
@@ -367,6 +692,7 @@ class LookPage extends StatelessWidget {
     required this.body,
     this.dock = const [],
     this.onBack,
+    this.lead,
   });
 
   @override
@@ -380,6 +706,7 @@ class LookPage extends StatelessWidget {
             title: title,
             onBack: onBack ?? () => Navigator.maybePop(context),
             actions: actions,
+            lead: lead,
           ),
           // Clear of the phone's own buttons; nothing to add over a dock.
           Expanded(child: SafeArea(top: false, child: body)),
@@ -450,6 +777,17 @@ class LookButton extends StatelessWidget {
         : main
         ? look.onMain
         : look.ink;
+    final fill = main && onTap != null ? look.main : look.panel;
+    if (_LowButtons.of(context)) {
+      return _LowButton(
+        label: label,
+        spoken: spoken,
+        fill: fill,
+        ink: color,
+        weight: main ? FontWeight.w600 : FontWeight.w500,
+        onTap: onTap,
+      );
+    }
     return Semantics(
       container: true,
       button: true,
@@ -458,7 +796,7 @@ class LookButton extends StatelessWidget {
       onTap: onTap,
       excludeSemantics: true,
       child: Material(
-        color: main && onTap != null ? look.main : look.panel,
+        color: fill,
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -491,6 +829,81 @@ class LookButton extends StatelessWidget {
   }
 }
 
+/// A [LookButton] or [LookChip] inside a row: 34 high in its colour, 48 to
+/// tap.
+class _LowButton extends StatelessWidget {
+  final String label;
+  final String? spoken;
+  final Color fill;
+  final Color ink;
+  final BorderSide edge;
+  final FontWeight weight;
+  final VoidCallback? onTap;
+
+  const _LowButton({
+    required this.label,
+    required this.spoken,
+    required this.fill,
+    required this.ink,
+    this.edge = BorderSide.none,
+    this.weight = FontWeight.w500,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    button: true,
+    enabled: onTap != null,
+    label: spoken ?? label,
+    onTap: onTap,
+    excludeSemantics: true,
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: _LowButtons.reach),
+          child: Ink(
+            decoration: ShapeDecoration(
+              color: fill,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: edge,
+              ),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 34, minWidth: 48),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 5,
+                ),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: kLookLine,
+                      fontWeight: weight,
+                      color: ink,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// A choice among several: filled while [on].
 class LookChip extends StatelessWidget {
   final String label;
@@ -518,6 +931,18 @@ class LookChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = LookColors.of(context);
+    if (_LowButtons.of(context)) {
+      return _LowButton(
+        label: label,
+        spoken: spoken,
+        fill: on ? look.main : look.panel,
+        ink: on ? look.onMain : look.ink,
+        edge: outlined && !on
+            ? BorderSide(color: look.ink, width: 1.5)
+            : BorderSide.none,
+        onTap: onTap,
+      );
+    }
     return Semantics(
       container: true,
       button: true,
@@ -559,7 +984,11 @@ class LookChip extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                        color: on ? look.onMain : look.ink,
+                        color: on
+                            ? look.onMain
+                            : onTap == null
+                            ? look.mute
+                            : look.ink,
                       ),
                     ),
                   ),
@@ -753,22 +1182,24 @@ class LookLine extends StatelessWidget {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: look.thin)),
       ),
-      child: Row(
-        spacing: 10,
-        children: [
-          ?leading,
-          Expanded(
-            child: Semantics(
-              button: onTap != null || opens,
-              enabled: opens ? !off : null,
-              child: InkWell(
-                onTap: onTap,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 62),
+      // The whole line is one tap, its mark and arrow too; a switch or a
+      // button at its end keeps its own.
+      child: Semantics(
+        button: onTap != null || opens,
+        enabled: opens ? !off : null,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 62),
+            child: Row(
+              spacing: 10,
+              children: [
+                ?leading,
+                Expanded(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
@@ -788,13 +1219,13 @@ class LookLine extends StatelessWidget {
                     ),
                   ),
                 ),
-              ),
+                ?trailing,
+                if (opens && !off && trailing == null)
+                  Icon(Icons.chevron_right, color: look.mute),
+              ],
             ),
           ),
-          ?trailing,
-          if (opens && !off && trailing == null)
-            Icon(Icons.chevron_right, color: look.mute),
-        ],
+        ),
       ),
     );
   }
@@ -886,8 +1317,9 @@ class _BarPainter extends CustomPainter {
       old.stripe != stripe;
 }
 
-/// A line of a list with a figure at its end, and a button of its own after
-/// it. In large text or on a narrow phone the two go under the words.
+/// A line of a list with a figure at its end, and a button of its own, both
+/// placed as on a payment's row ([LookTwoLines]). In large text a figure
+/// alone goes under the words.
 class LookMoneyLine extends StatelessWidget {
   final String title;
   final String sub;
@@ -938,103 +1370,104 @@ class LookMoneyLine extends StatelessWidget {
               ),
             ),
           );
-    final words = Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          title,
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w500,
-            color: struck ? look.mute : look.ink,
-          ),
-        ),
-        if (sub.isNotEmpty)
-          Text(sub, style: TextStyle(fontSize: 14, color: look.mute)),
-        ?bar,
-      ],
-    );
-    Widget tap(Widget child) => Semantics(
-      button: onTap != null ? true : null,
-      child: InkWell(
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 62),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 9),
-            child: child,
-          ),
-        ),
+    final name = LookWords(
+      title,
+      maxLines: 8,
+      style: TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w500,
+        color: struck ? look.mute : look.ink,
       ),
     );
+    final said = sub.isEmpty
+        ? null
+        : LookWords(
+            sub,
+            maxLines: 12,
+            style: TextStyle(fontSize: 14, color: look.mute),
+          );
+    final words = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [name, ?said, ?bar],
+    );
+    final Widget line;
+    if (money != null && button != null && scale <= 1.3) {
+      // Beside a button and an amount the words would be a few letters wide.
+      line = LookTwoLines(
+        mark: leading,
+        name: name,
+        figure: money,
+        sub: said,
+        button: button,
+        more: bar,
+      );
+    } else {
+      final top = Row(
+        spacing: 10,
+        children: [
+          ?leading,
+          Expanded(child: words),
+          if (!stacked && money != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 130),
+              child: money,
+            ),
+          if (!stacked && button != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 130),
+              child: button,
+            ),
+        ],
+      );
+      line = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        // In large text the amount and the button go under the words, which
+        // would be cut even beside the amount alone.
+        child: !stacked || (money == null && button == null)
+            ? top
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 6,
+                children: [
+                  top,
+                  Row(
+                    spacing: 10,
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: money,
+                        ),
+                      ),
+                      if (button case final button?)
+                        Flexible(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: button,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+      );
+    }
+    // All of the line is one tap; the button keeps its own.
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: look.thin)),
       ),
-      child: stacked
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                tap(
-                  Row(
-                    spacing: 10,
-                    children: [
-                      ?leading,
-                      Expanded(child: words),
-                    ],
-                  ),
-                ),
-                if (money != null || button != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Row(
-                      spacing: 10,
-                      children: [
-                        Expanded(
-                          child: Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: money,
-                          ),
-                        ),
-                        if (button case final button?)
-                          Flexible(
-                            child: Align(
-                              alignment: AlignmentDirectional.centerEnd,
-                              child: button,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-              ],
-            )
-          : Row(
-              spacing: 10,
-              children: [
-                Expanded(
-                  child: tap(
-                    Row(
-                      spacing: 10,
-                      children: [
-                        ?leading,
-                        Expanded(child: words),
-                        if (money != null)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 130),
-                            child: money,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (button case final button?)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 130),
-                    child: button,
-                  ),
-              ],
-            ),
+      child: Semantics(
+        button: onTap != null ? true : null,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 62),
+            child: line,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1081,16 +1514,26 @@ class LookNote extends StatelessWidget {
   );
 }
 
-/// Opens the page called [name]. Already on top, it opens again in its own
-/// place, so a widget tapped twice needs one Back.
-void openLookPage(BuildContext context, String name, WidgetBuilder builder) {
-  final navigator = Navigator.of(context);
+/// What Search and Who owes who are called, as [openLookPage]'s pages are.
+const String kSearchPage = 'search';
+const String kPeoplePage = 'people';
+
+/// The route in front.
+Route<dynamic>? topRouteOf(NavigatorState navigator) {
   Route<dynamic>? top;
-  // Stopping at once reads the top route without popping.
+  // Stopping at once reads it without popping.
   navigator.popUntil((r) {
     top = r;
     return true;
   });
+  return top;
+}
+
+/// Opens the page called [name]. Already on top, it opens again in its own
+/// place, so a widget tapped twice needs one Back.
+void openLookPage(BuildContext context, String name, WidgetBuilder builder) {
+  final navigator = Navigator.of(context);
+  final top = topRouteOf(navigator);
   final route = MaterialPageRoute<void>(
     // Not a route's name: Flutter reads that as an address.
     settings: RouteSettings(arguments: name),
@@ -1206,6 +1649,94 @@ class LookBox extends StatelessWidget {
   }
 }
 
+/// A few [LookBox]es side by side, under each other where their words need
+/// the width.
+class LookBoxes extends StatelessWidget {
+  final List<LookBox> boxes;
+
+  const LookBoxes(this.boxes, {super.key});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 6.0;
+      final share = (box.maxWidth - gap * (boxes.length - 1)) / boxes.length;
+      double wide(LookBox b) => [
+        (b.label, const TextStyle(fontSize: 14)),
+        (b.value, const TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
+      ].fold(0, (m, t) => math.max(m, lookTextSize(context, t.$1, t.$2).width));
+      return boxes.every((b) => wide(b) + 28 <= share)
+          ? Row(
+              spacing: gap,
+              children: [for (final b in boxes) Expanded(child: b)],
+            )
+          : Column(
+              spacing: gap,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: boxes,
+            );
+    },
+  );
+}
+
+/// The first [shown] lines of a list, and one more that opens the rest.
+class LookShowAll extends StatefulWidget {
+  /// Plural, lower case: "categories".
+  final String noun;
+  final int shown;
+  final int count;
+  final Widget Function(int index) line;
+
+  const LookShowAll({
+    super.key,
+    required this.noun,
+    this.shown = 5,
+    required this.count,
+    required this.line,
+  });
+
+  @override
+  State<LookShowAll> createState() => _LookShowAllState();
+}
+
+class _LookShowAllState extends State<LookShowAll> {
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      for (var i = 0; i < widget.count && (_all || i < widget.shown); i++)
+        widget.line(i),
+      if (widget.count > widget.shown)
+        LookLine(
+          title: _all
+              ? 'Show fewer'
+              : 'Show all ${widget.count} ${widget.noun}',
+          onTap: () {
+            // Another line comes under the finger.
+            holdTaps(Navigator.of(context));
+            setState(() => _all = !_all);
+          },
+        ),
+    ],
+  );
+}
+
+/// The last answer of a sum over the ledger, worked out again when its key
+/// is another: pages rebuild far more often than payments change.
+class Kept<T> {
+  Object? _key;
+  late T _value;
+
+  T of(Object key, T Function() make) {
+    if (key == _key) return _value;
+    _value = make();
+    _key = key;
+    return _value;
+  }
+}
+
 /// A field that looks like a [LookBox]: its name always above what is in it.
 InputDecoration lookBoxField(
   BuildContext context, {
@@ -1256,15 +1787,26 @@ class LookFigure extends StatelessWidget {
         children: [
           FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(
-              figure,
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  // A sign keeps clear of the ₹ after it.
+                  if (figure.startsWith(RegExp('[+−]')))
+                    TextSpan(
+                      text: figure[0],
+                      style: const TextStyle(letterSpacing: 2),
+                    ),
+                  TextSpan(text: figure.replaceFirst(RegExp('^[+−]'), '')),
+                ],
+              ),
               maxLines: 1,
               style: lookFigureStyle(bad ? look.out : look.ink),
             ),
           ),
           if (sub.isNotEmpty)
-            Text(
+            LookWords(
               sub,
+              maxLines: 12,
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w500,
@@ -1356,6 +1898,9 @@ class CategoryTiles extends StatelessWidget {
     this.onMore,
   });
 
+  static const double _left = 8;
+  static const double _right = 4;
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
@@ -1404,7 +1949,7 @@ class CategoryTiles extends StatelessWidget {
               borderRadius: BorderRadius.circular(kLookRadius),
             ),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(9, 8, 7, 7),
+              padding: const EdgeInsets.fromLTRB(_left, 8, _right, 7),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1421,8 +1966,10 @@ class CategoryTiles extends StatelessWidget {
                           words,
                           size: size,
                           weight: weight,
-                          room: Size(width - 16, room),
-                          least: 10.5,
+                          room: Size(width - _left - _right, room),
+                          // "Entertainment" whole, four across on a phone
+                          // 360 wide.
+                          least: 10,
                         );
                         return Text(
                           words,

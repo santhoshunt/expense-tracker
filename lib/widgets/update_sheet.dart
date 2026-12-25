@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
 import '../providers/settings_provider.dart';
 import '../services/update_downloader.dart';
 import '../services/update_installer.dart';
@@ -30,17 +33,298 @@ Future<void> showUpdateSheet(
   UpdateList updates, {
   UpdateInstaller? installer,
   UpdateDownloader? downloader,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  showDragHandle: true,
-  builder: (_) => UpdateSheet(
+}) {
+  Widget sheet(BuildContext _) => UpdateSheet(
     updates: updates,
     installer: installer ?? ChannelUpdateInstaller.instance,
     downloader: downloader ?? UpdateDownloader(),
-  ),
-);
+  );
+  // The new look's is a page.
+  if (isNewLook(context)) {
+    return Navigator.of(context).push<void>(MaterialPageRoute(builder: sheet));
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: sheet,
+  );
+}
+
+/// What the app looks at before it installs a downloaded version.
+const _checks = [
+  'It is this app ($kAppPackage)',
+  "It is signed with this app's key",
+  'It is newer than the installed version',
+];
+
+/// A version's notes as lines of the new look's page.
+List<Widget> _lookNotes(List<String> lines) => [
+  if (lines.isEmpty) const LookNote('This version came with no notes.'),
+  for (final line in lines)
+    Builder(
+      builder: (context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: LinkifiedText(
+          line,
+          style: TextStyle(fontSize: 16, color: LookColors.of(context).ink),
+        ),
+      ),
+    ),
+];
+
+/// The download in the page's dock: how much is here, and the same share of
+/// a bar. With no [total], the checking and installing after it.
+class _LookProgress extends StatelessWidget {
+  final int received;
+  final int? total;
+
+  const _LookProgress({this.received = 0, this.total});
+
+  @override
+  Widget build(BuildContext context) {
+    final total = this.total;
+    final mb = _UpdateSheetState._mb;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(
+            total == null
+                ? 'Checking and installing'
+                : '${mb(received)} of ${mb(total)} MB',
+            maxLines: 1,
+            semanticsLabel: total == null
+                ? null
+                : 'Downloading ${mb(received)} of ${mb(total)} MB',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+              color: LookColors.of(context).ink,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        LinearProgressIndicator(
+          minHeight: 8,
+          borderRadius: BorderRadius.circular(4),
+          value: total == null || total == 0 ? null : received / total,
+        ),
+      ],
+    );
+  }
+}
+
+/// Where a version comes from and what is looked at before it installs.
+class _LookChecks extends StatelessWidget {
+  final ReleaseOption option;
+
+  const _LookChecks({required this.option});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final words = TextStyle(fontSize: 16, color: look.ink);
+    return LookPage(
+      title: 'How it is checked',
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
+        children: [
+          LookSection(
+            title: 'Before installing, the app checks',
+            children: [
+              for (final check in _checks)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: Row(
+                    spacing: 10,
+                    children: [
+                      Icon(Icons.check, size: 20, color: look.mute),
+                      Expanded(child: Text(check, style: words)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          LookSection(
+            title: 'Downloads from',
+            children: [
+              SelectableText(option.downloadUrl, style: words),
+              const LookNote(
+                "then GitHub's file storage "
+                '(release-assets.githubusercontent.com)',
+              ),
+              // The page, not the APK: a browser download skips the checks.
+              LookLine(
+                title: 'Release page',
+                sub: 'On GitHub, in the browser',
+                opens: true,
+                onTap: () => openWebLink(context, option.pageUrl),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What the installed version [tag] brought, read from GitHub when opened,
+/// and the switch an update from inside the app may have left on.
+Future<void> showWhatsNew(
+  BuildContext context,
+  String tag, {
+  UpdateService? service,
+  UpdateInstaller? installer,
+}) {
+  Widget notes(BuildContext _) => _WhatsNew(
+    tag: tag,
+    service: service ?? UpdateService(),
+    installer: installer ?? ChannelUpdateInstaller.instance,
+  );
+  if (isNewLook(context)) {
+    return Navigator.of(context).push<void>(MaterialPageRoute(builder: notes));
+  }
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: notes,
+  );
+}
+
+class _WhatsNew extends StatefulWidget {
+  final String tag;
+  final UpdateService service;
+  final UpdateInstaller installer;
+
+  const _WhatsNew({
+    required this.tag,
+    required this.service,
+    required this.installer,
+  });
+
+  @override
+  State<_WhatsNew> createState() => _WhatsNewState();
+}
+
+class _WhatsNewState extends State<_WhatsNew> {
+  late final Future<String?> _notes = widget.service.notesOf(widget.tag);
+
+  /// Said on Classic's sheet: a toast would draw under it.
+  bool _linkFailed = false;
+
+  static const _switchOff =
+      'You can turn off Install unknown apps for Expense Tracker again.';
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _notes,
+    builder: (context, got) {
+      final waiting = got.connectionState != ConnectionState.done;
+      final lines = UpdateService.noteLines(got.data ?? '');
+      final failed = !waiting && got.data == null;
+      final page = '${UpdateService.releasesPageUrl}/tag/${widget.tag}';
+      if (watchNewLook(context)) {
+        return LookPage(
+          title: "What's new",
+          body: ListView(
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [
+              LookFigure(figure: versionLabel(widget.tag), sub: 'You have it'),
+              LookSection(
+                children: waiting
+                    ? const [LinearProgressIndicator()]
+                    : failed
+                    ? const [LookNote("Couldn't load the notes.")]
+                    : _lookNotes(lines),
+              ),
+              LookSection(
+                children: [
+                  LookLine(
+                    title: 'Release page',
+                    sub: 'On GitHub, in the browser',
+                    opens: true,
+                    onTap: () => openWebLink(context, page),
+                  ),
+                  LookLine(
+                    title: 'Install unknown apps',
+                    sub: _switchOff,
+                    opens: true,
+                    onTap: widget.installer.openInstallSettings,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      }
+      final theme = Theme.of(context);
+      final muted = theme.textTheme.bodyMedium?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      );
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              "What's new in ${versionLabel(widget.tag)}",
+              style: theme.textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            if (waiting)
+              const LinearProgressIndicator()
+            else if (failed)
+              Text("Couldn't load the notes.", style: muted)
+            else if (lines.isEmpty)
+              Text('This version came with no notes.', style: muted),
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: LinkifiedText(
+                  '• $line',
+                  style: theme.textTheme.bodyMedium,
+                  onLinkFail: () => setState(() => _linkFailed = true),
+                ),
+              ),
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: LinkPill(
+                label: 'Release page',
+                external: true,
+                onTap: () => openWebLink(
+                  context,
+                  page,
+                  onFail: () {
+                    if (mounted) setState(() => _linkFailed = true);
+                  },
+                ),
+              ),
+            ),
+            if (_linkFailed) Text("Couldn't open the link.", style: muted),
+            const Divider(height: 24),
+            Text(_switchOff, style: muted),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: widget.installer.openInstallSettings,
+                child: const Text('Settings'),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
 
 enum _Step { choose, needsPermission, downloading, installing }
 
@@ -110,6 +394,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
     // good, and its file would never be cleared.
     _resumed?.complete();
     _resumed = null;
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -141,6 +426,24 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
     await (_resumed ??= Completer<void>()).future;
   }
 
+  /// The new look's page, which can stand scrolled down its notes.
+  final _scroll = ScrollController();
+
+  /// Shows what the page has just put at its top: a refusal, a failure or
+  /// the permission step.
+  void _toTop() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted || !_scroll.hasClients || _scroll.offset == 0) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _scroll.jumpTo(0);
+    } else {
+      _scroll.animateTo(
+        0,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    }
+  });
+
   static String _mb(int bytes) => (bytes / (1024 * 1024)).toStringAsFixed(1);
 
   Future<void> _start() async {
@@ -151,6 +454,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
       await _attempt;
       if (!await _canInstall()) {
         if (mounted) setState(() => _step = _Step.needsPermission);
+        _toTop();
         return;
       }
       if (!mounted) return;
@@ -189,6 +493,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
       );
       if (cancel.cancelled || !mounted) return;
       setState(() => _step = _Step.installing);
+      _toTop();
       await _whenResumed();
       if (cancel.cancelled || !mounted) return;
       await settings.setUpdateInstallingTag(option.tag);
@@ -210,6 +515,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
           _step = _Step.choose;
           _failed = failed;
         });
+        _toTop();
       }
       return;
     }
@@ -242,6 +548,148 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
     setState(() => _step = _Step.choose);
   }
 
+  void _pick(String tag) => setState(() {
+    _picked = widget.updates.newer.firstWhere((o) => o.tag == tag);
+    _failed = null;
+  });
+
+  void _toggleNotes(String tag) => setState(() {
+    if (!_notesOpen.remove(tag)) _notesOpen.add(tag);
+  });
+
+  /// The new look's page: the version, what is new in it, and the step's
+  /// buttons at the bottom. The rest is one tap away.
+  Widget _look(BuildContext context, {required bool busy}) {
+    final others = [
+      for (final o in widget.updates.newer)
+        if (o.tag != _picked.tag) o,
+    ];
+    return LookPage(
+      title: 'Update',
+      dock: switch (_step) {
+        _Step.choose => [
+          LookButton(
+            _failed == null ? 'Update' : 'Retry',
+            main: true,
+            onTap: _start,
+          ),
+        ],
+        _Step.needsPermission => [
+          LookButton('Back', onTap: () => setState(() => _step = _Step.choose)),
+          LookButton(
+            'Open settings',
+            main: true,
+            onTap: widget.installer.openInstallSettings,
+          ),
+        ],
+        _Step.downloading => [
+          _LookProgress(received: _received, total: _picked.sizeBytes),
+          LookButton('Cancel', onTap: _cancelDownload),
+        ],
+        _Step.installing => const [_LookProgress()],
+      },
+      body: ListView(
+        controller: _scroll,
+        padding: const EdgeInsets.only(bottom: 24),
+        children: [
+          // Above the version: [_toTop] brings it into view.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: kLookSide),
+            child: switch (_step) {
+              _Step.choose when _failed != null => LookNotice(
+                title: '',
+                text: _failed!,
+              ),
+              _Step.needsPermission => const LookNotice(
+                title: 'Android needs your OK first',
+                text:
+                    'Turn on "Allow from this source" for Expense Tracker, '
+                    'then come back here. You can turn it off again after '
+                    'updating.',
+              ),
+              _Step.installing => const LookNotice(
+                title: '',
+                text:
+                    'The app closes when it is done; open it again to finish.',
+                warn: false,
+              ),
+              _ => const SizedBox.shrink(),
+            },
+          ),
+          LookFigure(
+            figure: versionLabel(_picked.tag),
+            sub:
+                'You have ${versionLabel(widget.updates.currentVersion)}. '
+                '${_facts(_picked)}',
+          ),
+          LookSection(
+            title: "What's new",
+            children: _lookNotes(UpdateService.noteLines(_picked.notes)),
+          ),
+          LookSection(
+            children: [
+              LookLine(
+                title: 'How it is checked',
+                sub: "From GitHub, signed with this app's key",
+                opens: true,
+                onTap: () => openLookPage(
+                  context,
+                  'update-checks',
+                  (_) => _LookChecks(option: _picked),
+                ),
+              ),
+              if (others.isNotEmpty)
+                LookLine(
+                  title: 'Other versions',
+                  sub: busy
+                      ? 'After this download'
+                      : others.map((o) => versionLabel(o.tag)).join(', '),
+                  opens: true,
+                  onTap: busy ? null : () => _pickOther(others),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The other newer versions on a page of their own; a tap brings one back
+  /// as the version to update to.
+  Future<void> _pickOther(List<ReleaseOption> others) async {
+    final tag = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (page) => LookPage(
+          title: 'Other versions',
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 24),
+            children: [
+              for (final o in others)
+                LookLine(
+                  title: versionLabel(o.tag),
+                  sub: _facts(o),
+                  onTap: () => Navigator.pop(page, o.tag),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    // Also while it waits for Android's switch; not once a download runs.
+    if (tag != null &&
+        mounted &&
+        _step != _Step.downloading &&
+        _step != _Step.installing) {
+      _pick(tag);
+    }
+  }
+
+  static String _facts(ReleaseOption o) => [
+    '${(o.sizeBytes / (1024 * 1024)).round()} MB',
+    if (o.publishedAt case final at?)
+      at.year == DateTime.now().year ? dayMonthFormat.format(at) : fmtDate(at),
+  ].join(', ');
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -251,6 +699,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
     );
     final busy = _step == _Step.downloading || _step == _Step.installing;
     final newer = widget.updates.newer;
+    if (watchNewLook(context)) return _look(context, busy: busy);
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       child: Column(
@@ -277,11 +726,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
           RadioGroup<String>(
             groupValue: _picked.tag,
             onChanged: (tag) {
-              if (busy || tag == null) return;
-              setState(() {
-                _picked = widget.updates.newer.firstWhere((o) => o.tag == tag);
-                _failed = null;
-              });
+              if (!busy && tag != null) _pick(tag);
             },
             child: Column(
               children: [
@@ -327,11 +772,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
             style: theme.textTheme.titleSmall,
           ),
           const SizedBox(height: 4),
-          for (final check in const [
-            'It is this app ($kAppPackage)',
-            "It is signed with this app's key",
-            'It is newer than the installed version',
-          ])
+          for (final check in _checks)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(
@@ -365,9 +806,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
         : IconButton(
             tooltip: open ? 'Hide notes' : 'Show notes',
             icon: Icon(open ? Icons.expand_less : Icons.expand_more),
-            onPressed: () => setState(
-              () => open ? _notesOpen.remove(o.tag) : _notesOpen.add(o.tag),
-            ),
+            onPressed: () => _toggleNotes(o.tag),
           );
     final title = Text(versionLabel(o.tag));
     final subtitle = Text([?date, '${_mb(o.sizeBytes)} MB'].join(' · '));

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show LookLine;
+import '../look/look_sheets.dart';
 import '../models/transaction.dart';
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
@@ -19,6 +22,27 @@ Future<String?> showIconPickerSheet(
     useSafeArea: true,
     showDragHandle: true,
     builder: (sheetCtx) {
+      if (isNewLook(sheetCtx)) {
+        return LookSheet(
+          title: 'Budget icon',
+          children: [
+            LookLine(
+              title: 'Automatic',
+              sub:
+                  'Its category\'s icon while it counts only one, otherwise a '
+                  'general one',
+              leading: Icon(automaticIcon),
+              trailing: selected == null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(sheetCtx, ''),
+            ),
+            const SizedBox(height: 12),
+            LookIcons(
+              selected: selected,
+              onPick: (key) => Navigator.pop(sheetCtx, key),
+            ),
+          ],
+        );
+      }
       final scheme = Theme.of(sheetCtx).colorScheme;
       final text = Theme.of(sheetCtx).textTheme;
       final accent = scheme.primary;

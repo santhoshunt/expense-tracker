@@ -35,6 +35,7 @@ import 'package:expense_tracker/screens/cockpit_tabs.dart';
 import 'package:expense_tracker/screens/dashboard_screen.dart';
 import 'package:expense_tracker/screens/home_screen.dart';
 import 'package:expense_tracker/screens/people_screen.dart';
+import 'package:expense_tracker/screens/settings_screen.dart';
 import 'package:expense_tracker/services/card_rewards.dart';
 import 'package:expense_tracker/services/drive_backup_service.dart';
 import 'package:expense_tracker/services/launch_actions.dart';
@@ -1454,7 +1455,7 @@ void main() {
           goBills(home(tester));
           await settle(tester);
           await tap(tester, find.text('Bill 1'));
-          final tile = find.widgetWithText(ListTile, action);
+          final tile = find.widgetWithText(LookLine, action);
           // Over the Paid buttons of the lines beneath.
           final at = Offset(
             tester.getTopRight(tile).dx - 45,
@@ -1610,6 +1611,8 @@ void main() {
       await tester.dragFrom(const Offset(120, 300), const Offset(0, -120));
       await tester.pump(const Duration(milliseconds: 20));
       expect(list.position.pixels, greaterThan(from));
+      // The actions are a page now: the toast is up once it has gone.
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(find.text('Undo'));
       await settle(tester);
       expect(finance.reminders.where((r) => r.lastPaidMonth != null), isEmpty);
@@ -2759,9 +2762,15 @@ void main() {
       }
       AppNav.instance.openCockpit(context, kCockpitTabRules);
       await settle(tester);
-      expect(find.byType(CockpitGroupPage), findsOneWidget);
+      // A page over the map, with no Cockpit under it: Settings lists it all.
+      expect(find.text('Your rules'), findsOneWidget);
+      expect(find.byType(TabBar), findsNothing);
       await back(tester);
-      await tap(tester, find.text('Budgets and bills'));
+      expect(find.byType(MapMonth).hitTestable(), findsOneWidget);
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
+      await settle(tester);
       await tap(tester, find.text('EMIs'));
       expect(find.text('No EMI plans'), findsOneWidget);
     });

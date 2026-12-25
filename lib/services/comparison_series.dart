@@ -31,6 +31,19 @@ class ComparisonSeries {
   /// months.
   final List<double>? usual;
 
+  /// The same month a year before, its own length. Null when it is not fully
+  /// on record. The new look's third choice.
+  final List<double>? lastYear;
+
+  /// What the last entry of [actual] holds that still waits for review.
+  final double waiting;
+
+  /// [actual] with confirmed payments only, as the comparison cards count.
+  List<double> get confirmed => [
+    for (final (i, v) in actual.indexed)
+      i == actual.length - 1 ? v - waiting : v,
+  ];
+
   const ComparisonSeries({
     required this.month,
     required this.previousMonth,
@@ -40,7 +53,17 @@ class ComparisonSeries {
     required this.actual,
     required this.lastMonth,
     required this.usual,
+    this.lastYear,
+    this.waiting = 0,
   });
+}
+
+/// The reference month by [day] of a month [days] long: its whole total on
+/// the last day, and where it stopped when it is the shorter one.
+double? referenceBy(List<double>? ref, int day, int days) {
+  if (ref == null || ref.isEmpty) return null;
+  if (day >= days) return ref.last;
+  return ref[(day - 1).clamp(0, ref.length - 1)];
 }
 
 /// The usual curve over [days]: a shorter month's last day carries the
@@ -72,10 +95,15 @@ ComparisonSeries buildComparisonSeries(
   final previous = DateTime(anchor.year, anchor.month - 1);
 
   final actual = _cumulative(finance.expenseByDayInMonth(anchor), today);
-  if (running && actual.isNotEmpty) {
-    actual[actual.length - 1] += pendingSpendIn(finance, anchor);
-  }
+  final waiting = running ? pendingSpendIn(finance, anchor) : 0.0;
+  if (actual.isNotEmpty) actual[actual.length - 1] += waiting;
 
+  final yearBefore = DateTime(anchor.year - 1, anchor.month);
+  final first = finance.firstTransactionDate;
+  final yearOnRecord =
+      first != null &&
+      !DateTime(first.year, first.month, first.day).isAfter(yearBefore) &&
+      finance.monthsWithData.contains(yearBefore);
   final usual = usualCumulativeByDay(finance, anchor);
   return ComparisonSeries(
     month: anchor,
@@ -91,5 +119,12 @@ ComparisonSeries buildComparisonSeries(
           )
         : null,
     usual: usual == null ? null : _cutUsual(usual, days),
+    lastYear: yearOnRecord
+        ? _cumulative(
+            finance.expenseByDayInMonth(yearBefore),
+            daysInMonth(yearBefore.year, yearBefore.month),
+          )
+        : null,
+    waiting: waiting,
   );
 }

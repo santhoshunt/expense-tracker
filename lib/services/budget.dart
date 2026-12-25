@@ -1,5 +1,22 @@
 import '../models/spend_budget.dart';
 
+/// The budget that caps exactly this one category (include mode, single id),
+/// if the user made one: a category's Budget edits it instead of creating a
+/// duplicate.
+SpendBudget? singleCategoryBudget(
+  Iterable<SpendBudget> budgets,
+  String categoryId,
+) {
+  for (final b in budgets) {
+    if (b.mode == BudgetMode.include &&
+        b.categoryIds.length == 1 &&
+        b.categoryIds.contains(categoryId)) {
+      return b;
+    }
+  }
+  return null;
+}
+
 /// Pure budget-threshold logic, separated from the notification plumbing so
 /// it can be unit-tested.
 ///

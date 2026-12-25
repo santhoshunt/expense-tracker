@@ -9,6 +9,7 @@ import '../look/day_page.dart';
 import '../look/every_bill.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
+import '../look/look_sheets.dart' show LookFold, pickLookAction;
 import '../look/look_theme.dart' show kLookRadius;
 import '../models/account.dart';
 import '../models/dashboard_layout.dart' show kAheadDays;
@@ -56,10 +57,11 @@ import 'dashboard_screen.dart'
         markCardUnpaid,
         showDetectedActions,
         showsInNext7Days;
-import 'transactions_screen.dart' show TxFilterRequest;
+import 'transactions_screen.dart' show TxFilterRequest, openLookPayments;
 
 part '../look/bills_page.dart';
 part '../look/budgets_page.dart';
+part '../look/tags_page.dart';
 
 /// The Budgets and Reminders tabs of the Cockpit screen. The sections moved
 /// here from Settings (2026-09) so all recurring money management lives in
@@ -180,6 +182,9 @@ class TagsTab extends StatelessWidget {
     final waiting = {
       for (final e in finance.pendingTagCounts.entries) tagKey(e.key): e.value,
     };
+    if (watchNewLook(context)) {
+      return _look(context, finance, summaries, waiting);
+    }
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     return ListView(
@@ -527,6 +532,47 @@ class _SubscriptionTile extends StatelessWidget {
     );
   }
 
+  /// The new look's page of the same actions.
+  Future<String?> _pickLook(
+    BuildContext context, {
+    required String title,
+    required bool paidByHand,
+    required bool marked,
+  }) => pickLookAction(
+    context,
+    title: title,
+    actions: [
+      (value: 'see', title: 'See its payments', sub: ''),
+      if (!item.isSavings) (value: 'rename', title: 'Rename', sub: ''),
+      if (item.hit.type == TxType.expense)
+        (
+          value: 'reminder',
+          title: 'Make a reminder',
+          sub: 'For bills that may stop showing in SMS',
+        ),
+      if (paidByHand)
+        (
+          value: 'unpaid',
+          title: 'Mark unpaid',
+          sub: 'Its latest payment is due again',
+        ),
+      if (marked) ...[
+        (
+          value: 'cycle',
+          title: 'Change cycle',
+          sub: 'Monthly, quarterly, half-yearly or yearly',
+        ),
+        (
+          value: 'unmark',
+          title: 'Not a subscription',
+          sub: 'Removes your mark',
+        ),
+      ],
+      if (kind != _SubKind.hidden)
+        (value: 'hide', title: 'Hide', sub: 'Also hides it from Coming up'),
+    ],
+  );
+
   /// Tap: see its transactions, rename the payee, turn it into a reminder,
   /// or hide it; one marked paid by hand can be marked unpaid; a merchant
   /// the user marked can also change its cycle or be unmarked.
@@ -540,85 +586,89 @@ class _SubscriptionTile extends StatelessWidget {
     final shownCycle =
         context.read<FinanceProvider>().subscriptionPinOf(hit.key) ??
         SubscriptionCycle.monthly;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      // Scrolls: a marked merchant has six actions, more than the sheet's
-      // height holds on a short screen or at large text.
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // What the actions are for, as the reminder actions sheet
-              // heads its own. One string, so the name is not found twice.
-              ListTile(
-                title: Text(
-                  '${hit.label} · ${shownCycle.label}',
-                  style: Theme.of(ctx).textTheme.titleMedium,
+    final choice = isNewLook(context)
+        ? await _pickLook(
+            context,
+            title: hit.label,
+            paidByHand: paidByHand,
+            marked: marked,
+          )
+        : await showModalBottomSheet<String>(
+            context: context,
+            useSafeArea: true,
+            showDragHandle: true,
+            // Scrolls: a marked merchant has six actions, more than the sheet's
+            // height holds on a short screen or at large text.
+            builder: (ctx) => SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // What the actions are for, as the reminder actions sheet
+                    // heads its own. One string, so the name is not found twice.
+                    ListTile(
+                      title: Text(
+                        '${hit.label} · ${shownCycle.label}',
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.list_alt),
+                      title: const Text('See transactions'),
+                      onTap: () => Navigator.pop(ctx, 'see'),
+                    ),
+                    if (!item.isSavings)
+                      ListTile(
+                        leading: const Icon(Icons.edit_outlined),
+                        title: const Text('Rename'),
+                        onTap: () => Navigator.pop(ctx, 'rename'),
+                      ),
+                    // Reminders are for money going out; a hidden income pattern
+                    // has no bill to remind of.
+                    if (hit.type == TxType.expense)
+                      ListTile(
+                        leading: const Icon(Icons.add_alert_outlined),
+                        title: const Text('Make a reminder'),
+                        subtitle: const Text(
+                          'For bills that may stop showing in SMS',
+                        ),
+                        onTap: () => Navigator.pop(ctx, 'reminder'),
+                      ),
+                    if (paidByHand)
+                      ListTile(
+                        leading: const Icon(Icons.undo),
+                        title: const Text('Mark unpaid'),
+                        subtitle: const Text('Its latest payment is due again'),
+                        onTap: () => Navigator.pop(ctx, 'unpaid'),
+                      ),
+                    if (marked) ...[
+                      ListTile(
+                        leading: const Icon(Icons.autorenew),
+                        title: const Text('Change cycle'),
+                        subtitle: const Text(
+                          'Monthly, quarterly, half-yearly or yearly',
+                        ),
+                        onTap: () => Navigator.pop(ctx, 'cycle'),
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.remove_circle_outline),
+                        title: const Text('Not a subscription'),
+                        subtitle: const Text('Removes your mark'),
+                        onTap: () => Navigator.pop(ctx, 'unmark'),
+                      ),
+                    ],
+                    if (kind != _SubKind.hidden)
+                      ListTile(
+                        leading: const Icon(Icons.visibility_off_outlined),
+                        title: const Text('Hide'),
+                        subtitle: const Text('Also hides it from Upcoming'),
+                        onTap: () => Navigator.pop(ctx, 'hide'),
+                      ),
+                  ],
                 ),
               ),
-              ListTile(
-                leading: const Icon(Icons.list_alt),
-                title: const Text('See transactions'),
-                onTap: () => Navigator.pop(ctx, 'see'),
-              ),
-              if (!item.isSavings)
-                ListTile(
-                  leading: const Icon(Icons.edit_outlined),
-                  title: const Text('Rename'),
-                  onTap: () => Navigator.pop(ctx, 'rename'),
-                ),
-              // Reminders are for money going out; a hidden income pattern
-              // has no bill to remind of.
-              if (hit.type == TxType.expense)
-                ListTile(
-                  leading: const Icon(Icons.add_alert_outlined),
-                  title: const Text('Make a reminder'),
-                  subtitle: const Text(
-                    'For bills that may stop showing in SMS',
-                  ),
-                  onTap: () => Navigator.pop(ctx, 'reminder'),
-                ),
-              if (paidByHand)
-                ListTile(
-                  leading: const Icon(Icons.undo),
-                  title: const Text('Mark unpaid'),
-                  subtitle: const Text('Its latest payment is due again'),
-                  onTap: () => Navigator.pop(ctx, 'unpaid'),
-                ),
-              if (marked) ...[
-                ListTile(
-                  leading: const Icon(Icons.autorenew),
-                  title: const Text('Change cycle'),
-                  subtitle: const Text(
-                    'Monthly, quarterly, half-yearly or yearly',
-                  ),
-                  onTap: () => Navigator.pop(ctx, 'cycle'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.remove_circle_outline),
-                  title: const Text('Not a subscription'),
-                  subtitle: const Text('Removes your mark'),
-                  onTap: () => Navigator.pop(ctx, 'unmark'),
-                ),
-              ],
-              if (kind != _SubKind.hidden)
-                ListTile(
-                  leading: const Icon(Icons.visibility_off_outlined),
-                  title: const Text('Hide'),
-                  subtitle: Text(
-                    'Also hides it from '
-                    '${isNewLook(context) ? 'Coming up' : 'Upcoming'}',
-                  ),
-                  onTap: () => Navigator.pop(ctx, 'hide'),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
+            ),
+          );
     if (!context.mounted || choice == null) return;
     switch (choice) {
       case 'see':

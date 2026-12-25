@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../look/month_layout.dart';
 import '../models/dashboard_layout.dart';
 import '../services/budget.dart';
 import '../utils/app_palettes.dart';
@@ -65,8 +66,8 @@ enum YearStart {
   final int month;
 }
 
-/// How Home looks: the dashboard and its bar, or this month drawn as a map
-/// of blocks (lib/look), with the dashboard one tap away.
+/// How the app looks: the dashboard and its bar, or this month drawn as a map
+/// of blocks with pages of its own (lib/look).
 enum AppLook {
   classic('Classic'),
   map('New');
@@ -113,6 +114,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kHideIncome = 'hide_income_v1';
   static const _kTiltGlow = 'tilt_glow_v1';
   static const _kLook = 'look_v1';
+  static const _kLookNote = 'look_note_v1';
   static const _kLastAddAccount = 'last_add_account_v1';
   static const _kDismissedPairs = 'pair_dismissed_v1';
   static const _kIgnoredGaps = 'gap_ignored_v1';
@@ -172,7 +174,8 @@ class SettingsProvider extends ChangeNotifier {
   bool _appLock = false;
   bool _hideIncome = false;
   bool _tiltGlow = true;
-  AppLook _look = AppLook.classic;
+  AppLook _look = _unsetLook;
+  bool _lookNote = false;
   String? _lastAddAccount;
   CategoryOrder _categoryOrder = CategoryOrder.mostUsed;
   CategorySort _categorySort = CategorySort.biggestChange;
@@ -253,6 +256,19 @@ class SettingsProvider extends ChangeNotifier {
   /// Which look Home wears. Per device, like the tilt glow: backups leave
   /// it out.
   AppLook get look => _look;
+
+  /// The look of someone who never picked one, or whose pick cannot be read:
+  /// before, during and after the load, so no other look ever flashes.
+  static AppLook get _unsetLook => lookForTest ?? AppLook.map;
+
+  /// Stands in for the shipped default in the tests written for Classic;
+  /// null, as shipped, in the app and in the default's own test.
+  @visibleForTesting
+  static AppLook? lookForTest;
+
+  /// The app had run before the new look became the default, and its owner
+  /// has not picked a look since: the month map says so, once.
+  bool get lookNote => _lookNote;
 
   /// Every look but Classic: what a page asks before it draws the new way.
   bool get isNewLook => _look != AppLook.classic;
@@ -355,9 +371,8 @@ class SettingsProvider extends ChangeNotifier {
       palette: palette,
       look: tryRead(
         () =>
-            AppLook.values.asNameMap()[stored[_kLook] as String?] ??
-            AppLook.classic,
-        AppLook.classic,
+            AppLook.values.asNameMap()[stored[_kLook] as String?] ?? _unsetLook,
+        _unsetLook,
       ),
     );
   }
@@ -438,6 +453,7 @@ class SettingsProvider extends ChangeNotifier {
       final raw = prefs.getString(_kDashboardLayout);
       _readDashboardLayout(raw == null ? null : jsonDecode(raw));
     }, null);
+    tryRead(() => _readMonthLayout(prefs.getString(_kMonthLayout)), null);
     // One-shot legacy fold-in; best-effort like every other write here.
     if (prefs.getBool(_kLegacyUpcomingCollapsed) == true) {
       _collapsedSections.add('upcoming');
@@ -449,12 +465,22 @@ class SettingsProvider extends ChangeNotifier {
     _appLock = tryRead(() => prefs.getBool(_kAppLock) ?? false, false);
     _hideIncome = tryRead(() => prefs.getBool(_kHideIncome) ?? false, false);
     _tiltGlow = tryRead(() => prefs.getBool(_kTiltGlow) ?? true, true);
-    _look = tryRead(
-      () =>
-          AppLook.values.asNameMap()[prefs.getString(_kLook)] ??
-          AppLook.classic,
-      AppLook.classic,
+    final look = tryRead(
+      () => AppLook.values.asNameMap()[prefs.getString(_kLook)],
+      null,
     );
+    _look = look ?? _unsetLook;
+    _lookNote = false;
+    if (look == null && lookForTest == null) {
+      // Settled once, before the accent's mark is written below: only an app
+      // that has run before has it. Any other key may already be there on a
+      // fresh install, as the ledger loads at the same time.
+      final note = tryRead(() => prefs.getBool(_kLookNote), null);
+      _lookNote = note ?? prefs.containsKey(_kAccentAzureMigrated);
+      if (note == null) {
+        await _persistPref(_kLookNote, (p) => p.setBool(_kLookNote, _lookNote));
+      }
+    }
     _lastAddAccount = tryRead(() => prefs.getString(_kLastAddAccount), null);
     _dismissedPairs = tryRead(
       () => (prefs.getStringList(_kDismissedPairs) ?? const []).toSet(),
@@ -957,6 +983,99 @@ class SettingsProvider extends ChangeNotifier {
     (p) => p.setString(_kDashboardLayout, jsonEncode(_dashboardLayoutJson())),
   );
 
+  // --- The new look's layout ------------------------------------------------
+
+  /// The new look's order and hidden parts, for this phone only: Classic's
+  /// layout, its backup and the widgets that read it stay as they are. Null
+  /// until the first change here; the look then hides what Classic hides.
+  static const _kMonthLayout = 'month_layout_v1';
+  MonthLayout? _monthLayout;
+
+  void _readMonthLayout(String? raw) =>
+      _monthLayout = raw == null ? null : MonthLayout.fromJson(jsonDecode(raw));
+
+  MonthLayout get _monthLayoutNow =>
+      _monthLayout ??
+      MonthLayout(
+        order: MonthPart.values,
+        hidden: {
+          for (final m in MonthPart.values)
+            if (m.classic.every(
+              (s) => dashboardLayout(s.page).hidden.contains(s),
+            ))
+              m,
+        },
+      );
+
+  /// [page]'s parts to draw, in the order to draw them.
+  List<MonthPart> monthParts(MonthPartPage page) => [
+    for (final m in monthPartOrder(page))
+      if (!monthPartHidden(m)) m,
+  ];
+
+  /// Every part of [page] in its order, the hidden ones in their place.
+  List<MonthPart> monthPartOrder(MonthPartPage page) => [
+    for (final m in _monthLayoutNow.order)
+      if (m.page == page) m,
+  ];
+
+  bool monthPartHidden(MonthPart part) => _monthLayoutNow.hidden.contains(part);
+
+  /// Parts hidden on [page], or on both without one.
+  int hiddenMonthParts([MonthPartPage? page]) => [
+    for (final m in _monthLayoutNow.hidden)
+      if (page == null || m.page == page) m,
+  ].length;
+
+  Future<void> setMonthPartHidden(MonthPart part, bool hidden) async {
+    final was = _monthLayoutNow;
+    if (was.hidden.contains(part) == hidden) return;
+    await _setMonthLayout(
+      MonthLayout(
+        order: was.order,
+        hidden: hidden
+            ? {...was.hidden, part}
+            : {
+                for (final m in was.hidden)
+                  if (m != part) m,
+              },
+      ),
+    );
+  }
+
+  /// [page]'s parts in [order]; the other page keeps its own.
+  Future<void> setMonthPartOrder(
+    MonthPartPage page,
+    List<MonthPart> order,
+  ) async {
+    final was = _monthLayoutNow;
+    await _setMonthLayout(
+      // Through the tolerant reader: a partial list is repaired.
+      MonthLayout.fromJson({
+        'order': [
+          for (final m in order)
+            if (m.page == page) m.name,
+          for (final m in was.order)
+            if (m.page != page) m.name,
+        ],
+        'hidden': [for (final m in was.hidden) m.name],
+      })!,
+    );
+  }
+
+  /// Everything shown, in the first order. Stored, so what Classic hides
+  /// does not come back as hidden here.
+  Future<void> resetMonthLayout() => _setMonthLayout(MonthLayout.defaults);
+
+  Future<void> _setMonthLayout(MonthLayout layout) async {
+    _monthLayout = layout;
+    notifyListeners();
+    await _persistPref(
+      _kMonthLayout,
+      (p) => p.setString(_kMonthLayout, jsonEncode(layout.toJson())),
+    );
+  }
+
   /// Un-hides everything hidden via [hideUpcoming].
   Future<void> resetHiddenUpcoming() async {
     if (_upcomingHidden.isEmpty) return;
@@ -993,10 +1112,13 @@ class SettingsProvider extends ChangeNotifier {
     await _persistPref(_kTiltGlow, (p) => p.setBool(_kTiltGlow, enabled));
   }
 
+  /// Stored even when it is the look already worn: picking the default is a
+  /// choice too, and answers [lookNote].
   Future<void> setLook(AppLook look) async {
-    if (look == _look) return;
+    final changed = look != _look || _lookNote;
     _look = look;
-    notifyListeners();
+    _lookNote = false;
+    if (changed) notifyListeners();
     await _persistPref(_kLook, (p) => p.setString(_kLook, look.name));
   }
 

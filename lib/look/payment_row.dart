@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -117,9 +115,9 @@ class CategoryButton extends StatelessWidget {
   );
 }
 
-/// One payment in the new look: its category's mark, who it went to, when
-/// and from where, everything else a row can say on a line below, the
-/// category as a button, and the amount.
+/// One payment in the new look: its category's mark, who it went to and the
+/// amount; when and from where, and the category as a button; then everything
+/// else a row can say.
 class LookPaymentRow extends StatelessWidget {
   final Tx tx;
   final bool selectionMode;
@@ -196,63 +194,13 @@ class LookPaymentRow extends StatelessWidget {
             transfer: isTransferCategory(tx.categoryId),
             counted: facts.counted,
           );
-    final small = TextStyle(fontSize: 14, color: look.mute);
-
-    final title = Row(
-      spacing: 6,
-      children: [
-        if (tx.unseen) StatusDot(color: look.ink, size: 8),
-        Flexible(
-          child: Text(
-            facts.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w500,
-              color: look.ink,
-            ),
-          ),
-        ),
-      ],
-    );
-    final amount = Text(
-      '${tx.type == TxType.income ? '+' : '−'}${fmtMoneyTidy(tx.amount)}',
-      maxLines: 1,
-      style: TextStyle(
-        fontSize: 17,
-        fontWeight: FontWeight.w600,
-        color: color,
-        decoration: facts.struck ? TextDecoration.lineThrough : null,
-        decorationColor: color,
-        fontFeatures: const [FontFeature.tabularFigures()],
-      ),
-    );
-    final below = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (sub.isNotEmpty)
-          Text(sub, maxLines: 3, overflow: TextOverflow.ellipsis, style: small),
-        if (more.isNotEmpty)
-          Text(
-            more,
-            // TalkBack would read each "#" as "number".
-            semanticsLabel: more.replaceAll('# ', 'tag '),
-            maxLines: 4,
-            overflow: TextOverflow.ellipsis,
-            style: small,
-          ),
-      ],
-    );
+    final small = TextStyle(fontSize: 14, height: 1.3, color: look.mute);
     // A linked refund stands for its purchase, whose category counts.
-    final button = selectionMode
-        ? null
-        : trailing ??
-              (withCategory && facts.refundFor == null
-                  ? CategoryButton(tx: tx, name: facts.title)
-                  : null);
-
+    final button =
+        trailing ??
+        (withCategory && facts.refundFor == null
+            ? CategoryButton(tx: tx, name: facts.title)
+            : null);
     return Semantics(
       selected: selectionMode ? selected : null,
       onLongPressHint: onToggleSelect == null ? null : 'select',
@@ -266,93 +214,77 @@ class LookPaymentRow extends StatelessWidget {
           child: Container(
             margin: const EdgeInsets.symmetric(horizontal: kLookSide),
             constraints: const BoxConstraints(minHeight: 64),
-            padding: const EdgeInsets.symmetric(vertical: 7),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: look.thin)),
             ),
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-                final mark = CategoryMark(
-                  tx.category,
-                  checked: selectionMode ? selected : null,
-                  icon: facts.refundFor != null ? Icons.undo : null,
-                );
-                final figure = ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: box.maxWidth * 0.4),
-                  child: FittedBox(fit: BoxFit.scaleDown, child: amount),
-                );
-                // One line while the name keeps some room beside the button
-                // and the amount. Narrower, the name and amount share a
-                // line and the button stands under the amount; with large
-                // text it goes under the words.
-                if (box.maxWidth >=
-                    (button == null ? 220 : 320) * math.max(1, scale)) {
-                  return Row(
-                    spacing: 10,
-                    children: [
-                      mark,
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [title, below],
-                        ),
-                      ),
-                      if (button != null)
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 116),
-                          child: button,
-                        ),
-                      figure,
-                    ],
-                  );
-                }
-                final under = scale > 1.3;
-                return Row(
-                  spacing: 10,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: mark,
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            spacing: 8,
-                            children: [
-                              Expanded(child: title),
-                              figure,
-                            ],
-                          ),
-                          Row(
-                            spacing: 8,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: below),
-                              if (button != null && !under)
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 116,
-                                  ),
-                                  child: button,
-                                ),
-                            ],
-                          ),
-                          if (button != null && under)
-                            Align(
-                              alignment: AlignmentDirectional.centerStart,
-                              child: button,
-                            ),
-                        ],
+            child: LookTwoLines(
+              mark: CategoryMark(
+                tx.category,
+                checked: selectionMode ? selected : null,
+                icon: facts.refundFor != null ? Icons.undo : null,
+              ),
+              name: Row(
+                spacing: 6,
+                children: [
+                  if (tx.unseen) StatusDot(color: look.ink, size: 8),
+                  Flexible(
+                    child: LookWords(
+                      facts.title,
+                      maxLines: 2,
+                      style: TextStyle(
+                        fontSize: 17,
+                        height: kLookLine,
+                        fontWeight: FontWeight.w500,
+                        color: look.ink,
                       ),
                     ),
-                  ],
-                );
-              },
+                  ),
+                ],
+              ),
+              figure: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '${tx.type == TxType.income ? '+' : '−'}'
+                  '${fmtMoneyTidy(tx.amount)}',
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 17,
+                    height: kLookLine,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                    decoration: facts.struck
+                        ? TextDecoration.lineThrough
+                        : null,
+                    decorationColor: color,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              sub: sub.isEmpty
+                  ? null
+                  : LookWords(sub, maxLines: 12, style: small),
+              // Out of sight while rows are being chosen, its place kept: no
+              // row moves under the finger that holds one. A tap there
+              // chooses the row.
+              button: button == null
+                  ? null
+                  : Visibility(
+                      visible: !selectionMode,
+                      maintainState: true,
+                      maintainAnimation: true,
+                      maintainSize: true,
+                      child: button,
+                    ),
+              more: more.isEmpty
+                  ? null
+                  : LookWords(
+                      more,
+                      maxLines: 12,
+                      style: small,
+                      keep: [for (final t in tx.tags) '# $t'],
+                      // TalkBack would read each "#" as "number".
+                      spoken: more.replaceAll('# ', 'tag '),
+                    ),
             ),
           ),
         ),

@@ -344,8 +344,19 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
     final safe = b == null && !past && cap > 0
         ? _safeToSpend(finance, cap)
         : null;
-    void view(TxFilterRequest request) =>
-        AppNav.instance.openTransactions(context, request);
+    void view(TxFilterRequest request) => openLookPayments(context, request);
+    // Neither figure of the monthly budget counts these yet.
+    final waiting = b == null && cap > 0
+        ? pendingSpendCountIn(finance, month)
+        : 0;
+    final waits = waiting == 0
+        ? null
+        : LookMoneyLine(
+            title: 'Waiting for review',
+            sub: '$waiting ${waiting == 1 ? 'payment' : 'payments'}',
+            figure: fmtMoneyWhole(pendingSpendIn(finance, month)),
+            onTap: () => goReview(context),
+          );
 
     final first = finance.firstTransactionDate;
     final earlier =
@@ -420,6 +431,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
                   : 'for ${fmtDayRange(range, now)}, everything tagged '
                         '${b!.tag}',
             ),
+          if (past && waits != null) LookSection(children: [waits]),
           if (!past)
             LookSection(
               title: range == null ? 'This month' : _tripWhen(b!, now),
@@ -439,6 +451,17 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
                       ? null
                       : LookBar(share: spent / limit, color: color, rest: true),
                 ),
+                ?waits,
+                if (safe != null && safe.billsDue > 0)
+                  LookMoneyLine(
+                    title: 'Bills due',
+                    sub:
+                        '${safe.bills.length} '
+                        '${safe.bills.length == 1 ? 'bill' : 'bills'} this '
+                        'month',
+                    figure: fmtMoneyWhole(safe.billsDue),
+                    onTap: () => goBills(context),
+                  ),
                 if (safe == null ? null : afterBills(safe) case final words?)
                   LookLine(
                     title: words,

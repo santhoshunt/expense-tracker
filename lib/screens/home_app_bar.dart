@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart' show isNewLook;
 import '../utils/app_theme.dart';
 import 'app_nav.dart';
 import 'classifiers_screen.dart';
@@ -148,10 +149,9 @@ class HomeMenu extends StatelessWidget {
   /// The shown home tab (a kHomeTab* index).
   final int tab;
 
-  /// Brings the page the entries belong to in front, when something else
-  /// shows in its place: the new look's map, over the Dashboard. It gets an
-  /// entry of its own, Details, and runs before one that changes the page.
-  final VoidCallback? onDetails;
+  /// The entries of the new look's map, asked for when the menu opens; other
+  /// pages publish theirs.
+  final List<PageMenuAction> Function()? page;
 
   /// Plays the map's month day by day; null where there is nothing to play.
   final VoidCallback? onPlay;
@@ -162,7 +162,7 @@ class HomeMenu extends StatelessWidget {
   const HomeMenu({
     super.key,
     required this.tab,
-    this.onDetails,
+    this.page,
     this.onPlay,
     this.withSettings = false,
   });
@@ -211,38 +211,28 @@ class HomeMenu extends StatelessWidget {
       // Read when the menu opens, so it lists the tab's latest entries: the
       // button itself shows nothing that changes, so it listens to nothing.
       itemBuilder: (_) {
-        final page = AppNav.instance.pageMenu.actionsFor(tab);
-        final details = onDetails;
+        final page =
+            this.page?.call() ?? AppNav.instance.pageMenu.actionsFor(tab);
         return [
           if (page.isNotEmpty) ...[
             const _MenuSectionLabel('This page'),
-            if (details != null)
-              _item(Icons.dashboard_outlined, 'Details', details),
             if (onPlay case final play?)
               _item(Icons.play_arrow_rounded, 'Play the month', play),
             for (final a in page)
-              _item(
-                a.icon,
-                a.label,
-                details == null || !a.showsPage
-                    ? a.onTap
-                    : () {
-                        details();
-                        a.onTap();
-                      },
-                trailing: a.trailing,
-              ),
+              _item(a.icon, a.label, a.onTap, trailing: a.trailing),
             const PopupMenuDivider(),
           ],
           const _MenuSectionLabel('App'),
-          _item(
-            Icons.tune,
-            'Cockpit',
-            () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ClassifiersScreen()),
+          // The new look's Settings lists all of it.
+          if (!isNewLook(context))
+            _item(
+              Icons.tune,
+              'Cockpit',
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ClassifiersScreen()),
+              ),
             ),
-          ),
           _item(Icons.people_outline, 'Who owes who', () => goPeople(context)),
           if (withSettings)
             _item(

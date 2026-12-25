@@ -11,6 +11,64 @@ const _typeLabels = {
   _Filter.transfers: 'Transfers',
 };
 
+/// The payments [request] asks for, over the page it was asked on: Back
+/// returns there, and the Payments tab keeps its own list.
+void openLookPayments(BuildContext context, TxFilterRequest request) =>
+    openLookPage(context, 'payments', (_) => _LookPaymentsPage(request));
+
+class _LookPaymentsPage extends StatefulWidget {
+  final TxFilterRequest request;
+
+  const _LookPaymentsPage(this.request);
+
+  @override
+  State<_LookPaymentsPage> createState() => _LookPaymentsPageState();
+}
+
+class _LookPaymentsPageState extends State<_LookPaymentsPage> {
+  final _back = ValueNotifier<VoidCallback?>(null);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Rows picked are nothing to lose: a widget's tap may close the page.
+    if (ModalRoute.of(context) case final route?) {
+      reportUnsavedInput(route, () => false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: _back,
+    builder: (context, step, page) => PopScope(
+      canPop: step == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back.value?.call();
+      },
+      child: page!,
+    ),
+    child: LookBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          top: false,
+          child: TransactionsScreen(
+            request: widget.request,
+            backStep: _back,
+            onBack: () => Navigator.maybePop(context),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 extension _PaymentsPage on _TransactionsScreenState {
   void _endSelection() => _update(() {
     _selected.clear();
@@ -81,6 +139,7 @@ extension _PaymentsPage on _TransactionsScreenState {
           else
             LookHeader(
               title: 'Payments',
+              onBack: widget.onBack,
               actions: [
                 LookButton(
                   filterChips.isEmpty
@@ -92,7 +151,7 @@ extension _PaymentsPage on _TransactionsScreenState {
                   onTap: _openFilterSheet,
                 ),
                 LookButton('Select', onTap: _enterSelectMode),
-                const HomeMenu(tab: kHomeTabTransactions, withSettings: true),
+                HomeMenu(tab: _menuTab, withSettings: true),
               ],
             ),
           _chipStrip(filterChips),
@@ -655,56 +714,59 @@ class _MonthLine extends StatelessWidget {
       if (expense > 0) '${fmtMoneyWhole(expense)} out',
       if (income > 0) '${masked ? kMaskedAmount : fmtMoneyWhole(income)} in',
     ].join(', ');
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(kLookSide, 24, kLookSide, 0),
-      child: Row(
-        spacing: 10,
-        children: [
-          Expanded(
-            child: Semantics(
-              button: true,
-              header: true,
-              hint: 'Jump to month',
-              child: InkWell(
-                onTap: onJump,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        name,
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w600,
-                          color: look.ink,
-                        ),
-                      ),
-                      if (totals.isNotEmpty)
-                        Text(
-                          totals,
-                          style: TextStyle(fontSize: 14, color: look.mute),
-                        ),
-                    ],
-                  ),
+    final head = Semantics(
+      button: true,
+      header: true,
+      hint: 'Jump to month',
+      child: InkWell(
+        onTap: onJump,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              LookWords(
+                name,
+                maxLines: 2,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w600,
+                  color: look.ink,
                 ),
               ),
-            ),
+              if (totals.isNotEmpty)
+                Text(totals, style: TextStyle(fontSize: 14, color: look.mute)),
+            ],
           ),
-          if (onSelect != null)
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: MediaQuery.sizeOf(context).width * 0.45,
-              ),
-              child: LookButton(
-                'Select month',
-                spoken: 'Select $name',
-                onTap: onSelect,
-              ),
-            ),
-        ],
+        ),
       ),
+    );
+    final button = onSelect == null
+        ? null
+        : LookButton('Select month', spoken: 'Select $name', onTap: onSelect);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kLookSide, 24, kLookSide, 0),
+      // With large text the button goes under the name, which would break
+      // beside it.
+      child: button != null && MediaQuery.textScalerOf(context).scale(1) > 1.3
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [head, button],
+            )
+          : Row(
+              spacing: 10,
+              children: [
+                Expanded(child: head),
+                if (button != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * 0.45,
+                    ),
+                    child: button,
+                  ),
+              ],
+            ),
     );
   }
 }

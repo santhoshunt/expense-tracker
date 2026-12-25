@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -61,6 +63,14 @@ void main() {
         [for (final e in rows.last.blocks) e.key.id],
         ['c9', 'c10', 'c11', 'c12', 'c13'],
       );
+    });
+
+    test('with tight names two in the middle, the rest under them', () {
+      expect(_shape(mapRows(_month(5), tight: true)), '2,2,1');
+      expect(_shape(mapRows(_month(6), tight: true)), '2,2,2');
+      expect(_shape(mapRows(_month(8), tight: true)), '2,2,4');
+      expect(_shape(mapRows(_month(8), tight: true, two: true)), '2,2,2,2');
+      expect(_shape(mapRows(_month(11), tight: true, two: true)), '2,2,2,3,2');
     });
 
     test('a category at or below zero has no block', () {
@@ -184,6 +194,58 @@ void main() {
     });
   });
 
+  test('at rest no block is larger than one with more money', () {
+    final random = math.Random(11);
+    var bent = 0;
+    for (var run = 0; run < 300; run++) {
+      final n = 1 + random.nextInt(12);
+      final spend = [
+        for (var i = 0; i < n; i++)
+          _spend(
+            'c$i',
+            50 + math.pow(random.nextDouble(), 1 + run % 3) * 20000,
+          ),
+      ]..sort((a, b) => b.value.compareTo(a.value));
+      final rows = mapRows(spend);
+      final names = {
+        for (final e in spend) e.key.id: 58 + random.nextDouble() * 34,
+      };
+      final left = [0.0, 20000.0, 400000.0][run % 3];
+      MapBend? bend;
+      var tall = 480.0;
+      while (bend == null) {
+        tall += 40;
+        expect(tall, lessThan(900), reason: 'no room for run $run');
+        bend = bendFor(rows, left: left, size: Size(366, tall), names: names);
+      }
+      if (!identical(bend, MapBend.none)) bent++;
+      MapPlaces at(double grown) => placeMap(
+        rows,
+        at: {for (final e in spend) e.key.id: e.value * grown},
+        left: left,
+        size: Size(366, tall),
+        grown: grown,
+        names: names,
+        bend: bend!,
+      );
+      final whole = at(1);
+      expect(
+        inMoneyOrder([
+          for (final e in spend.take(whole.blocks.length))
+            whole.blocks[e.key.id]!.width * whole.blocks[e.key.id]!.height,
+        ]),
+        isTrue,
+        reason: 'run $run',
+      );
+      // The day before the last is a small step from the whole month.
+      for (final MapEntry(key: id, value: r) in at(0.98).blocks.entries) {
+        expect((r.width - whole.blocks[id]!.width).abs(), lessThan(8));
+        expect((r.height - whole.blocks[id]!.height).abs(), lessThan(14));
+      }
+    }
+    // Both kinds of month came up.
+    expect(bent, inInclusiveRange(30, 270));
+  });
   test('every built-in category and a near-black one read on their block', () {
     for (final c in [
       for (final c in allCategories) c.color,

@@ -8,7 +8,12 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../look/layout_page.dart' show openMonthLayout;
 import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_sheets.dart';
+import '../look/look_theme.dart' show kLookRadius;
+import '../models/account.dart';
 import '../models/transaction.dart' show categoryById;
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
@@ -35,13 +40,19 @@ import '../widgets/undo_snackbar.dart';
 import '../widgets/hue_color_picker.dart';
 import '../widgets/glossy.dart';
 import '../widgets/grouped_surface.dart';
+import '../utils/dates.dart' show calendarDaysBetween;
+import '../widgets/import_health_banner.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/notification_switches.dart';
 import '../widgets/one_field_dialog.dart';
+import '../widgets/update_banner.dart';
 import 'app_nav.dart';
 import 'card_rewards_page.dart';
+import 'category_management.dart' show editableCategories;
 import 'classifiers_screen.dart';
 
+part '../look/backup_page.dart';
+part '../look/settings_page.dart';
 part 'settings_pages.dart';
 
 /// List padding shared by the Settings root and its group pages. The bottom
@@ -140,6 +151,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _backupLine = backupStatusLine(last, error, DateTime.now()));
   }
 
+  /// Back from a page: a backup may have run or failed there.
+  Future<void> _open(WidgetBuilder page) async {
+    await Navigator.push(context, MaterialPageRoute(builder: page));
+    if (mounted) await _loadBackupLine();
+  }
+
   @override
   Widget build(BuildContext context) {
     // Rows show what is set now rather than what the page holds. Watched:
@@ -171,16 +188,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
         context.select<FinanceProvider, bool>(
           (f) => f.budgets.any((b) => b.limit > 0),
         );
-    final notificationsOn = [
+    final switches = [
+      // The new look's page lists it with the rest.
+      if (isNewLook(context)) settings.importChecks,
       settings.budgetAlerts && hasLimit,
       settings.unusualAlerts,
       settings.weeklyDigest,
       settings.upcomingReminders,
       settings.priceRiseAlerts,
-    ].where((on) => on).length;
+    ];
+    final notificationsOn = switches.where((on) => on).length;
     final notifications = notificationsOn == 0
         ? 'All off'
-        : '$notificationsOn of 5 on';
+        : '$notificationsOn of ${switches.length} on';
     final (cards, cardsSetUp) = context.select<FinanceProvider, (int, int)>((
       f,
     ) {
@@ -233,6 +253,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         (_) => const _AboutPage(),
       ),
     ];
+    if (watchNewLook(context)) return _lookSettings(groups);
 
     return AmbientBackground(
       child: Scaffold(
@@ -271,14 +292,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: Text(title),
                   subtitle: Text(value),
                   trailing: large ? null : const Icon(Icons.chevron_right),
-                  // Back from a page: a backup may have run or failed there.
-                  onTap: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: page),
-                    );
-                    if (mounted) await _loadBackupLine();
-                  },
+                  onTap: () => _open(page),
                 ),
               ),
           ],
@@ -539,8 +553,16 @@ class _DriveBackupSectionState extends State<_DriveBackupSection> {
     }
   }
 
+  /// Optimistic like every other setting: the visible value must not snap
+  /// back while the prefs write completes.
+  Future<void> _setFreq(String v) async {
+    setState(() => _freq = v);
+    await context.read<DriveBackupService>().setFrequency(v);
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     final scheme = Theme.of(context).colorScheme;
     if (_loading) {
       return const FrostedPanel(
@@ -675,13 +697,7 @@ class _DriveBackupSectionState extends State<_DriveBackupSection> {
                       ),
                   ],
                   selected: {_freq},
-                  onSelectionChanged: (s) async {
-                    final v = s.first;
-                    // Optimistic like every other setting: the visible value
-                    // must not snap back while the prefs write completes.
-                    setState(() => _freq = v);
-                    await context.read<DriveBackupService>().setFrequency(v);
-                  },
+                  onSelectionChanged: (s) => _setFreq(s.first),
                 ),
               ),
             ),
@@ -753,8 +769,28 @@ class _AppIconSectionState extends State<_AppIconSection> {
     });
   }
 
+  Future<void> _select(AppIconOption icon) async {
+    // Only mark the tile selected when the launcher switch really
+    // landed — on locked-down ROMs the call fails and the old
+    // unconditional update showed the wrong icon as current (and
+    // cached it in the static) until the next Settings visit.
+    final messenger = ScaffoldMessenger.of(context);
+    final ok = await _service.select(icon.key);
+    if (!ok) {
+      showAppToastOn(
+        messenger,
+        'Could not change the app icon on this device.',
+        tone: AppToastTone.error,
+      );
+      return;
+    }
+    _lastKnownCurrent = icon.key;
+    if (mounted) setState(() => _current = icon.key);
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     final scheme = Theme.of(context).colorScheme;
     return Wrap(
       spacing: 12,
@@ -763,24 +799,7 @@ class _AppIconSectionState extends State<_AppIconSection> {
         for (final icon in kAppIcons)
           InkWell(
             borderRadius: BorderRadius.circular(AppRadius.card),
-            onTap: () async {
-              // Only mark the tile selected when the launcher switch really
-              // landed — on locked-down ROMs the call fails and the old
-              // unconditional update showed the wrong icon as current (and
-              // cached it in the static) until the next Settings visit.
-              final messenger = ScaffoldMessenger.of(context);
-              final ok = await _service.select(icon.key);
-              if (!ok) {
-                showAppToastOn(
-                  messenger,
-                  'Could not change the app icon on this device.',
-                  tone: AppToastTone.error,
-                );
-                return;
-              }
-              _lastKnownCurrent = icon.key;
-              if (mounted) setState(() => _current = icon.key);
-            },
+            onTap: () => _select(icon),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -933,6 +952,22 @@ class _PaletteTile extends StatelessWidget {
   }
 }
 
+/// What the capture of notifications is for, and what its counts mean.
+const _captureTip =
+    "RCS chats from verified senders, such as a bank's chat "
+    'alerts, cannot be read as SMS. With notification access, '
+    'the app picks up bank alerts from messaging-app '
+    'notifications that mention an amount in ₹, Rs or INR as '
+    'they arrive. Older messages are not backfilled. It works '
+    'even when automatic import is Off: captured alerts import '
+    'each time you open the app. To stop it, revoke '
+    'notification access in Android settings.';
+const _captureNote =
+    'Counts reset only when app data is cleared. If "last message '
+    'seen" shows hidden or redacted text instead of the bank alert, '
+    'Android is withholding sensitive notification content from '
+    'the listener.';
+
 /// Enable/status tile for notification capture — the only way to import RCS
 /// business-chat alerts, which are invisible to the SMS provider. Re-checks
 /// access when the app resumes (the grant happens on a system settings page).
@@ -1049,6 +1084,13 @@ class _NotificationCaptureTileState extends State<_NotificationCaptureTile>
       ('Last capture', _fmtMillis(d['lastCapture'])),
       ('Last message seen', (d['lastSample'] as String?) ?? 'None yet'),
     ];
+    if (isNewLook(context)) {
+      return openLookPage(
+        context,
+        'capture',
+        (_) => _CapturePage(rows: rows, onSettings: _source.openAccessSettings),
+      );
+    }
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1070,10 +1112,7 @@ class _NotificationCaptureTileState extends State<_NotificationCaptureTile>
                   ),
                 ),
               Text(
-                'Counts reset only when app data is cleared. If "last message '
-                'seen" shows hidden or redacted text instead of the bank alert, '
-                'Android is withholding sensitive notification content from '
-                'the listener.',
+                _captureNote,
                 style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
                   color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                 ),
@@ -1095,8 +1134,17 @@ class _NotificationCaptureTileState extends State<_NotificationCaptureTile>
     );
   }
 
+  /// Still checking access: a tap does nothing until the row knows which of
+  /// the two it opens.
+  VoidCallback? get _onTap => switch (_hasAccess) {
+    null => null,
+    true => _showDiagnostics,
+    false => () => _source.openAccessSettings(),
+  };
+
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     final scheme = Theme.of(context).colorScheme;
     final granted = _hasAccess == true;
     return FrostedPanel(
@@ -1126,15 +1174,7 @@ class _NotificationCaptureTileState extends State<_NotificationCaptureTile>
               size: 48,
               child: InfoTip(
                 title: 'Capture RCS alerts',
-                message:
-                    "RCS chats from verified senders, such as a bank's chat "
-                    'alerts, cannot be read as SMS. With notification access, '
-                    'the app picks up bank alerts from messaging-app '
-                    'notifications that mention an amount in ₹, Rs or INR as '
-                    'they arrive. Older messages are not backfilled. It works '
-                    'even when automatic import is Off: captured alerts import '
-                    'each time you open the app. To stop it, revoke '
-                    'notification access in Android settings.',
+                message: _captureTip,
                 link: InfoLink(
                   prompt: 'Change what this app can read?',
                   label: 'Open notification access',
@@ -1145,13 +1185,7 @@ class _NotificationCaptureTileState extends State<_NotificationCaptureTile>
             const Icon(Icons.chevron_right),
           ],
         ),
-        // Still checking access: a tap does nothing until the row knows
-        // which of the two it opens.
-        onTap: _hasAccess == null
-            ? null
-            : granted
-            ? _showDiagnostics
-            : () => _source.openAccessSettings(),
+        onTap: _onTap,
       ),
     );
   }
@@ -1382,6 +1416,7 @@ class _DataSectionState extends State<_DataSection> {
   }) async {
     final messenger = ScaffoldMessenger.of(context);
     final finance = context.read<FinanceProvider>();
+    final say = payWords(context);
     try {
       switch (action) {
         case 'export_json':
@@ -1433,8 +1468,10 @@ class _DataSectionState extends State<_DataSection> {
             messenger,
             includeConfig
                 ? 'All data deleted; rules & categories reset to defaults.'
-                : 'Transactions and accounts deleted. Rules, categories, '
-                      'groups and budgets were kept.',
+                : say(
+                    'Transactions and accounts deleted. Rules, categories, '
+                    'groups and budgets were kept.',
+                  ),
             tone: AppToastTone.removal,
             icon: Icons.delete_forever_outlined,
           );
@@ -1472,9 +1509,11 @@ class _DataSectionState extends State<_DataSection> {
           final adoptedLine = await _adopt(read.unlocked);
           showAppToastOn(
             messenger,
-            (replace
-                    ? 'Restored $txAdded transactions.'
-                    : 'Imported $txAdded new transactions.') +
+            say(
+                  replace
+                      ? 'Restored $txAdded transactions.'
+                      : 'Imported $txAdded new transactions.',
+                ) +
                 adoptedLine,
             tone: AppToastTone.success,
             icon: Icons.file_download_done,
@@ -1490,9 +1529,11 @@ class _DataSectionState extends State<_DataSection> {
           if (added == null) return; // picker cancelled
           showAppToastOn(
             messenger,
-            replace
-                ? 'Replaced transactions with $added rows from CSV.'
-                : 'Imported $added new transactions from CSV.',
+            say(
+              replace
+                  ? 'Replaced transactions with $added rows from CSV.'
+                  : 'Imported $added new transactions from CSV.',
+            ),
             tone: AppToastTone.success,
             icon: Icons.file_download_done,
           );
@@ -1581,15 +1622,17 @@ class _DataSectionState extends State<_DataSection> {
           final olderDay = olderAt == null ? '' : ' of ${_backupDay(olderAt)}';
           showAppToastOn(
             messenger,
-            (replace
-                    ? olderAt != null
-                          ? 'Restored ${restored.added} transactions from the '
-                                'cloud backup$olderDay.'
-                          : 'Restored ${restored.added} transactions from the '
-                                'cloud backup '
-                                '(${DriveBackupService.formatLastBackup(restored.backup.createdAt)}).'
-                    : 'Imported ${restored.added} new transactions from the '
-                          'cloud backup$olderDay.') +
+            say(
+                  replace
+                      ? olderAt != null
+                            ? 'Restored ${restored.added} transactions from '
+                                  'the cloud backup$olderDay.'
+                            : 'Restored ${restored.added} transactions from '
+                                  'the cloud backup '
+                                  '(${DriveBackupService.formatLastBackup(restored.backup.createdAt)}).'
+                      : 'Imported ${restored.added} new transactions from the '
+                            'cloud backup$olderDay.',
+                ) +
                 adoptedLine,
             tone: AppToastTone.success,
             icon: Icons.cloud_download_outlined,
@@ -1646,9 +1689,11 @@ class _DataSectionState extends State<_DataSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'This permanently deletes $count transaction${count == 1 ? '' : 's'} '
-                'and all accounts. '
-                'This cannot be undone.',
+                payWords(ctx)(
+                  'This permanently deletes $count transaction${count == 1 ? '' : 's'} '
+                  'and all accounts. '
+                  'This cannot be undone.',
+                ),
               ),
               // Closes this dialog first: the export runs on the page.
               Align(
@@ -1697,7 +1742,7 @@ class _DataSectionState extends State<_DataSection> {
               child: Text(
                 includeConfig
                     ? 'Delete everything'
-                    : 'Delete transactions and accounts',
+                    : payWords(ctx)('Delete transactions and accounts'),
               ),
             ),
           ],
@@ -1707,12 +1752,14 @@ class _DataSectionState extends State<_DataSection> {
   }
 
   /// The import sheet: what to import and Merge or Replace, then the
-  /// chosen import runs.
-  Future<void> _showImport() async {
+  /// chosen import runs. [format] is chosen when it opens.
+  Future<void> _showImport([String format = 'import_json']) async {
     final finance = context.read<FinanceProvider>();
     final picked = await showEditorSheet<({String format, bool replace})>(
       context,
+      page: true,
       builder: (_) => _ImportSheet(
+        format: format,
         // Confirmed + pending: Replace clears the whole ledger, and
         // `transactions` alone leaves out rows still awaiting review.
         txCount: finance.transactionCount,
@@ -1810,9 +1857,6 @@ class _DataSectionState extends State<_DataSection> {
     DriveBackupService driveService,
     ScaffoldMessengerState pageMessenger,
   ) {
-    // Another year's backup names its year, so it does not read as this
-    // year's.
-    final year = DateTime.now().year;
     var shown = groups;
 
     /// Deletes [g]'s backups after the confirm, then lists Drive again.
@@ -1902,6 +1946,19 @@ class _DataSectionState extends State<_DataSection> {
       );
     }
 
+    if (isNewLook(context)) {
+      return Navigator.of(context).push<DriveBackupGroup>(
+        MaterialPageRoute(
+          builder: (_) => StatefulBuilder(
+            builder: (ctx, setPage) => _driveGroupPage(
+              shown,
+              onPick: (g) => Navigator.pop(ctx, g),
+              onDelete: (g) => deleteGroup(ctx, g, setPage),
+            ),
+          ),
+        ),
+      );
+    }
     return showEditorSheet<DriveBackupGroup>(
       context,
       // Below the sheet's toast host, so its toasts show above the sheet.
@@ -1909,17 +1966,24 @@ class _DataSectionState extends State<_DataSection> {
         builder: (ctx, setSheet) => _driveGroupList(
           ctx,
           shown,
-          year,
           onDelete: (g) => deleteGroup(ctx, g, setSheet),
         ),
       ),
     );
   }
 
+  /// The newest backup's day, with its year when it is another one, and how
+  /// many payments it holds.
+  static List<String> _groupFacts(DriveBackupGroup g) => [
+    if (g.newestAt case final at?) _backupDay(at),
+    if (g.newestCount case final n?)
+      '${_countGrouping.format(n)} '
+          '${n == 1 ? 'transaction' : 'transactions'}',
+  ];
+
   Widget _driveGroupList(
     BuildContext ctx,
-    List<DriveBackupGroup> groups,
-    int year, {
+    List<DriveBackupGroup> groups, {
     required ValueChanged<DriveBackupGroup> onDelete,
   }) => SafeArea(
     child: Column(
@@ -1948,17 +2012,7 @@ class _DataSectionState extends State<_DataSection> {
                     last: i == groups.length - 1,
                     child: ListTile(
                       title: Text(_groupTitle(g)),
-                      subtitle: Text(
-                        joinFacts([
-                          if (g.newestAt case final at?)
-                            at.year == year
-                                ? dayMonthFormat.format(at)
-                                : fmtDate(at),
-                          if (g.newestCount case final n?)
-                            '${_countGrouping.format(n)} '
-                                '${n == 1 ? 'transaction' : 'transactions'}',
-                        ]),
-                      ),
+                      subtitle: Text(joinFacts(_groupFacts(g))),
                       // The trailing action list rows use elsewhere
                       // (Cockpit's bank senders), before the chevron.
                       trailing: g.mine
@@ -1990,6 +2044,7 @@ class _DataSectionState extends State<_DataSection> {
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     final scheme = Theme.of(context).colorScheme;
     return FrostedPanel(
       radius: BorderRadius.circular(AppRadius.card),
@@ -2103,26 +2158,46 @@ class _DataSectionState extends State<_DataSection> {
 /// Replace deletes counted. Pops the backup action key ('import_json',
 /// 'import_csv', 'import_drive') and the mode.
 class _ImportSheet extends StatefulWidget {
+  final String format;
   final int txCount;
   final int acctCount;
 
-  const _ImportSheet({required this.txCount, required this.acctCount});
+  const _ImportSheet({
+    required this.format,
+    required this.txCount,
+    required this.acctCount,
+  });
 
   @override
   State<_ImportSheet> createState() => _ImportSheetState();
 }
 
 class _ImportSheetState extends State<_ImportSheet> {
-  var _format = 'import_json';
+  late var _format = widget.format;
   var _replace = false;
+
+  void _set(VoidCallback change) => setState(change);
+
+  /// States the blast radius in numbers, as the delete-all dialog counts
+  /// what it destroys.
+  String get _modeLine {
+    final tx = widget.txCount;
+    final acct = widget.acctCount;
+    return _replace
+        ? 'Replace deletes your current $tx transaction'
+              '${tx == 1 ? '' : 's'} and $acct account'
+              '${acct == 1 ? '' : 's'} (including manually created '
+              'ones), then restores only the backup.'
+        : 'Merge keeps your current data and adds entries from the '
+              'backup that are not already present.';
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     final theme = Theme.of(context);
     final text = theme.textTheme;
     final scheme = theme.colorScheme;
-    final tx = widget.txCount;
-    final acct = widget.acctCount;
     final sheet = EditorSheetBody(
       title: _format == 'import_csv' ? 'Import transactions' : 'Import backup',
       footerLabel: _replace ? 'Replace and import' : 'Import',
@@ -2158,16 +2233,8 @@ class _ImportSheetState extends State<_ImportSheet> {
           onSelectionChanged: (s) => setState(() => _replace = s.first),
         ),
         const SizedBox(height: 8),
-        // States the blast radius in numbers, as the delete-all dialog
-        // counts what it destroys.
         Text(
-          _replace
-              ? 'Replace deletes your current $tx transaction'
-                    '${tx == 1 ? '' : 's'} and $acct account'
-                    '${acct == 1 ? '' : 's'} (including manually created '
-                    'ones), then restores only the backup.'
-              : 'Merge keeps your current data and adds entries from the '
-                    'backup that are not already present.',
+          _modeLine,
           style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ],
@@ -2243,6 +2310,9 @@ class _PrivacySectionState extends State<_PrivacySection> {
     final hideIncome = context.select<SettingsProvider, bool>(
       (s) => s.hideIncome,
     );
+    if (watchNewLook(context)) {
+      return _look(context, lock: enabled, hide: hideIncome);
+    }
     return FrostedPanel(
       radius: BorderRadius.circular(AppRadius.card),
       child: Column(
@@ -2417,8 +2487,14 @@ class _AboutSectionState extends State<_AboutSection> {
     }
   }
 
+  static void _openReleases() => launchUrl(
+    Uri.parse(UpdateService.releasesPageUrl),
+    mode: LaunchMode.externalApplication,
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _look(context);
     return FrostedPanel(
       radius: BorderRadius.circular(AppRadius.card),
       child: Column(
@@ -2450,10 +2526,7 @@ class _AboutSectionState extends State<_AboutSection> {
                 link: InfoLink(
                   prompt: 'See what changed in each version?',
                   label: 'All releases on GitHub',
-                  onTap: (_) => launchUrl(
-                    Uri.parse(UpdateService.releasesPageUrl),
-                    mode: LaunchMode.externalApplication,
-                  ),
+                  onTap: (_) => _openReleases(),
                 ),
               ),
             ),

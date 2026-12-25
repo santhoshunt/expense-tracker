@@ -1,8 +1,63 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show LookLine, kLookSide;
 import '../utils/contrast.dart';
 import '../utils/format.dart';
 import 'glossy.dart';
+
+/// [showMonthPickerSheet] in the new look: a flat sheet, a line a month.
+Future<DateTime?> _lookMonths(
+  BuildContext context,
+  String title,
+  List<DateTime> months,
+  DateTime? selected,
+) => showModalBottomSheet<DateTime>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: true,
+  constraints: BoxConstraints(
+    maxHeight: MediaQuery.sizeOf(context).height * 0.75,
+  ),
+  builder: (ctx) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 6),
+        child: Text(
+          title,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+        ),
+      ),
+      Flexible(
+        child: ListView.builder(
+          shrinkWrap: true,
+          padding: EdgeInsets.fromLTRB(
+            kLookSide,
+            0,
+            kLookSide,
+            12 + MediaQuery.viewPaddingOf(ctx).bottom,
+          ),
+          itemCount: months.length,
+          itemBuilder: (_, i) {
+            final m = months[i];
+            final on = selected?.year == m.year && selected?.month == m.month;
+            return Semantics(
+              selected: on,
+              child: LookLine(
+                title: fmtMonth(m),
+                trailing: on ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(ctx, m),
+              ),
+            );
+          },
+        ),
+      ),
+    ],
+  ),
+);
 
 /// Fixed-height frosted sheet listing [months] (as given, normally newest
 /// first); resolves to the tapped month or null when dismissed. A long
@@ -13,6 +68,7 @@ Future<DateTime?> showMonthPickerSheet(
   required List<DateTime> months,
   DateTime? selected,
 }) {
+  if (isNewLook(context)) return _lookMonths(context, title, months, selected);
   return showModalBottomSheet<DateTime>(
     context: context,
     backgroundColor: Colors.transparent,
