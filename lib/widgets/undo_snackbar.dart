@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart';
 import '../utils/app_theme.dart';
 import '../utils/haptics.dart';
 
@@ -153,13 +154,17 @@ void _showToast(
           final theme = Theme.of(context);
           final scheme = theme.colorScheme;
           final bar = theme.snackBarTheme;
-          final (fallback, color) = switch (tone) {
+          final (fallback, tint) = switch (tone) {
             AppToastTone.success => (Icons.check, AppColors.of(context).green),
             AppToastTone.change => (Icons.edit_outlined, scheme.primary),
             AppToastTone.removal => (Icons.delete_outline, scheme.error),
             AppToastTone.error => (Icons.error_outline, scheme.error),
             AppToastTone.info => (Icons.info_outline, scheme.onSurfaceVariant),
           };
+          // The new look's pill is ink, so its icon and words take the
+          // page's colour.
+          final onInk = theme.extension<LookColors>()?.bg;
+          final color = onInk ?? tint;
           return Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Material(
@@ -190,7 +195,12 @@ void _showToast(
                       child: Icon(icon ?? fallback, size: 16, color: color),
                     ),
                     const SizedBox(width: 12),
-                    Expanded(child: Text(message)),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: onInk == null ? null : bar.contentTextStyle,
+                      ),
+                    ),
                     if (actionLabel != null && onAction != null)
                       TextButton(
                         style: TextButton.styleFrom(

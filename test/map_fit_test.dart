@@ -8,12 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:expense_tracker/look/look_theme.dart';
 import 'package:expense_tracker/look/map_month.dart';
 import 'package:expense_tracker/models/account.dart';
 import 'package:expense_tracker/models/reminder.dart';
 import 'package:expense_tracker/models/transaction.dart';
 import 'package:expense_tracker/providers/finance_provider.dart';
 import 'package:expense_tracker/providers/settings_provider.dart';
+import 'package:expense_tracker/utils/app_palettes.dart';
 import 'package:expense_tracker/utils/format.dart';
 
 /// What fits on the map at phone widths, laid out in the phone's own font:
@@ -56,6 +58,7 @@ void main() {
     DateTime? shown,
     Map<String, Object> prefs = const {},
     Future<void> Function(FinanceProvider)? seed,
+    ThemeData? theme,
   }) async {
     tester.view.physicalSize = Size(width, 700);
     tester.view.devicePixelRatio = 1;
@@ -72,6 +75,7 @@ void main() {
     await settings.load();
     await seed?.call(finance);
     await tester.pumpWidget(const SizedBox());
+    final player = MonthPlayer();
     await tester.pumpWidget(
       MultiProvider(
         providers: [
@@ -79,6 +83,7 @@ void main() {
           ChangeNotifierProvider.value(value: settings),
         ],
         child: MaterialApp(
+          theme: theme,
           home: Scaffold(
             appBar: AppBar(
               titleSpacing: 4,
@@ -89,8 +94,18 @@ void main() {
               ),
               // Settings and the overflow menu, as on Home.
               actions: const [SizedBox(width: 48), SizedBox(width: 48)],
+              // On Home the player takes the title's place; here both stand.
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(56),
+                child: MonthPlayerBar(
+                  player: player,
+                  month: shown ?? DateTime(2026, 12),
+                  onClose: () {},
+                ),
+              ),
             ),
             body: MapMonth(
+              player: player,
               month: shown ?? DateTime(2026, 12),
               onOpenDetails: ({section}) {},
               onViewCategory: (_, _) {},
@@ -242,6 +257,36 @@ void main() {
       }
     });
   }
+
+  testWidgets('in the look\'s own theme the month is named in full beside a '
+      'usual balance', (tester) async {
+    for (final (width, month, name) in [
+      (390.0, DateTime(2026, 12), 'December'),
+      (390.0, DateTime(2026, 9), 'September'),
+      (360.0, DateTime(2026, 12), 'December'),
+    ]) {
+      await pump(
+        tester,
+        width: width,
+        shown: month,
+        theme: appThemeFor((
+          mode: ThemeMode.light,
+          accent: AppPalette.standard.colors.accent,
+          palette: AppPalette.standard,
+          look: AppLook.map,
+        ), Brightness.light),
+        seed: (p) async {
+          final bank = await p.addAccount(
+            name: 'Test bank',
+            type: AccountType.bank,
+          );
+          await p.setManualBalance(bank, 72450);
+        },
+      );
+      expect(find.text(name), findsOneWidget, reason: '$width');
+      expect(find.text('₹72,450'), findsOneWidget);
+    }
+  });
 
   testWidgets('a block the short row has no room to name joins the rest', (
     tester,

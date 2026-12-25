@@ -153,7 +153,19 @@ class HomeMenu extends StatelessWidget {
   /// entry of its own, Details, and runs before one that changes the page.
   final VoidCallback? onDetails;
 
-  const HomeMenu({super.key, required this.tab, this.onDetails});
+  /// Plays the map's month day by day; null where there is nothing to play.
+  final VoidCallback? onPlay;
+
+  /// Settings as an entry, for a page with no button for it.
+  final bool withSettings;
+
+  const HomeMenu({
+    super.key,
+    required this.tab,
+    this.onDetails,
+    this.onPlay,
+    this.withSettings = false,
+  });
 
   /// One 44dp row. The height is a minimum, so the row grows with large
   /// text. The menu sizes itself to its widest row's own width, rounded up
@@ -206,6 +218,8 @@ class HomeMenu extends StatelessWidget {
             const _MenuSectionLabel('This page'),
             if (details != null)
               _item(Icons.dashboard_outlined, 'Details', details),
+            if (onPlay case final play?)
+              _item(Icons.play_arrow_rounded, 'Play the month', play),
             for (final a in page)
               _item(
                 a.icon,
@@ -230,6 +244,15 @@ class HomeMenu extends StatelessWidget {
             ),
           ),
           _item(Icons.people_outline, 'Who owes who', () => goPeople(context)),
+          if (withSettings)
+            _item(
+              Icons.settings_outlined,
+              'Settings',
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+            ),
         ];
       },
     );

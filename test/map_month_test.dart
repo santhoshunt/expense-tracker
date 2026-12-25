@@ -30,11 +30,13 @@ void main() {
   final before = DateTime(real.year, real.month - 1);
   DateTime on(int day) => DateTime(month.year, month.month, day, 10);
   final name = monthFormat.format(month);
+  late MonthPlayer player;
 
   setUp(() {
     setCustomCategories(const []);
     setBuiltinOverrides(const {});
     FinanceProvider.figuresClock = () => on(20);
+    player = MonthPlayer();
   });
   tearDown(() => FinanceProvider.figuresClock = DateTime.now);
 
@@ -66,11 +68,22 @@ void main() {
                     onMonth: (_) {},
                     onOpenDetails: () {},
                   ),
+                  // On Home the player takes the title's place; here both
+                  // stand, and closing it is Home's.
+                  bottom: PreferredSize(
+                    preferredSize: const Size.fromHeight(56),
+                    child: MonthPlayerBar(
+                      player: player,
+                      month: shown,
+                      onClose: () {},
+                    ),
+                  ),
                 ),
                 body: TickerMode(
                   enabled: onScreen,
                   child: MapMonth(
                     month: shown,
+                    player: player,
                     onOpenDetails: ({section}) => details.add(section),
                     onViewCategory: (id, m) => viewed.add((id, m)),
                   ),
@@ -932,52 +945,6 @@ void main() {
       await settle(tester);
       expect(find.text('Not importing'), findsOneWidget);
     });
-  });
-
-  testWidgets('a sheet over the map or leaving the app stops the play', (
-    tester,
-  ) async {
-    await pump(tester, seed: usual);
-    Future<void> play() async {
-      await tester.tap(find.byTooltip('Play the month'));
-      await tester.pump(kMapDay);
-      expect(find.byTooltip('Stop'), findsOneWidget);
-    }
-
-    await play();
-    showModalBottomSheet<void>(
-      context: tester.element(find.byType(MapMonth)),
-      builder: (_) => const SizedBox(height: 100),
-    );
-    await tester.pump();
-    expect(find.byTooltip('Play the month'), findsOneWidget);
-    expect(find.text('Today'), findsOneWidget);
-    Navigator.pop(tester.element(find.byType(MapMonth)));
-    await settle(tester);
-
-    await play();
-    const away = [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ];
-    away.forEach(tester.binding.handleAppLifecycleStateChanged);
-    for (final s in [...away.reversed.skip(1), AppLifecycleState.resumed]) {
-      tester.binding.handleAppLifecycleStateChanged(s);
-    }
-    await tester.pump();
-    expect(find.byTooltip('Play the month'), findsOneWidget);
-    expect(find.text('Today'), findsOneWidget);
-
-    // A day picked by hand stays under a sheet.
-    await tester.tapAt(tester.getCenter(find.byType(Slider)));
-    await tester.pump();
-    showModalBottomSheet<void>(
-      context: tester.element(find.byType(MapMonth)),
-      builder: (_) => const SizedBox(height: 100),
-    );
-    await settle(tester);
-    expect(find.text('Today'), findsNothing);
   });
 
   testWidgets('at twice the text size the page scrolls and nothing clips', (

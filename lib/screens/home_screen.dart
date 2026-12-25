@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import '../look/look_colors.dart';
 import '../look/look_nav_bar.dart';
+import '../look/look_parts.dart';
 import '../look/map_month.dart';
 import '../models/account.dart' show AccountType;
 import '../models/dashboard_layout.dart';
@@ -83,23 +84,117 @@ Future<({Duration? lookback, DateTimeRange? range})?> askImportRange(
 }) {
   Duration? lookback;
   DateTimeRange? range;
-  return showEditorSheet<({Duration? lookback, DateTimeRange? range})>(
-    context,
-    builder: (ctx) => StatefulBuilder(
+  final newLook = isNewLook(context);
+  Future<({Duration? lookback, DateTimeRange? range})?> show(
+    WidgetBuilder builder,
+  ) => newLook
+      ? Navigator.of(context).push(MaterialPageRoute(builder: builder))
+      : showEditorSheet(context, builder: builder);
+  return show(
+    (ctx) => StatefulBuilder(
       builder: (ctx, setState) {
         final theme = Theme.of(ctx);
         final now = DateTime.now();
         Widget chip(String key, String label, bool on, VoidCallback onTap) =>
-            ChoiceChip(
-              key: ValueKey('import-$key'),
-              label: Text(label),
-              selected: on,
-              onSelected: (_) => onTap(),
-            );
+            newLook
+            ? LookChip(
+                label,
+                key: ValueKey('import-$key'),
+                on: on,
+                onTap: onTap,
+              )
+            : ChoiceChip(
+                key: ValueKey('import-$key'),
+                label: Text(label),
+                selected: on,
+                onSelected: (_) => onTap(),
+              );
+        final choices = Wrap(
+          spacing: newLook ? 6 : 8,
+          runSpacing: newLook ? 6 : 8,
+          children: [
+            chip(
+              'since',
+              lastScan == null
+                  ? 'Since last scan'
+                  : 'Since last scan (${fmtDateMaybeTime(lastScan)})',
+              lookback == null && range == null,
+              () => setState(() {
+                lookback = null;
+                range = null;
+              }),
+            ),
+            for (final (days, label) in const [
+              (7, '7 days'),
+              (30, '30 days'),
+              (90, '90 days'),
+              (365, '1 year'),
+            ])
+              chip(
+                '$days',
+                label,
+                lookback?.inDays == days,
+                () => setState(() {
+                  lookback = Duration(days: days);
+                  range = null;
+                }),
+              ),
+            // The picker opens at once; the chip then names its dates.
+            chip(
+              'custom',
+              range != null
+                  ? fmtDayRange(range!, now)
+                  : newLook
+                  ? 'Pick dates'
+                  : 'Custom…',
+              range != null,
+              () async {
+                final picked = await showDateRangePicker(
+                  context: ctx,
+                  firstDate: DateTime(2000),
+                  lastDate: now,
+                  initialDateRange:
+                      range ??
+                      DateTimeRange(start: addCalendarDays(now, -30), end: now),
+                );
+                if (picked == null || !ctx.mounted) return;
+                setState(() {
+                  lookback = null;
+                  range = picked;
+                });
+              },
+            ),
+          ],
+        );
+        void go() => Navigator.pop(ctx, (lookback: lookback, range: range));
+        if (newLook) {
+          return LookPage(
+            title: 'Read older SMS',
+            dock: [LookButton('Read SMS', main: true, onTap: go)],
+            body: ListView(
+              children: [
+                LookSection(title: 'How far back', children: [choices]),
+                LookSection(
+                  children: [
+                    Text(
+                      'Bank and UPI alerts are read on this phone only. '
+                      'Nothing is uploaded. Clear ones are added by '
+                      'themselves; you are asked about the rest.',
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: LookColors.of(ctx).mute,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        }
         return EditorSheetBody(
           title: 'Import from SMS',
           footerLabel: 'Scan messages',
-          onSave: () => Navigator.pop(ctx, (lookback: lookback, range: range)),
+          onSave: go,
           children: [
             const Text(
               'Bank and UPI alert messages are scanned on-device only. '
@@ -108,62 +203,7 @@ Future<({Duration? lookback, DateTimeRange? range})?> askImportRange(
             const SizedBox(height: 16),
             Text('How far back', style: theme.textTheme.titleSmall),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                chip(
-                  'since',
-                  lastScan == null
-                      ? 'Since last scan'
-                      : 'Since last scan (${fmtDateMaybeTime(lastScan)})',
-                  lookback == null && range == null,
-                  () => setState(() {
-                    lookback = null;
-                    range = null;
-                  }),
-                ),
-                for (final (days, label) in const [
-                  (7, '7 days'),
-                  (30, '30 days'),
-                  (90, '90 days'),
-                  (365, '1 year'),
-                ])
-                  chip(
-                    '$days',
-                    label,
-                    lookback?.inDays == days,
-                    () => setState(() {
-                      lookback = Duration(days: days);
-                      range = null;
-                    }),
-                  ),
-                // The picker opens at once; the chip then names its dates.
-                chip(
-                  'custom',
-                  range == null ? 'Custom…' : fmtDayRange(range!, now),
-                  range != null,
-                  () async {
-                    final picked = await showDateRangePicker(
-                      context: ctx,
-                      firstDate: DateTime(2000),
-                      lastDate: now,
-                      initialDateRange:
-                          range ??
-                          DateTimeRange(
-                            start: addCalendarDays(now, -30),
-                            end: now,
-                          ),
-                    );
-                    if (picked == null || !ctx.mounted) return;
-                    setState(() {
-                      lookback = null;
-                      range = picked;
-                    });
-                  },
-                ),
-              ],
-            ),
+            choices,
           ],
         );
       },
@@ -243,10 +283,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _transactionsTab = TransactionsScreen(
         request: _request,
         filterToken: _filterToken,
+        backStep: _paymentsBack,
       );
     }
     return _transactionsTab!;
   }
+
+  /// What Back does first on the new look's Payments: ends a selection.
+  final ValueNotifier<VoidCallback?> _paymentsBack = ValueNotifier(null);
+
+  /// The days of the map's month, played from the ⋮ menu in the top bar.
+  final MonthPlayer _player = MonthPlayer();
+  bool _playerOpen = false;
+
+  void _onPlayer() {
+    if (mounted && _playerOpen != _player.isOpen) {
+      setState(() => _playerOpen = _player.isOpen);
+    }
+  }
+
+  void _playMonth() => _player.open(
+    _mapMonth,
+    MonthPlayer.lastDay(_mapMonth, context.read<FinanceProvider>().figuresNow),
+    still: MediaQuery.disableAnimationsOf(context),
+  );
 
   // ---- The new look ----
   //
@@ -270,6 +330,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_mapTab?.month != _mapMonth) {
       _mapTab = MapMonth(
         month: _mapMonth,
+        player: _player,
         onOpenDetails: _openDetails,
         // The history sheet a category's row on the Dashboard opens, with
         // its See transactions button.
@@ -290,6 +351,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final look = context.read<SettingsProvider>().look;
     if (look == _look) return;
+    _player.close();
     setState(() {
       _look = look;
       _detailsOpen = false;
@@ -303,6 +365,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// (the month's report) are about the month on screen.
   void _showMapMonth(DateTime month) {
     Haptics.tick();
+    _player.close();
     setState(() => _mapMonth = month);
     AppNav.instance.showDashboardMonth(month);
   }
@@ -507,6 +570,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _look = _settings!.look;
     _mapMonth = _thisMonth();
     _settings!.addListener(_onLook);
+    _player.addListener(_onPlayer);
   }
 
   /// "On launch" must include WARM launches: Android keeps the process in
@@ -524,6 +588,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _runPendingLedgerCheck();
+      _player.close();
       return;
     }
     if (state != AppLifecycleState.resumed) return;
@@ -954,6 +1019,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settings?.removeListener(_scheduleWeeklyDigest);
     _settings?.removeListener(_onUnusualSwitch);
     _settings?.removeListener(_onLook);
+    _player.dispose();
+    _paymentsBack.dispose();
     if (BackgroundImportScheduler.runImportHandler == _runBackgroundImport) {
       BackgroundImportScheduler.runImportHandler = null;
     }
@@ -1155,7 +1222,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// a sheet or dialog is open on top. Home's toast draws under it, so the
   /// user would not see it; the route's own messenger ([ToastHost], the
   /// review sheet's) draws on top instead. A page on top shares Home's
-  /// messenger and shows the toast already.
+  /// messenger and shows the toast already, but for the new look's own
+  /// pages: its Review has a messenger as the sheet does.
   ScaffoldMessengerState _visibleMessenger(ScaffoldMessengerState home) {
     if (!mounted) return home;
     // popUntil stopping at once reads the top route without popping.
@@ -1165,7 +1233,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return true;
     });
     final route = top;
-    if (route is! PopupRoute) return home;
+    if (route is! ModalRoute ||
+        (route is! PopupRoute && _look == AppLook.classic)) {
+      return home;
+    }
     ScaffoldMessengerState? found;
     void visit(Element e) {
       if (found != null) return;
@@ -1390,7 +1461,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (result.duplicates > 0) {
           parts.add('${result.duplicates} duplicates skipped');
         }
-        _importToast(
+        void toast() => _importToast(
           messenger,
           finance,
           parts.isEmpty
@@ -1399,10 +1470,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               : parts.join(' · '),
           tone: parts.isEmpty ? AppToastTone.info : AppToastTone.success,
         );
+        // The new look's Review is a page, which would cover the toast: it
+        // shows there once the page is up.
+        final onReview = result.toReview > 0 && _look != AppLook.classic;
+        if (!onReview) toast();
         // Rows left to review open the sheet at once; rows that only
         // counted land on Transactions as before.
         if (result.toReview > 0) {
           _openReview();
+          if (onReview) {
+            // Not awaited: no frame is drawn while the app is away, and the
+            // import, with the next one queued, must not wait for it.
+            final binding = WidgetsBinding.instance;
+            binding.addPostFrameCallback((_) {
+              binding.addPostFrameCallback((_) => toast());
+              binding.scheduleFrame();
+            });
+          }
         } else if (result.imported > 0) {
           setState(() => _showTab(kHomeTabTransactions));
         }
@@ -1459,6 +1543,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Every tab switch, by tap or by a link, lands with the Add button
   /// unfolded. Call inside setState.
   void _showTab(int i) {
+    _player.close();
     // Away from the Dashboard, a Spending heatmap visit ends: coming back
     // shows the stored choice.
     if (i != kHomeTabDashboard) AppNav.instance.endHeatmapVisit();
@@ -1492,7 +1577,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// own state, so going back lands on the view and scroll it was left at.
   final List<int> _tabHistory = [];
 
+  /// What Back does on this page before it retraces a tab or leaves.
+  VoidCallback? get _backStep => _firstTabIsMap && _playerOpen
+      ? _player.close
+      : _index == kHomeTabTransactions
+      ? _paymentsBack.value
+      : null;
+
   void _back() {
+    if (_backStep case final step?) return step();
     if (_firstTabIsDetails) return setState(_closeDetails);
     if (_tabHistory.isEmpty) return;
     setState(() {
@@ -1529,9 +1622,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final reviewCount = context.select<FinanceProvider, int>(
       (f) => f.reviewCount(dismissed),
     );
-    final newLook = _look == AppLook.map;
+    final newLook = _look != AppLook.classic;
     final onMap = _firstTabIsMap;
     final mapBackground = onMap ? LookColors.of(context).bg : null;
+    // The new look's Payments draws its own top, with Filter and Select.
+    final ownTop = newLook && _index == kHomeTabTransactions;
+    final canPlay =
+        onMap &&
+        context.select<FinanceProvider, bool>(
+          (f) => MonthPlayer.canPlay(f, _mapMonth),
+        );
+    final playing = _playerOpen && canPlay;
+    // Its month emptied: gone from the top bar, it must not hold on to Back.
+    if (onMap && _playerOpen && !canPlay) _player.close();
     void add() => onAccounts
         ? showAddAccountDialog(context)
         : showAddTransactionSheet(context);
@@ -1577,83 +1680,112 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ],
     );
 
-    return PopScope(
-      // Locked, the lock gate turns tickers off beneath it: back then must
-      // not switch tabs out of sight.
-      canPop:
-          (_tabHistory.isEmpty && !_firstTabIsDetails) ||
-          !TickerMode.valuesOf(context).enabled,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _back();
-      },
+    return ValueListenableBuilder(
+      valueListenable: _paymentsBack,
+      builder: (context, _, page) => PopScope(
+        // Locked, the lock gate turns tickers off beneath it: back then must
+        // not switch tabs out of sight.
+        canPop:
+            (_tabHistory.isEmpty && !_firstTabIsDetails && _backStep == null) ||
+            !TickerMode.valuesOf(context).enabled,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _back();
+        },
+        child: page!,
+      ),
       child: AmbientBackground(
         child: Scaffold(
           backgroundColor: mapBackground ?? Colors.transparent,
           // The map has no field: a sheet's keyboard over it must not squeeze
           // the blocks behind.
           resizeToAvoidBottomInset: onMap ? false : null,
-          appBar: AppBar(
-            backgroundColor: mapBackground,
-            leading: _firstTabIsDetails
-                ? IconButton(
-                    tooltip: 'Back to the map',
-                    icon: const Icon(Icons.arrow_back),
-                    onPressed: _back,
-                  )
-                : null,
-            // Deliberately NOT animated. Two rounds of AnimatedSwitcher tuning
-            // (sequential fade-through, then a start-anchored layoutBuilder)
-            // still left short titles visibly entering offset and sliding into
-            // place on-device — the switcher sizes its box to the widest of the
-            // outgoing/incoming titles for the whole transition. A static title
-            // cannot shift; the tab body's own fade-through carries the motion.
-            // The Dashboard's title is its month selector instead.
-            title: onMap
-                ? MapTitle(
-                    month: _mapMonth,
-                    onMonth: _showMapMonth,
-                    onOpenDetails: _openDetails,
-                  )
-                : _index == kHomeTabDashboard
-                ? const DashboardMonthTitle()
-                // Named as the bar below names it.
-                : Text(
-                    newLook && _index == kHomeTabTransactions
-                        ? 'Payments'
-                        : _titles[_index],
-                  ),
-            titleSpacing: _index == kHomeTabDashboard ? 4 : null,
-            actions: [
-              // Opens the review sheet. Same IconButton in both states
-              // (disabled + spinner icon while importing) so the action row
-              // doesn't shift and the badge doesn't blink out for the
-              // duration. Transactions only: imported rows land there.
-              if (_smsImport.isSupported && _index == kHomeTabTransactions)
-                IconButton(
-                  tooltip: _importing ? 'Importing…' : 'Review imports',
-                  icon: Badge(
-                    isLabelVisible: reviewCount > 0,
-                    label: Text('$reviewCount'),
-                    child: _importing
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sms_outlined),
-                  ),
-                  onPressed: _importing ? null : () => showReviewSheet(context),
+          appBar: ownTop
+              ? null
+              : AppBar(
+                  backgroundColor: mapBackground,
+                  leading: _firstTabIsDetails
+                      ? IconButton(
+                          tooltip: 'Back to the map',
+                          icon: const Icon(Icons.arrow_back),
+                          onPressed: _back,
+                        )
+                      : null,
+                  // Deliberately NOT animated. Two rounds of AnimatedSwitcher tuning
+                  // (sequential fade-through, then a start-anchored layoutBuilder)
+                  // still left short titles visibly entering offset and sliding into
+                  // place on-device — the switcher sizes its box to the widest of the
+                  // outgoing/incoming titles for the whole transition. A static title
+                  // cannot shift; the tab body's own fade-through carries the motion.
+                  // The Dashboard's title is its month selector instead.
+                  title: playing
+                      ? MonthPlayerBar(
+                          player: _player,
+                          month: _mapMonth,
+                          onClose: _player.close,
+                        )
+                      : onMap
+                      ? MapTitle(
+                          month: _mapMonth,
+                          onMonth: _showMapMonth,
+                          onOpenDetails: _openDetails,
+                        )
+                      : _index == kHomeTabDashboard
+                      ? const DashboardMonthTitle()
+                      : Text(_titles[_index]),
+                  titleSpacing: playing
+                      ? 12
+                      : _index == kHomeTabDashboard
+                      ? 4
+                      : null,
+                  actions: playing
+                      ? null
+                      : [
+                          // Opens the review sheet. Same IconButton in both states
+                          // (disabled + spinner icon while importing) so the action row
+                          // doesn't shift and the badge doesn't blink out for the
+                          // duration. Transactions only: imported rows land there.
+                          if (_smsImport.isSupported &&
+                              _index == kHomeTabTransactions)
+                            IconButton(
+                              tooltip: _importing
+                                  ? 'Importing…'
+                                  : 'Review imports',
+                              icon: Badge(
+                                isLabelVisible: reviewCount > 0,
+                                label: Text('$reviewCount'),
+                                child: _importing
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.sms_outlined),
+                              ),
+                              onPressed: _importing
+                                  ? null
+                                  : () => showReviewSheet(context),
+                            ),
+                          // Global search; the Transactions tab keeps its own field.
+                          // The new look has it in the bar below.
+                          if (_index != kHomeTabTransactions && !newLook)
+                            const SearchButton(),
+                          const SettingsButton(),
+                          // The shown tab's own entries, then Cockpit and Who owes who.
+                          HomeMenu(
+                            tab: _index,
+                            onDetails: onMap ? _openDetails : null,
+                            onPlay: canPlay ? _playMonth : null,
+                          ),
+                        ],
                 ),
-              // Global search; the Transactions tab keeps its own field.
-              // The new look has it in the bar below.
-              if (_index != kHomeTabTransactions && !newLook)
-                const SearchButton(),
-              const SettingsButton(),
-              // The shown tab's own entries, then Cockpit and Who owes who.
-              HomeMenu(tab: _index, onDetails: onMap ? _openDetails : null),
-            ],
-          ),
           body: Column(
+            // A page with its own top has the banners under it: above, they
+            // would sit behind the status bar.
+            verticalDirection: ownTop
+                ? VerticalDirection.up
+                : VerticalDirection.down,
             children: [
               const _StorageWarningBanners(),
               Expanded(
@@ -1683,18 +1815,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   onPressed: add,
                 ),
           bottomNavigationBar: newLook
-              ? LookNavBar(
-                  tab: _index,
-                  reviews: reviewCount,
-                  addLabel: onAccounts ? 'New account' : 'Add',
-                  onTab: _onLookTab,
-                  onAdd: add,
-                  onSearch: () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SearchScreen(),
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // In place of the Transactions tab's spinner button.
+                    if (_importing)
+                      LinearProgressIndicator(
+                        minHeight: 3,
+                        semanticsLabel: 'Importing…',
+                        value: MediaQuery.disableAnimationsOf(context)
+                            ? 1
+                            : null,
+                      ),
+                    LookNavBar(
+                      tab: _index,
+                      reviews: reviewCount,
+                      addLabel: onAccounts ? 'New account' : 'Add',
+                      onTab: _onLookTab,
+                      onAdd: add,
+                      onSearch: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => const SearchScreen(),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
                 )
               : navigationBar(),
         ),

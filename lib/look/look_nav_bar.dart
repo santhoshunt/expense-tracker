@@ -5,6 +5,41 @@ import 'package:flutter/material.dart';
 import '../screens/app_nav.dart';
 import 'look_colors.dart';
 
+/// The Add button: a filled square with a plus.
+class LookAddButton extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const LookAddButton({super.key, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return Semantics(
+      container: true,
+      button: true,
+      label: label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: look.main,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox.square(
+              dimension: 64,
+              child: Icon(Icons.add, size: 32, color: look.onMain),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// The new look's bottom bar: Month, Payments, Add in the middle, Search
 /// and Accounts. Search opens its page; the other three are Home's tabs.
 class LookNavBar extends StatelessWidget {
@@ -117,28 +152,7 @@ class LookNavBar extends StatelessWidget {
                 ),
                 Expanded(
                   child: Center(
-                    child: Semantics(
-                      container: true,
-                      button: true,
-                      label: addLabel,
-                      onTap: onAdd,
-                      excludeSemantics: true,
-                      child: Tooltip(
-                        message: addLabel,
-                        child: Material(
-                          color: look.ink,
-                          borderRadius: BorderRadius.circular(14),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: onAdd,
-                            child: SizedBox.square(
-                              dimension: 64,
-                              child: Icon(Icons.add, size: 32, color: look.bg),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    child: LookAddButton(label: addLabel, onTap: onAdd),
                   ),
                 ),
                 slot('Search', Icons.search, onSearch),

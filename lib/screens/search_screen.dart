@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/payment_row.dart';
 import '../models/account.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -22,6 +25,8 @@ import '../widgets/transaction_tile.dart';
 import 'app_nav.dart';
 import 'classifiers_screen.dart';
 import 'transactions_screen.dart';
+
+part '../look/search_page.dart';
 
 /// The results page's filter chips, in the order they show.
 enum _SearchChip {
@@ -105,6 +110,7 @@ class _SearchScreenState extends State<SearchScreen> {
   /// Search screens mounted now ([SearchScreen.isOpen]).
   static int _open = 0;
 
+  late final bool _newLook = isNewLook(context);
   final _ctrl = TextEditingController();
   Timer? _debounce;
   String _query = '';
@@ -346,47 +352,69 @@ class _SearchScreenState extends State<SearchScreen> {
     _anyHit = _anyIn(hits);
     _hitQuery = _query;
     final empty = normalizeSearchText(_query).isEmpty;
+    // Listens to the controller: the results wait for the typing
+    // pause, the clear button must not.
+    final field = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _ctrl,
+      builder: (context, value, _) {
+        final clear = value.text.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close),
+                onPressed: _clear,
+              );
+        return TextField(
+          controller: _ctrl,
+          autofocus: true,
+          textInputAction: TextInputAction.search,
+          onChanged: _onChanged,
+          onSubmitted: (v) {
+            _apply(v);
+            _remember();
+          },
+          style: _newLook ? const TextStyle(fontSize: 18) : null,
+          decoration: _newLook
+              ? _lookField(context, clear)
+              : InputDecoration(
+                  hintText: 'Search',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: clear,
+                  isDense: true,
+                ),
+        );
+      },
+    );
     return PopScope(
       canPop: true,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _remember();
       },
-      child: AmbientBackground(
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
-            titleSpacing: 0,
-            // Listens to the controller: the results wait for the typing
-            // pause, the clear button must not.
-            title: ValueListenableBuilder<TextEditingValue>(
-              valueListenable: _ctrl,
-              builder: (context, value, _) => TextField(
-                controller: _ctrl,
-                autofocus: true,
-                textInputAction: TextInputAction.search,
-                onChanged: _onChanged,
-                onSubmitted: (v) {
-                  _apply(v);
-                  _remember();
-                },
-                decoration: InputDecoration(
-                  hintText: 'Search',
-                  prefixIcon: const Icon(Icons.search),
-                  suffixIcon: value.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          icon: const Icon(Icons.close),
-                          onPressed: _clear,
-                        ),
-                  isDense: true,
-                ),
+      child: _newLook
+          ? LookPage(
+              title: 'Search',
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: kLookSide),
+                    child: field,
+                  ),
+                  Expanded(
+                    child: empty
+                        ? _tryPage(context, f)
+                        : _results(context, f, hits),
+                  ),
+                ],
+              ),
+            )
+          : AmbientBackground(
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                appBar: AppBar(titleSpacing: 0, title: field),
+                body: empty ? _recent(context) : _results(context, f, hits),
               ),
             ),
-          ),
-          body: empty ? _recent(context) : _results(context, f, hits),
-        ),
-      ),
     );
   }
 
@@ -480,12 +508,28 @@ class _SearchScreenState extends State<SearchScreen> {
       children: [
         Padding(
           padding: const EdgeInsets.only(top: 8, bottom: 4),
-          child: ChipTabs<_SearchChip>(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            options: [for (final c in _SearchChip.values) (c, c.label)],
-            selected: _chip,
-            onChanged: (c) => setState(() => _chip = c),
-          ),
+          child: _newLook
+              ? SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: kLookSide),
+                  child: Row(
+                    spacing: 6,
+                    children: [
+                      for (final c in _SearchChip.values)
+                        LookChip(
+                          c.label,
+                          on: c == _chip,
+                          onTap: () => setState(() => _chip = c),
+                        ),
+                    ],
+                  ),
+                )
+              : ChipTabs<_SearchChip>(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  options: [for (final c in _SearchChip.values) (c, c.label)],
+                  selected: _chip,
+                  onChanged: (c) => setState(() => _chip = c),
+                ),
         ),
         Expanded(child: body),
       ],
@@ -759,6 +803,26 @@ class _SearchPaymentsPageState extends State<SearchPaymentsPage> {
       _rowsRevision = f.revision;
     }
     final rows = _rows;
+    if (watchNewLook(context)) {
+      return LookPage(
+        title: widget.title,
+        dock: [
+          LookButton(
+            'Open in Payments',
+            onTap: () => AppNav.instance.openTransactions(
+              context,
+              widget.transactionsRequest,
+            ),
+          ),
+        ],
+        body: rows.isEmpty
+            ? const EmptyState(
+                icon: Icons.search_off,
+                message: 'Nothing here any more.',
+              )
+            : _PaymentResults(rows: rows, matchNoteOf: widget.matchNoteOf),
+      );
+    }
     return AmbientBackground(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -969,42 +1033,63 @@ class _PaymentResultsState extends State<_PaymentResults> {
         : (n == 1 ? 'match' : 'matches');
     final spent = d.spent;
     final labels = d.labels;
+    final newLook = watchNewLook(context);
 
     final head = <Widget>[
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 8, 0),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '$n ${word(n)}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    if (spent > 0) ...[
-                      const TextSpan(text: ', '),
-                      TextSpan(
-                        text: fmtMoneyWhole(spent),
-                        style: TextStyle(
-                          color: moneyColor(context, type: TxType.expense),
-                        ),
-                      ),
-                      const TextSpan(text: ' this year'),
-                    ],
-                  ],
+      if (newLook)
+        Padding(
+          padding: const EdgeInsets.only(right: 8, top: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: LookFigure(
+                  figure: spent > 0 ? fmtMoneyWhole(spent) : '$n ${word(n)}',
+                  sub: spent > 0 ? 'spent this year, $n ${word(n)} in all' : '',
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: 'Sort by',
-              icon: const Icon(Icons.swap_vert),
-              onPressed: _pickSort,
-            ),
-          ],
+              IconButton(
+                tooltip: 'Sort by',
+                icon: const Icon(Icons.swap_vert),
+                onPressed: _pickSort,
+              ),
+            ],
+          ),
+        )
+      else
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: '$n ${word(n)}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      if (spent > 0) ...[
+                        const TextSpan(text: ', '),
+                        TextSpan(
+                          text: fmtMoneyWhole(spent),
+                          style: TextStyle(
+                            color: moneyColor(context, type: TxType.expense),
+                          ),
+                        ),
+                        const TextSpan(text: ' this year'),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Sort by',
+                icon: const Icon(Icons.swap_vert),
+                onPressed: _pickSort,
+              ),
+            ],
+          ),
         ),
-      ),
       if (labels.length >= 2)
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
@@ -1047,6 +1132,21 @@ class _PaymentResultsState extends State<_PaymentResults> {
           );
         }
         final item = items[j];
+        if (newLook) {
+          if (item.month case final m?) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(kLookSide, 18, kLookSide, 0),
+              child: LookHeading(title: fmtMonth(m)),
+            );
+          }
+          // Each row names its own day.
+          if (item.day != null) return const SizedBox.shrink();
+          return LookPaymentRow(
+            key: ValueKey(item.tx!.id),
+            tx: item.tx!,
+            matchNote: widget.matchNoteOf?.call(item.tx!),
+          );
+        }
         if (item.month case final m?) {
           return Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/day_page.dart';
+import '../look/look_colors.dart';
 import '../models/heatmap_filter.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -548,6 +550,20 @@ class SpendingHeatmap extends StatelessWidget {
     required bool ahead,
     required HeatmapChoice? choice,
   }) {
+    if (isNewLook(context)) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LookDayPage(
+            now: heatmapClock(),
+            day: day,
+            bills: dayBills,
+            ahead: ahead,
+            choice: choice,
+          ),
+        ),
+      );
+      return;
+    }
     final finance = context.read<FinanceProvider>();
     showModalBottomSheet<void>(
       context: context,

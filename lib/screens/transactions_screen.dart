@@ -6,6 +6,9 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/payment_row.dart';
 import '../models/account.dart';
 import '../models/saved_filter.dart';
 import '../models/spend_budget.dart';
@@ -35,15 +38,19 @@ import '../widgets/status_dot.dart';
 import '../widgets/tag_input.dart';
 import '../widgets/transaction_tile.dart';
 import '../widgets/undo_snackbar.dart';
+import '../widgets/review_sheet.dart';
 import 'add_transaction_sheet.dart';
 import 'app_nav.dart';
+import 'home_app_bar.dart';
+
+part '../look/payments_page.dart';
 
 enum _Filter { all, income, expense, transfers }
 
 /// The filter values one list pass reads: the screen's own, or the filters
-/// sheet's draft while it counts "Show N". Search, ids and the tab are not
-/// in it; the sheet does not edit them.
+/// sheet's draft while it counts "Show N". Ids and the tab are not in it.
 typedef _Filters = ({
+  String search,
   Set<String> categories,
   Set<String> groups,
   Set<String> budgets,
@@ -114,7 +121,11 @@ class TxFilterRequest {
   /// clears its check) does not drop it from the list.
   final Set<String>? ids;
 
+  /// Opens the filters over the list, to be set by hand.
+  final bool openFilters;
+
   const TxFilterRequest({
+    this.openFilters = false,
     this.type,
     this.accountId,
     this.month,
@@ -154,7 +165,15 @@ class TransactionsScreen extends StatefulWidget {
   final TxFilterRequest? request;
   final int filterToken;
 
-  const TransactionsScreen({super.key, this.request, this.filterToken = 0});
+  /// Told what Back does first here, in the new look: it ends a selection.
+  final ValueNotifier<VoidCallback?>? backStep;
+
+  const TransactionsScreen({
+    super.key,
+    this.request,
+    this.filterToken = 0,
+    this.backStep,
+  });
 
   @override
   State<TransactionsScreen> createState() => _TransactionsScreenState();
@@ -229,6 +248,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   void _setFilter(_Filter f) {
     if (f == _filter) return;
+    // The new look has no pages to slide between.
+    if (!_pageCtrl.hasClients) return setState(() => _filter = f);
     setState(() {
       _filter = f;
       _sliding = true;
@@ -289,6 +310,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   /// then on an empty selection ends the mode as before.
   bool _selectMode = false;
   bool get _selecting => _selectMode || _selected.isNotEmpty;
+
+  /// Whether the last build drew the new look.
+  bool _newLook = false;
+
+  /// setState for the new look's half of this State (payments_page.dart).
+  void _update(VoidCallback change) => setState(change);
 
   void _toggleSelect(String id) {
     // No tick here: selection starts with a long-press, which already
@@ -385,6 +412,21 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
 
     return [
+      // The new look has no type tabs and no search field above the list.
+      if (_newLook && _filter != _Filter.all)
+        chip(
+          id: 'type',
+          avatar: null,
+          label: _typeLabels[_filter]!,
+          onDeleted: () => _setFilter(_Filter.all),
+        ),
+      if (_newLook && _search.trim().isNotEmpty)
+        chip(
+          id: 'words',
+          avatar: const Icon(Icons.search, size: 16),
+          label: _search.trim(),
+          onDeleted: _clearSearch,
+        ),
       if (_idFilter != null)
         chip(
           id: 'ids',
@@ -499,6 +541,27 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     _setRange(null);
   }
 
+  void _clearSearch() {
+    _searchDebounce?.cancel();
+    _searchCtrl.clear();
+    setState(() => _search = '');
+  }
+
+  /// The search, the type tab and every filter.
+  void _clearAll() {
+    _searchDebounce?.cancel();
+    _searchCtrl.clear();
+    setState(() {
+      _search = '';
+      _filter = _Filter.all;
+      _clearFilters();
+    });
+    // A reset is a jump, not a sideways step.
+    if (_pageCtrl.hasClients) {
+      _pageCtrl.jumpToPage(0);
+    }
+  }
+
   /// The sort picker, from the Sort button in the search field.
   Future<void> _openSort() async {
     final r = await showPickerSheet<_Sort>(
@@ -558,6 +621,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         if (mounted && _pageCtrl.hasClients) {
           _pageCtrl.jumpToPage(_filter.index);
         }
+        if (mounted && (req?.openFilters ?? false)) _openFilterSheet();
       });
     }
   }
@@ -596,6 +660,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         label: 'Export CSV',
         onTap: _exportCsv,
       ),
+      // Classic has both on the page.
+      if (_newLook) ...[
+        PageMenuAction(
+          icon: Icons.swap_vert,
+          label: 'Sort: ${_sortShort[_sort]!.toLowerCase()}',
+          onTap: _openSort,
+        ),
+        PageMenuAction(
+          icon: Icons.calendar_month_outlined,
+          label: 'Jump to month',
+          onTap: _jumpToMonth,
+        ),
+      ],
     ];
     final labels = entries.map((e) => e.label).join('|');
     if (labels == _menuLabels) return;
@@ -624,6 +701,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   }
 
   _Filters get _currentFilters => (
+    search: _search,
     categories: _categoryFilter,
     groups: _groupFilter,
     budgets: _budgetFilter,
@@ -648,7 +726,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     bool ids = true,
   ]) {
     final v = filters ?? _currentFilters;
-    final q = normalizeSearchText(_search);
+    final q = normalizeSearchText(v.search);
     final budgetFilterList = v.budgets.isEmpty
         ? const <SpendBudget>[]
         : finance.budgets.where((b) => v.budgets.contains(b.id)).toList();
@@ -764,12 +842,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   /// The filters sheet's draft [v] on tab [f] as one value, so the sheet's
   /// "Show N" is counted again only when something the count reads has
-  /// changed. [ids] as in [_applyFilters]; the page's search is in every
-  /// count. The id filter and the ledger are compared by identity apart.
+  /// changed. [ids] as in [_applyFilters]. The id filter and the ledger are
+  /// compared by identity apart.
   String _draftKey(_Filters v, _Filter f, bool ids) => [
     f.index,
     ids,
-    normalizeSearchText(_search),
+    normalizeSearchText(v.search),
     (v.categories.toList()..sort()).join('\n'),
     (v.groups.toList()..sort()).join('\n'),
     (v.budgets.toList()..sort()).join('\n'),
@@ -1122,6 +1200,16 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // Read once: each of these getters used to be called two or more times per
     // build, and each one filters the whole ledger.
     final allConfirmed = finance.transactions;
+    final wasNew = _newLook;
+    _newLook = watchNewLook(context);
+    if (wasNew && !_newLook) {
+      // Back in Classic, its pager is new: onto the chosen type's page.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pageCtrl.hasClients) {
+          _pageCtrl.jumpToPage(_filter.index);
+        }
+      });
+    }
     final page = _pageDataFor(_filter, finance, allConfirmed);
     final filtered = page.filtered;
     _scheduleMenuPublish();
@@ -1143,7 +1231,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // categories, groups, budgets and tags, so every filter still on has its
     // chip.
     final filterChips = _activeFilterChips(finance, activeAccount);
-    final hasFilterChips = filterChips.isNotEmpty;
     // The last chip in strip order that was not there last build: a
     // deep-link adding a month and a category scrolls to the category.
     final chipIds = [for (final (id, _) in filterChips) id];
@@ -1171,6 +1258,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       });
     }
 
+    _publishBack();
+    if (_newLook) {
+      return _paymentsPage(finance, page, allConfirmed, filterChips);
+    }
+
     // The bars above the list fold in and out (AnimatedPresence) so the
     // list slides instead of jumping. Each child is built only while it
     // shows: once hidden, the switcher keeps the last built copy for the
@@ -1193,64 +1285,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             filterCount: filterChips.length,
             onOpenFilters: _openFilterSheet,
           ),
-          AnimatedPresence(
-            key: const ValueKey('filter-chips'),
-            visible: hasFilterChips,
-            child: !hasFilterChips
-                ? const SizedBox.shrink()
-                // Single-line, horizontally scrollable strip: a wrapping
-                // layout grew a row per filter and buried the list when
-                // several were active. 48dp tall: each close is a full tap
-                // target; Clear all leads once two filters are on.
-                // Left-aligned under the type tabs: a narrower strip would
-                // otherwise sit centred. Each chip is capped at the strip's
-                // width, its label ellipsized, so its ✕ never runs off screen
-                // at large text. A chip that just appeared scrolls into
-                // view (see newChipId above).
-                : LayoutBuilder(
-                    builder: (context, box) => Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: SingleChildScrollView(
-                        controller: _chipScroll,
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Row(
-                          children: [
-                            // Clears every filter, not the search, the type
-                            // tab or the sort.
-                            if (filterChips.length >= 2)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: OutlinedPill(
-                                  leading: Icon(
-                                    Icons.filter_alt_off,
-                                    size: 16,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
-                                  ),
-                                  label: 'Clear all',
-                                  semanticLabel: 'Clear all filters',
-                                  onTap: () => setState(_clearFilters),
-                                ),
-                              ),
-                            for (final (id, chip) in filterChips)
-                              Padding(
-                                key: _chipKeys.putIfAbsent(id, GlobalKey.new),
-                                padding: const EdgeInsets.only(right: 8),
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxWidth: math.max(0.0, box.maxWidth - 32),
-                                  ),
-                                  child: chip,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-          ),
+          _chipStrip(filterChips),
           AnimatedPresence(
             key: const ValueKey('selection-bar'),
             visible: _selecting,
@@ -1318,6 +1353,68 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
   }
 
+  Widget _chipStrip(List<(String, Widget)> filterChips) => AnimatedPresence(
+    key: const ValueKey('filter-chips'),
+    visible: filterChips.isNotEmpty,
+    child: filterChips.isEmpty
+        ? const SizedBox.shrink()
+        // Single-line, horizontally scrollable strip: a wrapping
+        // layout grew a row per filter and buried the list when
+        // several were active. 48dp tall: each close is a full tap
+        // target; Clear all leads once two filters are on.
+        // Left-aligned under the type tabs: a narrower strip would
+        // otherwise sit centred. Each chip is capped at the strip's
+        // width, its label ellipsized, so its ✕ never runs off screen
+        // at large text. A chip that just appeared scrolls into
+        // view (see newChipId in build).
+        : LayoutBuilder(
+            builder: (context, box) => Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: SingleChildScrollView(
+                controller: _chipScroll,
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    // Clears every filter, not the search, the type
+                    // tab or the sort; in the new look, whose chips
+                    // hold the search and the type, those too.
+                    if (filterChips.length >= 2)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: OutlinedPill(
+                          leading: Icon(
+                            Icons.filter_alt_off,
+                            size: 16,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                          label: 'Clear all',
+                          semanticLabel: 'Clear all filters',
+                          onTap: _newLook
+                              ? _clearAll
+                              : () => setState(_clearFilters),
+                        ),
+                      ),
+                    for (final (id, chip) in filterChips)
+                      Padding(
+                        key: _chipKeys.putIfAbsent(id, GlobalKey.new),
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.max(0.0, box.maxWidth - 32),
+                          ),
+                          child: chip,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+  );
+
   /// One pager page: [f]'s empty state or list. Uses [f]'s own data and
   /// controllers — during a drag the neighbor page is alive too.
   Widget _buildPage(_Filter f, FinanceProvider finance, List<Tx> allConfirmed) {
@@ -1330,60 +1427,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     return ColoredBox(
       color: Colors.transparent,
       child: data.filtered.isEmpty
-          // Scrollable so the empty state survives being squeezed: while
-          // a bar above it and a snackbar animate, this area can pass
-          // through a few frames shorter than the text.
-          ? Center(
-              child: SingleChildScrollView(
-                child: allConfirmed.isEmpty
-                    // The floating button adds; the empty list offers the
-                    // import.
-                    ? EmptyState(
-                        icon: Icons.receipt_long_outlined,
-                        message: AppNav.instance.canImportSms
-                            ? 'No transactions yet.\n\nImport your bank SMS '
-                                  'to bring in past payments.'
-                            : 'No transactions yet.',
-                        actionLabel: AppNav.instance.canImportSms
-                            ? 'Import SMS'
-                            : null,
-                        actionIcon: Icons.sms_outlined,
-                        onAction: AppNav.instance.canImportSms
-                            ? () => AppNav.instance.importSms(context)
-                            : null,
-                      )
-                    // Something is hiding every row (a chip may be
-                    // scrolled out of view) — offer the way out here.
-                    // EmptyState's filled button would outweigh a reset,
-                    // so the quieter text button stays below it.
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const EmptyState(
-                            icon: Icons.search_off,
-                            message: 'Nothing matches your search or filters.',
-                          ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.filter_alt_off, size: 18),
-                            label: const Text('Clear search & filters'),
-                            onPressed: () {
-                              _searchDebounce?.cancel();
-                              _searchCtrl.clear();
-                              setState(() {
-                                _search = '';
-                                _filter = _Filter.all;
-                                _clearFilters();
-                              });
-                              // A reset is a jump, not a sideways step.
-                              if (_pageCtrl.hasClients) {
-                                _pageCtrl.jumpToPage(0);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-              ),
-            )
+          ? _emptyPage(allConfirmed)
           : Stack(
               children: [
                 // Lazy indexed list: month jumps go by item index, so
@@ -1513,6 +1557,46 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
   }
 
+  // Scrollable so the empty state survives being squeezed: while a bar
+  // above it and a snackbar animate, this area can pass through a few
+  // frames shorter than the text.
+  Widget _emptyPage(List<Tx> allConfirmed) => Center(
+    child: SingleChildScrollView(
+      child: allConfirmed.isEmpty
+          // The floating button adds; the empty list offers the import.
+          ? EmptyState(
+              icon: Icons.receipt_long_outlined,
+              message: AppNav.instance.canImportSms
+                  ? 'No transactions yet.\n\nImport your bank SMS '
+                        'to bring in past payments.'
+                  : 'No transactions yet.',
+              actionLabel: AppNav.instance.canImportSms ? 'Import SMS' : null,
+              actionIcon: Icons.sms_outlined,
+              onAction: AppNav.instance.canImportSms
+                  ? () => AppNav.instance.importSms(context)
+                  : null,
+            )
+          // Something is hiding every row (a chip may be scrolled out of
+          // view) — offer the way out here. EmptyState's filled button
+          // would outweigh a reset, so the quieter text button stays
+          // below it.
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const EmptyState(
+                  icon: Icons.search_off,
+                  message: 'Nothing matches your search or filters.',
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.filter_alt_off, size: 18),
+                  label: const Text('Clear search & filters'),
+                  onPressed: _clearAll,
+                ),
+              ],
+            ),
+    ),
+  );
+
   /// [done] replaces the `<what> set on N transactions.` wording for an
   /// edit that takes something off rather than setting it.
   void _afterBulk(
@@ -1568,22 +1652,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     for (final t in finance.transactions)
       if (_selected.contains(t.id)) t,
   ];
-
-  /// [_selectedSnapshot] plus the other leg of every selected transfer:
-  /// an edit that breaks a pair unlinks both legs, so Undo needs both.
-  List<Tx> _selectedSnapshotWithPartners(FinanceProvider finance) {
-    final rows = _selectedSnapshot(finance);
-    final pairIds = {
-      for (final t in rows)
-        if (t.pairId != null) t.pairId,
-    };
-    if (pairIds.isEmpty) return rows;
-    return [
-      ...rows,
-      for (final t in finance.transactions)
-        if (!_selected.contains(t.id) && pairIds.contains(t.pairId)) t,
-    ];
-  }
 
   /// Bulk category. A category belongs to one side (income/expense), so the
   /// sheet offers only categories whose type appears in the selection, and
@@ -1654,19 +1722,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
     final picked = result?.value;
     if (picked == null || !mounted) return;
-    // Said, not skipped: the selection stays to take that row out.
-    if (selectedTxs.any((t) => finance.refundStopsMove(t, picked))) {
-      showAppToast(context, kRefundStopsPaidBack);
-      return;
-    }
-    // No confirm: the toast's Undo puts every row back.
-    final snapshot = _selectedSnapshotWithPartners(finance);
-    final changed = await finance.setCategoryForMany(Set.of(_selected), picked);
+    await _fileSelected(finance, picked);
+  }
+
+  Future<void> _fileSelected(FinanceProvider finance, String picked) async {
+    // Refused is said, not skipped: the selection stays to take that row
+    // out. No confirm: the toast's Undo puts every row back.
+    final moved = await fileUnder(context, finance, Set.of(_selected), picked);
+    if (moved == null) return;
     _afterBulk(
-      changed,
+      moved.changed,
       'Category',
       icon: Icons.category_outlined,
-      onUndo: () => finance.restoreEditedTransactions(snapshot),
+      onUndo: () => finance.restoreEditedTransactions(moved.before),
     );
   }
 
@@ -1926,10 +1994,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   /// Exports exactly what the list is showing — same rows, same order.
   /// Rebuilt from the current filters rather than read from the last
   /// build: the Filters sheet applies its choices just before this runs.
-  Future<void> _exportCsv() async {
+  /// With [only], those rows of it.
+  Future<void> _exportCsv({Set<String>? only}) async {
     final finance = context.read<FinanceProvider>();
     final data = _pageDataFor(_filter, finance, finance.transactions);
-    final rows = [for (final (_, tx) in data.rows) ?tx];
+    final rows = [
+      for (final (_, tx) in data.rows)
+        if (tx != null && (only == null || only.contains(tx.id))) tx,
+    ];
     final messenger = ScaffoldMessenger.of(context);
     if (rows.isEmpty) {
       showAppToastOn(messenger, 'Nothing to export.');
@@ -2210,6 +2282,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // draft is still that filter: see tabNow.
     var tab = _filter;
     SavedFilter? loaded;
+    // The page's type tab, which only the new look's page can change here;
+    // the words are that page's too.
+    var pageTab = _filter;
+    final newLook = _newLook;
+    final wordsCtrl = TextEditingController(text: _search);
     // Live query narrowing the chip sections — the category list alone can
     // hold dozens of chips.
     var filterQuery = '';
@@ -2254,6 +2331,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // range keeps its year flavour only while it is [yearRange], as
     // apply() does.
     _Filters draft() => (
+      search: newLook ? wordsCtrl.text : _search,
       categories: selected,
       groups: selectedGroups,
       budgets: selectedBudgets,
@@ -2302,7 +2380,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // stores: a loaded saved filter's own while the draft is still that
     // filter, else the page's. The sheet has no control for the tab, so a
     // loaded one must not outlive the filter it came with.
-    _Filter tabNow() => isLoaded() ? tab : _filter;
+    _Filter tabNow() => isLoaded() ? tab : pageTab;
 
     // The draft as Save current stores it.
     SavedFilter savedDraft(String id, String name) =>
@@ -2345,6 +2423,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         // A saved filter applied as it was saved replaces what the page
         // showed, the "To check" ids with it.
         if (fromSaved) _idFilter = null;
+        if (newLook) {
+          _searchDebounce?.cancel();
+          _search = _searchCtrl.text = wordsCtrl.text.trim();
+        }
         _categoryFilter
           ..clear()
           ..addAll(selected);
@@ -2394,22 +2476,12 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       if (budgets.isNotEmpty) ('budgets', 'Budgets'),
     ];
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      // Keeps the sheet (and its drag handle) below the status bar / notch.
-      useSafeArea: true,
-      showDragHandle: true,
-      // One height for every section, so the rail does not move under the
-      // finger when a short section replaces a long one.
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.85,
-      ),
+    await _showFilters(
       // Disposal is tied to unmount, not to this future: the sheet keeps
       // rebuilding (and re-reading the controllers) through its exit
       // transition, which completes after the future does.
       builder: (ctx) => DisposeScope(
-        disposables: [minCtrl, maxCtrl, filterSearchCtrl],
+        disposables: [minCtrl, maxCtrl, filterSearchCtrl, wordsCtrl],
         child: StatefulBuilder(
           builder: (ctx, setSheetState) {
             final theme = Theme.of(ctx);
@@ -2423,7 +2495,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             // so it runs only when the draft, the tab or the data changed.
             final countKey = _draftKey(
               d,
-              fromSaved ? tab : _filter,
+              fromSaved ? tab : pageTab,
               !fromSaved,
             );
             if (countKey != countedFor ||
@@ -2435,7 +2507,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               counted = _applyFilters(
                 finance.transactions,
                 finance,
-                fromSaved ? tab : _filter,
+                fromSaved ? tab : pageTab,
                 d,
                 !fromSaved,
               ).length;
@@ -2459,7 +2531,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             final savedFilters = finance.savedFilters;
             // Nothing to save: no filter set and the tab on All.
             final draftEmpty =
-                (fromSaved ? tab : _filter) == _Filter.all &&
+                (fromSaved ? tab : pageTab) == _Filter.all &&
                 selected.isEmpty &&
                 selectedGroups.isEmpty &&
                 selectedBudgets.isEmpty &&
@@ -2524,6 +2596,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 yearCounted = range != null && f.rangeCounted;
                 yearLabel = range == null ? null : f.rangeLabel;
                 tab = _Filter.values.asNameMap()[f.tab] ?? _Filter.all;
+                // The new look's page has a control for it, so it stays set
+                // through what is changed next.
+                if (newLook) pageTab = tab;
                 // The draft as it stands now: what isLoaded compares with.
                 loaded = savedOn(tab, '', '');
               });
@@ -2541,12 +2616,15 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 title: title,
                 nowLine: summary.isEmpty ? null : summary,
                 label: 'Name',
-                tip: const InfoTip(
+                tip: InfoTip(
                   title: 'Name',
-                  message:
-                      'Saves what is set in this sheet and the type tab. The '
-                      'current month is saved as "This month" and moves on '
-                      'each month. Search and sort are not saved.',
+                  message: newLook
+                      ? 'Saves every choice on this page except the words. The '
+                            'current month is saved as "This month" and moves '
+                            'on each month. The sort is not saved.'
+                      : 'Saves what is set in this sheet and the type tab. The '
+                            'current month is saved as "This month" and moves on '
+                            'each month. Search and sort are not saved.',
                 ),
                 keyboard: TextInputType.text,
                 capitalization: TextCapitalization.sentences,
@@ -2609,6 +2687,115 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               if (ok != true) return;
               await finance.deleteSavedFilter(f.id);
               if (ctx.mounted) setSheetState(() {});
+            }
+
+            Future<void> pickMonth() async {
+              final picked = await showMonthPickerSheet(
+                ctx,
+                title: 'Month',
+                months: monthsWithData,
+                selected: month,
+              );
+              if (picked == null) return;
+              setSheetState(() {
+                month = picked;
+                range = null;
+              });
+            }
+
+            Future<void> pickRange() async {
+              final now = DateTime.now();
+              final today = DateTime(now.year, now.month, now.day);
+              // A dashboard year still running ends after today, which the
+              // picker rejects: start it at the part up to today.
+              final r = range;
+              final initial = r == null || r.start.isAfter(today)
+                  ? null
+                  : r.end.isAfter(today)
+                  ? DateTimeRange(start: r.start, end: today)
+                  : r;
+              final picked = await showDateRangePicker(
+                context: ctx,
+                firstDate: DateTime(2000),
+                lastDate: today,
+                initialDateRange: initial,
+              );
+              if (picked == null) return;
+              setSheetState(() {
+                range = picked;
+                month = null;
+              });
+            }
+
+            // The range the sheet opened with keeps its year name, as on
+            // the filter chip; null with no range.
+            final rangeName = range == null
+                ? null
+                : identical(range, yearRange) && yearLabel != null
+                ? yearLabel!
+                : fmtDateRange(range!);
+
+            // Resets the draft in place; everything waits for Show.
+            // Clearing the query too: mid-search, deselected chips would
+            // just vanish (only visible via the selected-chip escape hatch)
+            // and Clear-all read as a no-op.
+            void clearDraft() {
+              minCtrl.clear();
+              maxCtrl.clear();
+              filterSearchCtrl.clear();
+              setSheetState(() {
+                filterQuery = '';
+                selected.clear();
+                selectedGroups.clear();
+                selectedBudgets.clear();
+                selectedTags.clear();
+                accountId = null;
+                month = null;
+                range = null;
+                if (newLook) {
+                  pageTab = _Filter.all;
+                  wordsCtrl.clear();
+                }
+                // Back to the page's tab: a saved filter may have loaded
+                // its own.
+                tab = pageTab;
+                loaded = null;
+              });
+            }
+
+            if (newLook) {
+              void toggle(Set<String> of, String id) => setSheetState(
+                () => of.contains(id) ? of.remove(id) : of.add(id),
+              );
+              return _filterPage(
+                ctx,
+                draft: d,
+                type: fromSaved ? tab : pageTab,
+                onType: (f) => setSheetState(() => tab = pageTab = f),
+                onMonth: (m) => setSheetState(() {
+                  month = m;
+                  range = null;
+                }),
+                pickMonth: pickMonth,
+                rangeName: rangeName,
+                pickRange: pickRange,
+                onAccount: (id) => setSheetState(() => accountId = id),
+                toggle: toggle,
+                min: minCtrl,
+                max: maxCtrl,
+                words: wordsCtrl,
+                onText: () => setSheetState(() {}),
+                onLoad: loadSaved,
+                onRename: renameSaved,
+                onDelete: deleteSaved,
+                onSave: draftEmpty ? null : saveCurrent,
+                onClear: clearDraft,
+                shown: shown,
+                onShow: () {
+                  apply();
+                  Navigator.pop(ctx);
+                },
+              );
             }
 
             // The rail is as wide as its longest word ("Categories"), so
@@ -2675,29 +2862,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                           // Resets the draft in place — everything else in the
                           // sheet waits for Show, so Clear-all applying and
                           // closing immediately was the one inconsistent control.
-                          onPressed: () {
-                            minCtrl.clear();
-                            maxCtrl.clear();
-                            // Clearing the query too: mid-search, deselected
-                            // chips would just vanish (only visible via the
-                            // selected-chip escape hatch) and Clear-all read
-                            // as a no-op.
-                            filterSearchCtrl.clear();
-                            setSheetState(() {
-                              filterQuery = '';
-                              selected.clear();
-                              selectedGroups.clear();
-                              selectedBudgets.clear();
-                              selectedTags.clear();
-                              accountId = null;
-                              month = null;
-                              range = null;
-                              // Back to the page's tab: a saved filter
-                              // may have loaded its own.
-                              tab = _filter;
-                              loaded = null;
-                            });
-                          },
+                          onPressed: clearDraft,
                           child: const Text('Clear all'),
                         ),
                       ],
@@ -3006,74 +3171,18 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                                               size: 16,
                                             ),
                                             selected: month != null,
-                                            onSelected: (_) async {
-                                              final picked =
-                                                  await showMonthPickerSheet(
-                                                    ctx,
-                                                    title: 'Month',
-                                                    months: monthsWithData,
-                                                    selected: month,
-                                                  );
-                                              if (picked == null) return;
-                                              setSheetState(() {
-                                                month = picked;
-                                                range = null;
-                                              });
-                                            },
+                                            onSelected: (_) => pickMonth(),
                                           ),
                                           ChoiceChip(
-                                            // The range the sheet opened with keeps
-                                            // its year name, as on the filter chip.
                                             label: Text(
-                                              range == null
-                                                  ? 'Custom range…'
-                                                  : identical(
-                                                          range,
-                                                          yearRange,
-                                                        ) &&
-                                                        yearLabel != null
-                                                  ? yearLabel!
-                                                  : fmtDateRange(range!),
+                                              rangeName ?? 'Custom range…',
                                             ),
                                             avatar: const Icon(
                                               Icons.date_range,
                                               size: 16,
                                             ),
                                             selected: range != null,
-                                            onSelected: (_) async {
-                                              final now = DateTime.now();
-                                              final today = DateTime(
-                                                now.year,
-                                                now.month,
-                                                now.day,
-                                              );
-                                              // A dashboard year still running ends
-                                              // after today, which the picker rejects:
-                                              // start it at the part up to today.
-                                              final r = range;
-                                              final initial =
-                                                  r == null ||
-                                                      r.start.isAfter(today)
-                                                  ? null
-                                                  : r.end.isAfter(today)
-                                                  ? DateTimeRange(
-                                                      start: r.start,
-                                                      end: today,
-                                                    )
-                                                  : r;
-                                              final picked =
-                                                  await showDateRangePicker(
-                                                    context: ctx,
-                                                    firstDate: DateTime(2000),
-                                                    lastDate: today,
-                                                    initialDateRange: initial,
-                                                  );
-                                              if (picked == null) return;
-                                              setSheetState(() {
-                                                range = picked;
-                                                month = null;
-                                              });
-                                            },
+                                            onSelected: (_) => pickRange(),
                                           ),
                                         ],
                                       ),
@@ -4344,11 +4453,24 @@ double _monthHeaderRowHeight(BuildContext context) =>
   return (income, expense);
 }
 
-/// The label above a day's rows under a date sort: "Today", "Yesterday" or
-/// the weekday and date, with the day's net on the right, on the rows'
-/// amount edge, green when money came in on balance and red when it went
-/// out. The rows under it show their times, not the date again. The global
-/// search's payment list draws it too.
+final _dayName = DateFormat('EEE d MMM');
+
+/// "Today", "Yesterday" or the weekday and date.
+String txDayName(DateTime day) {
+  final now = DateTime.now();
+  final date = DateTime(day.year, day.month, day.day);
+  return date == DateTime(now.year, now.month, now.day)
+      ? 'Today'
+      : date == DateTime(now.year, now.month, now.day - 1)
+      ? 'Yesterday'
+      : _dayName.format(date);
+}
+
+/// The label above a day's rows under a date sort: [txDayName], with the
+/// day's net on the right, on the rows' amount edge, green when money came
+/// in on balance and red when it went out. The rows under it show their
+/// times, not the date again. The global search's payment list draws it
+/// too.
 class TxDayHeader extends StatelessWidget {
   final DateTime day;
 
@@ -4359,8 +4481,6 @@ class TxDayHeader extends StatelessWidget {
 
   /// Totals per day list, as [_MonthHeader] caches its own.
   static final _totals = Expando<(double, double)>();
-
-  static final _format = DateFormat('EEE d MMM');
 
   @override
   Widget build(BuildContext context) {
@@ -4374,14 +4494,7 @@ class TxDayHeader extends StatelessWidget {
       color: scheme.onSurfaceVariant,
     );
 
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final date = DateTime(day.year, day.month, day.day);
-    final label = date == today
-        ? 'Today'
-        : date == DateTime(now.year, now.month, now.day - 1)
-        ? 'Yesterday'
-        : _format.format(date);
+    final label = txDayName(day);
 
     // Like the month header, a day with nothing counted shows no figure. A
     // net would give away a hidden income, so that day shows the mask.

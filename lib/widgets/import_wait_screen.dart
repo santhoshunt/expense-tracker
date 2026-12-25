@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
+import '../look/look_theme.dart';
 import '../providers/settings_provider.dart';
 import '../services/background_import.dart';
-import '../utils/app_theme.dart';
 import 'glossy.dart';
 
 /// Start-up's wait for a background import (main.dart). With none running
@@ -28,25 +28,34 @@ Future<ImportWait?> waitForBackgroundImport({
     await BackgroundImportScheduler.awaitIdle();
     return null;
   }
-  final Map<String, Object> stored;
+  final theme = await readStartTheme();
+  if (theme == null) {
+    await BackgroundImportScheduler.awaitIdle();
+    return null;
+  }
+  final wait = ImportWait(theme);
+  show(ImportWaitApp(wait));
+  await BackgroundImportScheduler.awaitIdle();
+  return wait;
+}
+
+/// The stored theme, straight from the platform store; null when it can't
+/// be read. main() also reads it before the first frame, so the app opens
+/// in the look it will have once its settings load.
+Future<StartTheme?> readStartTheme() async {
   try {
     // The call SharedPreferences fills its cache with, its prefix stripped
     // the same way (shared_preferences_legacy.dart).
     const prefix = 'flutter.';
     final all = await SharedPreferencesStorePlatform.instance.getAll();
-    stored = {
+    return SettingsProvider.startTheme({
       for (final e in all.entries)
         if (e.key.startsWith(prefix)) e.key.substring(prefix.length): e.value,
-    };
+    });
   } catch (e) {
     debugPrint('Preferences read failed: $e');
-    await BackgroundImportScheduler.awaitIdle();
     return null;
   }
-  final wait = ImportWait(SettingsProvider.startTheme(stored));
-  show(ImportWaitApp(wait));
-  await BackgroundImportScheduler.awaitIdle();
-  return wait;
 }
 
 /// One wait for a background import: the theme read before it, and
@@ -77,12 +86,8 @@ class ImportWaitApp extends StatelessWidget {
     return MaterialApp(
       title: 'Expense Tracker',
       debugShowCheckedModeBanner: false,
-      theme: buildAppTheme(brightness: Brightness.light, accent: t.accent),
-      darkTheme: buildAppTheme(
-        brightness: Brightness.dark,
-        accent: t.accent,
-        palette: t.palette,
-      ),
+      theme: appThemeFor(t, Brightness.light),
+      darkTheme: appThemeFor(t, Brightness.dark),
       themeMode: t.mode,
       home: ImportWaitScreen(wait),
     );

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/favourite.dart';
@@ -16,6 +18,7 @@ import '../services/subscriptions.dart';
 import '../utils/app_theme.dart';
 import '../utils/dates.dart' show addCalendarDays;
 import '../utils/format.dart';
+import '../utils/haptics.dart';
 import '../widgets/category_split_sheet.dart';
 import '../widgets/animated_fold.dart';
 import '../widgets/date_time_picker.dart';
@@ -27,6 +30,7 @@ import '../widgets/grouped_surface.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/motion.dart';
 import '../widgets/picker_sheet.dart';
+import '../widgets/reminder_editor_dialog.dart' show showReminderEditor;
 import '../widgets/sum_field.dart';
 import '../widgets/tag_input.dart';
 import '../widgets/undo_snackbar.dart';
@@ -34,6 +38,9 @@ import 'app_nav.dart' show reportUnsavedInput;
 import 'card_rewards_page.dart'
     show everythingElseLabel, rewardGroupLabel, wholeHundredsNote;
 import 'classifiers_screen.dart' show showRuleDialog;
+import 'transactions_screen.dart' show txDayName;
+
+part '../look/entry_page.dart';
 
 /// What a new entry starts with, for callers that already know (the People
 /// page's "Record repayment", the heatmap's past day, Add again, a missing
@@ -135,6 +142,30 @@ bool canAddAgain(Tx t) =>
     !t.isPersonMoney &&
     !isToSortCategory(t.categoryId);
 
+/// Orders [list] in place per the Settings preference. "Most used" ranks by
+/// gross over the last three months (ties fall back to A to Z), which
+/// also makes `.first` — the default selection — the likeliest category.
+List<TxCategory> orderedCategories(
+  BuildContext context,
+  List<TxCategory> list,
+) {
+  CategoryOrder order;
+  try {
+    order = context.read<SettingsProvider>().categoryOrder;
+  } on ProviderNotFoundException {
+    // Bare test trees carry no SettingsProvider; the default stands.
+    order = CategoryOrder.mostUsed;
+  }
+  int byName(TxCategory a, TxCategory b) =>
+      a.label.toLowerCase().compareTo(b.label.toLowerCase());
+  if (order == CategoryOrder.alphabetical) return list..sort(byName);
+  final gross = context.read<FinanceProvider>().categoryGrossRecent();
+  return list..sort((a, b) {
+    final byGross = (gross[b.id] ?? 0).compareTo(gross[a.id] ?? 0);
+    return byGross != 0 ? byGross : byName(a, b);
+  });
+}
+
 /// Why a purchase can't become money paid back or lent to someone
 /// ([FinanceProvider.refundStopsMove]).
 const String kRefundStopsPaidBack =
@@ -194,6 +225,22 @@ Future<String?> showAddTransactionSheet(
   // Toasts fired as the sheet closes go to the caller's messenger: the
   // sheet's own goes with it.
   final outer = messenger ?? ScaffoldMessenger.maybeOf(context);
+  // The new look has pages: amount first for a plain entry, one page of
+  // boxes for the rest, both drawn by the same form (entry_page.dart).
+  if (isNewLook(context)) {
+    return Navigator.of(context).push(
+      MaterialPageRoute<String>(
+        builder: (_) => _AddTransactionForm(
+          existing: existing,
+          prefill: prefill,
+          income: income,
+          announceAdd: announceAdd,
+          outerMessenger: outer,
+          onUndoable: onUndoable,
+        ),
+      ),
+    );
+  }
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
@@ -240,8 +287,17 @@ const String _kSplitLocked = 'Change in Edit split';
 /// transaction's type always comes from the selected category.
 enum _EntryKind { expense, income, transfer }
 
-/// The sheet's folded groups; one opens at a time.
-enum _Fold { split, rewards, extras, sms }
+/// The sheet's folded groups; one opens at a time. The new look opens what
+/// [extras] holds one by one, and the date.
+enum _Fold { split, rewards, extras, sms, when, tags, subscription, countIn }
+
+/// One group: its title, what is set inside, and its fields.
+typedef _FoldParts = ({
+  _Fold fold,
+  String title,
+  String value,
+  List<Widget> body,
+});
 
 /// What an entry earns on its card ([_AddTransactionFormState._rewards]):
 /// the group with the pick ([match]) and without it ([auto]), the merchant
@@ -300,6 +356,17 @@ class _AddTransactionForm extends StatefulWidget {
 
 class _AddTransactionFormState extends State<_AddTransactionForm> {
   final _formKey = GlobalKey<FormState>();
+
+  /// Whether this is the new look's page, and which of its faces shows: the
+  /// amount with its tiles, or [_details] with every field.
+  late final bool _newLook = isNewLook(context);
+  late bool _details = isEditing || widget.prefill != null;
+  bool _allTiles = false;
+  bool _payeeFocused = false;
+
+  /// setState for the new look's half of this State (entry_page.dart).
+  void _update(VoidCallback change) => setState(change);
+
   late _EntryKind _kind;
   late String _categoryId;
   late DateTime _date;
@@ -461,6 +528,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
   /// The amount field was last changed by hand, not by a favourite.
   bool _amountTyped = false;
+
+  /// Whether the account, or none, was picked here by hand.
+  bool _accountByHand = false;
 
   /// The favourite the form was last filled from.
   Favourite? _filledFrom;
@@ -671,7 +741,17 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     if (e?.acctKey != null) {
       _accountId = finance.accountForKey(e!.acctKey)?.id;
     } else {
-      _accountId = _openAccount(finance, prefill?.accountId);
+      _accountId = _openAccount(
+        finance,
+        // A plain entry in the new look starts where the last one was.
+        _newLook && prefill == null && e == null
+            ? context.read<SettingsProvider>().lastAddAccount
+            : prefill?.accountId,
+      );
+      // Not on a wallet, whose payments do not count until asked to.
+      if (_newLook && prefill == null && _wallet(finance) != null) {
+        _accountId = null;
+      }
     }
     _initialAccountId = _accountId;
     // Both settings belong to the prefilled account and go with it.
@@ -720,6 +800,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// row or a favourite brought belong to its own account: they stay behind
   /// on another, and come back with it.
   void _pickAccountByHand(FinanceProvider finance, String? id) {
+    _accountByHand = true;
     if (id == _accountId) return;
     _pickAccount(finance, id);
     final from = _filledFrom;
@@ -761,8 +842,12 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     ];
     // The account before the amount: it decides ₹ or points.
     final account = _openAccount(finance, f.accountId);
-    if (account != null || _accountId == last?.accountId) {
+    if (account != null ||
+        _accountId == last?.accountId ||
+        // Nobody picked it: it only stood there from the entry before.
+        _newLook && !_accountByHand) {
       _pickAccount(finance, account);
+      _accountByHand = false;
       _walletCounted = account != null && f.walletCounted;
       _earns = account == null || !f.cashbackOff;
     }
@@ -1142,39 +1227,20 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
   /// To sort is never offered: it is where an import waits for a pick. A
   /// split part's transfers keep the split's direction.
-  List<TxCategory> _categoriesFor(_EntryKind kind) => _ordered([
-    for (final c in allCategories)
-      if (!isToSortCategory(c.id) &&
-          switch (kind) {
-            _EntryKind.expense => c.type == TxType.expense && !c.isTransfer,
-            _EntryKind.income => c.type == TxType.income && !c.isTransfer,
-            _EntryKind.transfer =>
-              c.isTransfer &&
-                  (!_inSplit || isSplitPartCategory(c, widget.existing!.type)),
-          })
-        c,
-  ]);
-
-  /// Orders the picker per the Settings preference. "Most used" ranks by
-  /// gross over the last three months (ties fall back to A to Z), which
-  /// also makes `.first` — the default selection — the likeliest category.
-  List<TxCategory> _ordered(List<TxCategory> list) {
-    CategoryOrder order;
-    try {
-      order = context.read<SettingsProvider>().categoryOrder;
-    } on ProviderNotFoundException {
-      // Bare test trees carry no SettingsProvider; the default stands.
-      order = CategoryOrder.mostUsed;
-    }
-    int byName(TxCategory a, TxCategory b) =>
-        a.label.toLowerCase().compareTo(b.label.toLowerCase());
-    if (order == CategoryOrder.alphabetical) return list..sort(byName);
-    final gross = context.read<FinanceProvider>().categoryGrossRecent();
-    return list..sort((a, b) {
-      final byGross = (gross[b.id] ?? 0).compareTo(gross[a.id] ?? 0);
-      return byGross != 0 ? byGross : byName(a, b);
-    });
-  }
+  List<TxCategory> _categoriesFor(_EntryKind kind) =>
+      orderedCategories(context, [
+        for (final c in allCategories)
+          if (!isToSortCategory(c.id) &&
+              switch (kind) {
+                _EntryKind.expense => c.type == TxType.expense && !c.isTransfer,
+                _EntryKind.income => c.type == TxType.income && !c.isTransfer,
+                _EntryKind.transfer =>
+                  c.isTransfer &&
+                      (!_inSplit ||
+                          isSplitPartCategory(c, widget.existing!.type)),
+              })
+            c,
+      ]);
 
   /// The saved type always mirrors the chosen category — the app-wide
   /// invariant `tx.type == category.type` must hold for transfer categories
@@ -1530,6 +1596,13 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           rewardPickedAt: earnsShown ? _rewardPickedAt : null,
         );
         if (_account case final to?) await finance.assignAccount(id, to);
+        // For the next one: an account that was used, or none picked by hand.
+        if (_newLook &&
+            !_friendPaid &&
+            _wallet(finance) == null &&
+            (_account != null || _accountByHand)) {
+          await settings?.setLastAddAccount(_account);
+        }
         newId = id;
       }
       if (subChange != null) {
@@ -1574,8 +1647,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // while adding belongs to the merchant and stays.
     if (newId != null && widget.announceAdd) {
       final id = newId;
+      final added = finance.transactions.firstWhere((t) => t.id == id);
       _offerUndo(
-        addedMessage(finance.transactions.firstWhere((t) => t.id == id)),
+        _newLook ? _addedLine(finance, added) : addedMessage(added),
         () => finance.deleteTransaction(id),
         icon: Icons.add,
         tone: AppToastTone.success,
@@ -1583,6 +1657,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         outer: outer,
       );
     }
+    if (_newLook && !_details) holdTaps(navigator);
     _close(navigator, route, newId);
   }
 
@@ -1827,10 +1902,29 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// the row saved. A split that cannot change ([FinanceProvider.canSplit])
   /// keeps its button, and a tap says what stands in the way.
   List<Widget> _splitButton(BuildContext context) {
-    if (!isEditing) return const [];
+    final action = _splitAction(context);
+    if (action == null) return const [];
+    return [
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: _busy ? null : action.run,
+          // No side padding: the icon lines up with the group's titles.
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+          ),
+          icon: const Icon(Icons.call_split, size: 18),
+          label: Text(action.label),
+        ),
+      ),
+    ];
+  }
+
+  ({String label, VoidCallback run})? _splitAction(BuildContext context) {
+    if (!isEditing) return null;
     final finance = context.watch<FinanceProvider>();
     final tx = _live(finance);
-    if (tx == null) return const [];
+    if (tx == null) return null;
     final String label;
     String? blocked;
     if (tx.splitId != null) {
@@ -1845,26 +1939,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     } else if (finance.canSplit(tx)) {
       label = 'Split by category';
     } else {
-      return const [];
+      return null;
     }
-    return [
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: TextButton.icon(
-          onPressed: _busy
-              ? null
-              : blocked != null
-              ? () => showAppToast(context, blocked!)
-              : () => _openSplit(tx),
-          // No side padding: the icon lines up with the group's titles.
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-          ),
-          icon: const Icon(Icons.call_split, size: 18),
-          label: Text(label),
-        ),
-      ),
-    ];
+    return (
+      label: label,
+      run: blocked != null
+          ? () => showAppToast(context, blocked!)
+          : () => _openSplit(tx),
+    );
   }
 
   /// Under the account, on a saved expense on a credit card: "Pay in
@@ -1876,59 +1958,64 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// so the sheet closes and the toasts go where a delete's would, as the
   /// split editor does.
   List<Widget> _emiButton(BuildContext context) {
-    if (!isEditing || _kind != _EntryKind.expense) return const [];
-    final finance = context.watch<FinanceProvider>();
-    final tx = _live(finance);
-    // Never on a split.
-    if (tx == null || tx.type != TxType.expense || tx.splitId != null) {
-      return const [];
-    }
-    final charges = tx.emiPlanId;
-    final made = charges != null
-        ? finance.emiPlanById(charges)
-        : finance.emiPlanForTx(tx.id);
-    if (charges != null && made == null) return const [];
-    final card = made?.card ?? finance.accountForKey(tx.acctKey);
-    if (card == null || !card.isCard) return const [];
+    final action = _emiAction(context);
+    if (action == null) return const [];
     return [
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton.icon(
           key: const ValueKey('tx-emi'),
-          onPressed: _busy
-              ? null
-              : () async {
-                  if (_fingerprint() != _initialFingerprint) {
-                    showAppToast(context, 'Save your changes first');
-                    return;
-                  }
-                  final navigator = Navigator.of(context);
-                  final route = ModalRoute.of(context);
-                  final changed = await showEmiPlanEditor(
-                    context,
-                    card: card,
-                    existing: made?.plan,
-                    label: finance.rowTitleFor(tx) ?? tx.category.label,
-                    amount: tx.amount,
-                    purchaseDate: tx.date,
-                    // Only a new plan is made from this row; an existing
-                    // one keeps its own source, none included.
-                    sourceTxId: made == null ? tx.id : null,
-                    messenger: _outerMessenger(),
-                  );
-                  if (changed) _close(navigator, route);
-                },
+          onPressed: _busy ? null : action.run,
           // No side padding: the icon lines up with the fields above.
           style: TextButton.styleFrom(
             padding: const EdgeInsets.symmetric(vertical: 8),
           ),
           icon: const Icon(Icons.calendar_month_outlined, size: 18),
-          label: Text(
-            made == null ? 'Pay in instalments (EMI)' : 'Open EMI plan',
-          ),
+          label: Text(action.label),
         ),
       ),
     ];
+  }
+
+  ({String label, VoidCallback run})? _emiAction(BuildContext context) {
+    if (!isEditing || _kind != _EntryKind.expense) return null;
+    final finance = context.watch<FinanceProvider>();
+    final tx = _live(finance);
+    // Never on a split.
+    if (tx == null || tx.type != TxType.expense || tx.splitId != null) {
+      return null;
+    }
+    final charges = tx.emiPlanId;
+    final made = charges != null
+        ? finance.emiPlanById(charges)
+        : finance.emiPlanForTx(tx.id);
+    if (charges != null && made == null) return null;
+    final card = made?.card ?? finance.accountForKey(tx.acctKey);
+    if (card == null || !card.isCard) return null;
+    return (
+      label: made == null ? 'Pay in instalments (EMI)' : 'Open EMI plan',
+      run: () async {
+        if (_fingerprint() != _initialFingerprint) {
+          showAppToast(context, 'Save your changes first');
+          return;
+        }
+        final navigator = Navigator.of(context);
+        final route = ModalRoute.of(context);
+        final changed = await showEmiPlanEditor(
+          context,
+          card: card,
+          existing: made?.plan,
+          label: finance.rowTitleFor(tx) ?? tx.category.label,
+          amount: tx.amount,
+          purchaseDate: tx.date,
+          // Only a new plan is made from this row; an existing
+          // one keeps its own source, none included.
+          sourceTxId: made == null ? tx.id : null,
+          messenger: _outerMessenger(),
+        );
+        if (changed) _close(navigator, route);
+      },
+    );
   }
 
   /// Opens the split editor for [tx]. A change there leaves this sheet's
@@ -2022,7 +2109,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// line saying why that group and whether its minimum is met. The closed
   /// line reads "5% Amazon · ≈ ₹100". A split payment earns on its whole
   /// amount. Null where the entry earns nothing ([_rewards]).
-  Widget? _rewardsFold(BuildContext context, FinanceProvider finance) {
+  _FoldParts? _rewardsFold(BuildContext context, FinanceProvider finance) {
     final r = _rewards(finance);
     if (r == null) return null;
     final rules = r.rules;
@@ -2057,9 +2144,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       _rewardPickedAt = undo ? null : DateTime.now();
     });
 
-    return _fold(
-      context,
-      _Fold.rewards,
+    return (
+      fold: _Fold.rewards,
       title: 'Rewards',
       value: !_earns ? 'Off' : [label, ?estimate].join(' · '),
       body: [
@@ -2278,16 +2364,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         ),
       ];
     }
-    // A repayment from a friend or money borrowed is not a refund, and a
-    // split credit stays unlinked.
-    if (tx.isPersonMoney || tx.splitId != null) {
-      return const [];
-    }
-    // A copy held in review by its bank reference: a link would count it.
-    // Once confirmed it can be linked.
-    if (tx.pending && finance.refHeldPending.containsKey(tx.id)) {
-      return const [];
-    }
+    // The new look has it on its More page.
+    if (_newLook || !_canLinkToPurchase(finance, tx)) return const [];
     return [
       Align(
         alignment: AlignmentDirectional.centerStart,
@@ -2300,6 +2378,28 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       const SizedBox(height: 8),
     ];
   }
+
+  /// Whether [tx], money in linked to nothing, can be linked as a refund. A
+  /// repayment from a friend or money borrowed is not one, a split credit
+  /// stays unlinked, and a transfer pair's leg is linked already. Nor can a
+  /// copy held in review by its bank reference: a link would count it. Once
+  /// confirmed it can.
+  static bool _canLinkToPurchase(FinanceProvider finance, Tx tx) =>
+      tx.type == TxType.income &&
+      tx.refundOf == null &&
+      tx.pairId == null &&
+      !tx.isPersonMoney &&
+      tx.splitId == null &&
+      !(tx.pending && finance.refHeldPending.containsKey(tx.id));
+
+  /// Whether [p] is a purchase a refund can come off.
+  static bool _takesRefund(FinanceProvider finance, Tx p) =>
+      p.type == TxType.expense &&
+      p.pairId == null &&
+      p.categoryId != kPaidForOthersCategoryId &&
+      !p.isPersonMoney &&
+      p.myShare == null &&
+      finance.countsInTotals(p);
 
   /// Move to Cash on a saved ATM withdrawal ([FinanceProvider.isAtmCandidate])
   /// that was confirmed or kept as spending, the review card's Move for a
@@ -2316,48 +2416,46 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton.icon(
-          onPressed: _busy
-              ? null
-              : () async {
-                  // The latch Unpair uses: the move pairs the row and
-                  // makes it a transfer, so the sheet closes after it
-                  // rather than let Save write the old fields back.
-                  if (_busy || _saveFirst()) return;
-                  setState(() => _busy = true);
-                  final navigator = Navigator.of(context);
-                  final route = ModalRoute.of(context);
-                  final outer = _outerMessenger();
-                  final m = await finance.moveToCash(tx.id);
-                  if (m == null) {
-                    if (mounted) {
-                      setState(() => _busy = false);
-                      showAppToast(
-                        this.context,
-                        "Couldn't move it: the row has changed",
-                        tone: AppToastTone.error,
-                      );
-                    }
-                    return;
-                  }
-                  final name =
-                      finance.accountById(m.cashAccountId)?.displayName ??
-                      'Cash';
-                  _offerUndo(
-                    'Moved ${fmtMoneyTidy(m.bankLegBefore.amount)} to $name',
-                    () => finance.undoCashMoves([m]),
-                    icon: Icons.currency_rupee,
-                    tone: AppToastTone.change,
-                    closes: true,
-                    outer: outer,
-                  );
-                  _close(navigator, route);
-                },
+          onPressed: _busy ? null : () => _moveToCash(finance, tx),
           icon: const Icon(Icons.currency_rupee, size: 18),
           label: const Text('Move to Cash'),
         ),
       ),
       const SizedBox(height: 8),
     ];
+  }
+
+  Future<void> _moveToCash(FinanceProvider finance, Tx tx) async {
+    // The latch Unpair uses: the move pairs the row and makes it a
+    // transfer, so the sheet closes after it rather than let Save write the
+    // old fields back.
+    if (_busy || _saveFirst()) return;
+    setState(() => _busy = true);
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context);
+    final outer = _outerMessenger();
+    final m = await finance.moveToCash(tx.id);
+    if (m == null) {
+      if (mounted) {
+        setState(() => _busy = false);
+        showAppToast(
+          context,
+          "Couldn't move it: the row has changed",
+          tone: AppToastTone.error,
+        );
+      }
+      return;
+    }
+    final name = finance.accountById(m.cashAccountId)?.displayName ?? 'Cash';
+    _offerUndo(
+      'Moved ${fmtMoneyTidy(m.bankLegBefore.amount)} to $name',
+      () => finance.undoCashMoves([m]),
+      icon: Icons.currency_rupee,
+      tone: AppToastTone.change,
+      closes: true,
+      outer: outer,
+    );
+    _close(navigator, route);
   }
 
   /// Picks the purchase [refund] gives money back for and links it: the
@@ -2383,12 +2481,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     final rest = [
       for (final p in finance.transactions)
         if (!likelyIds.contains(p.id) &&
-            p.type == TxType.expense &&
-            p.pairId == null &&
-            p.categoryId != kPaidForOthersCategoryId &&
-            !p.isPersonMoney &&
-            p.myShare == null &&
-            finance.countsInTotals(p) &&
+            _takesRefund(finance, p) &&
             inWindow(p) &&
             finance.refundableLeftOf(p) >= refund.amount - 0.005)
           p,
@@ -2430,6 +2523,17 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     // row linked by hand never joins.
     final wasInReview = finance.refundReviewIds.contains(refund.id);
     final linked = await finance.linkRefund(refund.id, purchaseId);
+    _afterLink(finance, refund, linked, clean, wasInReview);
+  }
+
+  /// What the sheet does once [refund] is, or could not be, linked.
+  void _afterLink(
+    FinanceProvider finance,
+    Tx refund,
+    bool linked,
+    bool clean,
+    bool wasInReview,
+  ) {
     if (!mounted) return;
     if (!linked) {
       showAppToast(
@@ -2474,39 +2578,41 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         if (canMakeRule)
           ContextMenuButtonItem(
             label: 'Make rule',
-            onPressed: () async {
+            onPressed: () {
               field.hideToolbar();
-              final finance = this.context.read<FinanceProvider>();
-              // The field still shows the row's category: a rule that
-              // re-sorts the row moves the field with it, so Save does not
-              // write the old category back.
-              final untouched = _categoryId == _live(finance)?.categoryId;
-              final clean = _fingerprint() == _initialFingerprint;
-              await showRuleDialog(
-                this.context,
-                patternSuggestion: selected.trim(),
-                // A rule never files into To sort.
-                categorySuggestion: isToSortCategory(_categoryId)
-                    ? null
-                    : _categoryId,
-              );
-              final now = _live(finance)?.categoryId;
-              if (!mounted ||
-                  !untouched ||
-                  now == null ||
-                  now == _categoryId ||
-                  !_categoriesFor(_kind).any((c) => c.id == now)) {
-                return;
-              }
-              setState(() {
-                _categoryId = now;
-                if (clean) _initialFingerprint = _fingerprint();
-              });
+              _makeRule(selected.trim());
             },
           ),
         ...field.contextMenuButtonItems,
       ],
     );
+  }
+
+  Future<void> _makeRule(String pattern) async {
+    final finance = context.read<FinanceProvider>();
+    // The field still shows the row's category: a rule that re-sorts the
+    // row moves the field with it, so Save does not write the old category
+    // back.
+    final untouched = _categoryId == _live(finance)?.categoryId;
+    final clean = _fingerprint() == _initialFingerprint;
+    await showRuleDialog(
+      context,
+      patternSuggestion: pattern,
+      // A rule never files into To sort.
+      categorySuggestion: isToSortCategory(_categoryId) ? null : _categoryId,
+    );
+    final now = _live(finance)?.categoryId;
+    if (!mounted ||
+        !untouched ||
+        now == null ||
+        now == _categoryId ||
+        !_categoriesFor(_kind).any((c) => c.id == now)) {
+      return;
+    }
+    setState(() {
+      _categoryId = now;
+      if (clean) _initialFingerprint = _fingerprint();
+    });
   }
 
   /// Names used before, as one-tap chips, leaving out anyone already on
@@ -2837,15 +2943,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// then the Sender. Never on a new entry ([_showsSender] needs an edit);
   /// a hand-made row that holds a sender shows only that. Null when
   /// neither applies.
-  Widget? _smsFold(BuildContext context) {
+  _FoldParts? _smsFold(BuildContext context) {
     final e = widget.existing;
     final alert = e != null && e.source == TxSource.sms && e.smsBody.isNotEmpty;
     if (!alert && !_showsSender) return null;
     final theme = Theme.of(context);
     final sender = _senderCtrl.text.trim();
-    return _fold(
-      context,
-      _Fold.sms,
+    return (
+      fold: _Fold.sms,
       title: 'Bank SMS',
       value: alert
           ? 'From the alert'
@@ -2909,13 +3014,8 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// and [body], built only while it is open. Opening one closes the
   /// other, drops the keyboard of a field that goes with it, and scrolls
   /// the group into view.
-  Widget _fold(
-    BuildContext context,
-    _Fold fold, {
-    required String title,
-    required String value,
-    required List<Widget> body,
-  }) {
+  Widget _fold(BuildContext context, _FoldParts parts) {
+    final (:fold, :title, :value, :body) = parts;
     return Padding(
       key: _foldKeys[fold],
       padding: const EdgeInsets.only(top: 8),
@@ -2928,22 +3028,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           value: value,
           keepClosed: false,
           open: _open == fold,
-          onToggle: () {
-            FocusScope.of(context).unfocus();
-            final opening = _open != fold;
-            setState(() => _open = opening ? fold : null);
-            if (!opening) return;
-            final duration = motionDuration(context, AnimatedFold.duration);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              final target = _foldKeys[fold]!.currentContext;
-              if (target == null || !target.mounted) return;
-              Scrollable.ensureVisible(
-                target,
-                alignment: 0.1,
-                duration: duration,
-              );
-            });
-          },
+          onToggle: () => _toggleFold(context, fold),
           // The everyday block's inset, so the fields line up with it.
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -2955,6 +3040,19 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         ),
       ),
     );
+  }
+
+  void _toggleFold(BuildContext context, _Fold fold) {
+    FocusScope.of(context).unfocus();
+    final opening = _open != fold;
+    setState(() => _open = opening ? fold : null);
+    if (!opening) return;
+    final duration = motionDuration(context, AnimatedFold.duration);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _foldKeys[fold]!.currentContext;
+      if (target == null || !target.mounted) return;
+      Scrollable.ensureVisible(target, alignment: 0.1, duration: duration);
+    });
   }
 
   /// The Split group's closed line: "Off", "₹600 your share", "Ravi paid",
@@ -2988,15 +3086,14 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
 
   /// The Split group: Split by category (or Edit split) and Group split
   /// with its share or Who owes what. Null when neither applies.
-  Widget? _splitFold(BuildContext context, FinanceProvider finance) {
+  _FoldParts? _splitFold(BuildContext context, FinanceProvider finance) {
     final body = [
       ..._splitButton(context),
       if (_showsGroupSplit(finance)) ..._groupSplit(context),
     ];
     if (body.isEmpty) return null;
-    return _fold(
-      context,
-      _Fold.split,
+    return (
+      fold: _Fold.split,
       title: 'Split',
       value: _splitValue(finance),
       body: body,
@@ -3233,7 +3330,10 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   /// takes the width of what it holds, so the sign and ₹ centre with the
   /// digits as one figure. A sum's total and the button that adds to it sit
   /// on their own line under it, so the figure never moves for them.
-  Widget _amountField(BuildContext context) {
+  ///
+  /// [start] puts it at the start edge and larger, as the new look's pages
+  /// have their figures.
+  Widget _amountField(BuildContext context, {bool start = false}) {
     final out = isEditing && _kind == _EntryKind.expense;
     final perPoint = _perPoint(context.watch<FinanceProvider>());
     // At most 1.5x: at 2x on a 320dp phone the 30sp figure outgrew the
@@ -3246,6 +3346,9 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         format: perPoint == null ? _twoDecimals : fmtFieldNumber,
         labelled: true,
         builder: (context, focus, plus) => Column(
+          crossAxisAlignment: start
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
           children: [
             IntrinsicWidth(
               child: ConstrainedBox(
@@ -3253,16 +3356,20 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 child: _amountInput(
                   context,
                   style: TextStyle(
-                    fontSize: _figureSize(_amountCtrl.text),
-                    fontWeight: FontWeight.w600,
-                    color: out ? Theme.of(context).colorScheme.error : null,
+                    fontSize: _figureSize(_amountCtrl.text) * (start ? 1.4 : 1),
+                    fontWeight: start ? FontWeight.w700 : FontWeight.w600,
+                    color: out && !start
+                        ? Theme.of(context).colorScheme.error
+                        : null,
                   ),
                   out: out,
                   focus: focus,
+                  align: start ? TextAlign.start : TextAlign.center,
                 ),
               ),
             ),
-            if (plus != null && perPoint == null)
+            // The new look's page keeps the total in view without the cursor.
+            if ((plus != null || start) && perPoint == null)
               Wrap(
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -3270,7 +3377,7 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
                 children: [
                   if (sumHelper(_amountCtrl.text) case final total?)
                     Text(total, style: Theme.of(context).textTheme.titleMedium),
-                  plus,
+                  ?plus,
                 ],
               ),
           ],
@@ -3285,25 +3392,47 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
   static double _figureSize(String text) =>
       AppFigure.hero * 8 / text.length.clamp(8, 12);
 
+  /// [keypad]: the page has number keys of its own, so no keyboard opens.
   Widget _amountInput(
     BuildContext context, {
     required bool out,
     required TextStyle style,
-    required FocusNode focus,
+    FocusNode? focus,
+    TextAlign align = TextAlign.center,
+    bool keypad = false,
   }) {
+    final label = align == TextAlign.center
+        ? FloatingLabelAlignment.center
+        : FloatingLabelAlignment.start;
+    // On a page of the new look the figure stands on the page itself.
+    final edge = _newLook ? InputBorder.none : null;
     return TextFormField(
       controller: _amountCtrl,
       focusNode: focus,
-      autofocus: !isEditing,
+      autofocus: !isEditing && !(_newLook && _amountCtrl.text.isNotEmpty),
       enabled: !_inSplit,
-      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      // Not a line through the 0 that stands in an empty one.
+      showCursor: !keypad || _amountCtrl.text.isNotEmpty,
+      keyboardType: keypad
+          ? TextInputType.none
+          : const TextInputType.numberWithOptions(decimal: true),
       style: style,
-      textAlign: TextAlign.center,
+      textAlign: align,
       // A points wallet takes points and says what they're worth.
       decoration: switch (_perPoint(context.watch<FinanceProvider>())) {
         null => InputDecoration(
           labelText: _friendPaid ? 'Your share' : 'Amount',
-          floatingLabelAlignment: FloatingLabelAlignment.center,
+          floatingLabelAlignment: label,
+          floatingLabelBehavior: _newLook ? FloatingLabelBehavior.always : null,
+          hintText: _newLook ? '0' : null,
+          hintStyle: _newLook ? _emptyFigure(context, style) : null,
+          border: edge,
+          enabledBorder: edge,
+          focusedBorder: edge,
+          disabledBorder: edge,
+          errorBorder: edge,
+          focusedErrorBorder: edge,
+          contentPadding: _newLook ? EdgeInsets.zero : null,
           filled: false,
           prefixText: out ? '−₹ ' : '₹ ',
           prefixStyle: style,
@@ -3313,7 +3442,17 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         ),
         final perPoint => InputDecoration(
           labelText: 'Points',
-          floatingLabelAlignment: FloatingLabelAlignment.center,
+          floatingLabelAlignment: label,
+          floatingLabelBehavior: _newLook ? FloatingLabelBehavior.always : null,
+          hintText: _newLook ? '0' : null,
+          hintStyle: _newLook ? _emptyFigure(context, style) : null,
+          border: edge,
+          enabledBorder: edge,
+          focusedBorder: edge,
+          disabledBorder: edge,
+          errorBorder: edge,
+          focusedErrorBorder: edge,
+          contentPadding: _newLook ? EdgeInsets.zero : null,
           filled: false,
           prefixStyle: style,
           errorMaxLines: 2,
@@ -3324,25 +3463,28 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
           },
         ),
       },
-      validator: (v) {
-        // parseSum, not double.tryParse: people type "1,500" and "120+80".
-        final parsed = parseSum(v ?? '');
-        if (parsed == null || parsed <= 0) {
-          return sumProblem(v ?? '') ??
-              (_perPoint(context.read<FinanceProvider>()) == null
-                  ? 'Enter an amount greater than 0'
-                  : 'Enter points greater than 0');
-        }
-        // Points are stored in ₹: a value that rounds to ₹0
-        // would be a row no backup could restore.
-        final perPoint = _perPoint(context.read<FinanceProvider>());
-        if (perPoint != null && _paise(parsed * perPoint) <= 0) {
-          return 'Worth less than ₹0.01; enter more points';
-        }
-        return null;
-      },
+      validator: (v) => _amountProblem(v ?? ''),
       onChanged: (_) => _amountChanged(),
     );
+  }
+
+  /// Why [v] is no amount to save, or null when it is one.
+  String? _amountProblem(String v) {
+    // parseSum, not double.tryParse: people type "1,500" and "120+80".
+    final parsed = parseSum(v);
+    if (parsed == null || parsed <= 0) {
+      return sumProblem(v) ??
+          (_perPoint(context.read<FinanceProvider>()) == null
+              ? 'Enter an amount greater than 0'
+              : 'Enter points greater than 0');
+    }
+    // Points are stored in ₹: a value that rounds to ₹0
+    // would be a row no backup could restore.
+    final perPoint = _perPoint(context.read<FinanceProvider>());
+    if (perPoint != null && _paise(parsed * perPoint) <= 0) {
+      return 'Worth less than ₹0.01; enter more points';
+    }
+    return null;
   }
 
   // Date and time are edited separately but stored in one DateTime. Each
@@ -3476,6 +3618,113 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
     ];
   }
 
+  void _changeKind(_EntryKind kind) => setState(
+    () => _pickKind(
+      context.read<FinanceProvider>(),
+      kind,
+      // Borrowed and Paid back are picked, never assumed: they need a name.
+      _categoriesFor(kind)
+          .firstWhere(
+            (c) => c.id != kBorrowedCategoryId && c.id != kPaidBackCategoryId,
+          )
+          .id,
+    ),
+  );
+
+  /// Who it was from or went to, on a category that has a [_personLabel].
+  List<Widget> _personField(BuildContext context) => [
+    if (_personLabel case final label?) ...[
+      TextFormField(
+        controller: _fromCtrl,
+        textCapitalization: TextCapitalization.words,
+        decoration: InputDecoration(
+          labelText: label,
+          helperText: switch (_categoryId) {
+            kBorrowedCategoryId => 'You owe them this. It is not income.',
+            kPaidBackCategoryId =>
+              'Pays down what you owe them. It is not '
+                  'spending.',
+            kPaidForOthersCategoryId =>
+              _title == null
+                  ? 'Name them if they owe you this'
+                  : 'They owe you this. It is not spending.',
+            _ => 'Name them to pay down what they owe',
+          },
+          helperMaxLines: 3,
+          errorMaxLines: 4,
+          prefixIcon: const Icon(Icons.person_outline),
+        ),
+        // A debt with nobody on it would count nowhere.
+        validator: (_) => switch (_categoryId) {
+          _ when _refundStops => kRefundStopsPaidBack,
+          _ when _personName.isNotEmpty => null,
+          kBorrowedCategoryId => 'Enter who lent it to you',
+          kPaidBackCategoryId => 'Enter who you paid back',
+          kPaidForOthersCategoryId when _title != null =>
+            'Enter who you lent it to',
+          _ => null,
+        },
+        onChanged: (_) => setState(() {}),
+      ),
+      ..._peopleSuggestions(context, into: _fromCtrl),
+      const SizedBox(height: 16),
+    ],
+  ];
+
+  /// Open accounts only — but keep the row's own account even when closed,
+  /// so editing an old transaction shows (and preserves) its real
+  /// assignment. A transfer leg never goes on a wallet: the bank side would
+  /// stay a transfer and the money be in no figure.
+  List<Account> _accountChoices(FinanceProvider finance) {
+    final paired = widget.existing?.pairId != null;
+    return [
+      for (final a in finance.openAccounts)
+        if (!paired || !a.isWallet || a.id == _accountId) a,
+      if (_accountId != null &&
+          (finance.accountById(_accountId!)?.isClosed ?? false))
+        finance.accountById(_accountId!)!,
+    ];
+  }
+
+  /// Wallet rows stay out of spending and income unless turned on here. Not
+  /// on a transfer, which is never spending or income. A ListTile with its
+  /// own Switch, not a SwitchListTile: that merges the tip into the switch,
+  /// so a screen reader could only toggle it (see settings_screen
+  /// _TipSwitchTile).
+  Widget? _walletSwitch(FinanceProvider finance) {
+    if (_wallet(finance) == null || _kind == _EntryKind.transfer) return null;
+    final label = _kind == _EntryKind.income
+        ? 'Count as income'
+        : 'Count as spending';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: InfoLabel(
+        icon: true,
+        label: Text(label),
+        tip: InfoTip(
+          title: label,
+          // Both say which way cashback and a bank top-up go, so they agree.
+          message: _kind == _EntryKind.income
+              ? 'Turn on for money that came from outside your accounts, '
+                    'such as cashback or a gift card. Leave off for a top-up '
+                    'from your bank.'
+              : 'Turn on when this wallet money came from cashback, a gift '
+                    'card or rewards. Leave off when it was a bank top-up: '
+                    'that already counted as spending when it left the '
+                    'bank.',
+        ),
+      ),
+      trailing: Semantics(
+        label: label,
+        child: Switch(
+          value: _walletCounted,
+          onChanged: (v) => setState(() => _walletCounted = v),
+        ),
+      ),
+      onTap: () => setState(() => _walletCounted = !_walletCounted),
+    );
+  }
+
   /// The title and, when editing, the ⋮ menu sit above the scrolling form;
   /// Save sits in a footer under it. The sheet rests on the keyboard's
   /// inset, so the footer stays in view while typing.
@@ -3558,6 +3807,10 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         // A save, delete or Unpair in flight closes the sheet itself when
         // it lands; closing it here too would close the page beneath.
         if (_busy) return;
+        // From the fields back to the amount, which keeps them.
+        if (_newLook && _details && !isEditing && widget.prefill == null) {
+          return setState(() => _details = false);
+        }
         final navigator = Navigator.of(context);
         if (_fingerprint() == _initialFingerprint) {
           navigator.pop();
@@ -3590,337 +3843,233 @@ class _AddTransactionFormState extends State<_AddTransactionForm> {
         );
         if (discard == true && mounted) navigator.pop();
       },
-      child: _layout(
-        context,
-        Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (isEditing) ...[
-                ..._guessBanners(context),
-                ..._pairedBanners(context),
-                ..._refundBanners(context),
-                ..._cashMoveBanners(context),
-              ],
-              ..._favouriteChips(finance),
-              _amountField(context),
-              const SizedBox(height: 12),
-              // No per-segment icons and no selected checkmark: three
-              // segments wide, icon + label + check made "Expense" wrap onto
-              // two lines on narrow phones. The fill colour already marks the
-              // selection; FittedBox shrinks rather than wraps at large font
-              // scales.
-              SegmentedButton<_EntryKind>(
-                showSelectedIcon: false,
-                segments: [
-                  ButtonSegment(
-                    value: _EntryKind.expense,
-                    enabled:
-                        !_inSplit || widget.existing!.type == TxType.expense,
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('Expense', maxLines: 1),
-                    ),
-                  ),
-                  // A split part keeps its direction.
-                  ButtonSegment(
-                    value: _EntryKind.income,
-                    enabled:
-                        !_inSplit || widget.existing!.type == TxType.income,
-                    label: const FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('Income', maxLines: 1),
-                    ),
-                  ),
-                  const ButtonSegment(
-                    value: _EntryKind.transfer,
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('Transfer', maxLines: 1),
-                    ),
-                  ),
-                ],
-                selected: {_kind},
-                onSelectionChanged: (s) => setState(
-                  () => _pickKind(
-                    context.read<FinanceProvider>(),
-                    s.first,
-                    // Borrowed and Paid back are picked, never assumed:
-                    // they need a name.
-                    _categoriesFor(s.first)
-                        .firstWhere(
-                          (c) =>
-                              c.id != kBorrowedCategoryId &&
-                              c.id != kPaidBackCategoryId,
-                        )
-                        .id,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              // The everyday fields: what almost every entry sets.
-              GroupedSurface(
-                first: true,
-                last: true,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Category leads the block, under the kind toggle:
-                      // picking what the money was for flows straight from
-                      // picking its direction.
-                      AppDropdownField<String>(
-                        label: 'Category',
-                        // The chosen category's own icon; the generic one
-                        // while none on the list is chosen (To sort).
-                        icon: switch (categories
-                            .where((c) => c.id == _categoryId)
-                            .firstOrNull) {
-                          null => const Icon(Icons.category_outlined),
-                          final c => Icon(c.icon, color: c.color),
-                        },
-                        value: _categoryId,
-                        // To sort is not on the list, so the field shows empty.
-                        helper: isToSortCategory(_categoryId)
-                            ? 'To sort: pick a category'
-                            : null,
-                        items: [
-                          for (final c in categories)
-                            PickerItem(
-                              value: c.id,
-                              // Transfers carry their direction in the
-                              // type — surface it, or "Refund" vs "To
-                              // savings" reads as a coin flip.
-                              label: c.isTransfer
-                                  ? '${c.label} · money '
-                                        '${c.type == TxType.income ? 'in' : 'out'}'
-                                  : c.label,
-                              leading: Icon(c.icon, color: c.color, size: 20),
-                            ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _categoryId = v);
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      ..._payeeField(context),
-                      if (_personLabel case final label?) ...[
-                        TextFormField(
-                          controller: _fromCtrl,
-                          textCapitalization: TextCapitalization.words,
-                          decoration: InputDecoration(
-                            labelText: label,
-                            helperText: switch (_categoryId) {
-                              kBorrowedCategoryId =>
-                                'You owe them this. It is not income.',
-                              kPaidBackCategoryId =>
-                                'Pays down what you owe them. It is not '
-                                    'spending.',
-                              kPaidForOthersCategoryId =>
-                                _title == null
-                                    ? 'Name them if they owe you this'
-                                    : 'They owe you this. It is not spending.',
-                              _ => 'Name them to pay down what they owe',
-                            },
-                            helperMaxLines: 3,
-                            errorMaxLines: 4,
-                            prefixIcon: const Icon(Icons.person_outline),
-                          ),
-                          // A debt with nobody on it would count nowhere.
-                          validator: (_) => switch (_categoryId) {
-                            _ when _refundStops => kRefundStopsPaidBack,
-                            _ when _personName.isNotEmpty => null,
-                            kBorrowedCategoryId => 'Enter who lent it to you',
-                            kPaidBackCategoryId => 'Enter who you paid back',
-                            kPaidForOthersCategoryId when _title != null =>
-                              'Enter who you lent it to',
-                            _ => null,
-                          },
-                          onChanged: (_) => setState(() {}),
-                        ),
-                        ..._peopleSuggestions(context, into: _fromCtrl),
-                        const SizedBox(height: 16),
-                      ],
-                      Builder(
-                        builder: (context) {
-                          // watch, not read: an account created while the
-                          // sheet is open must appear in the dropdown.
-                          final finance = context.watch<FinanceProvider>();
-                          // Open accounts only — but keep the row's own
-                          // account even when closed, so editing an old
-                          // transaction shows (and preserves) its real
-                          // assignment. A transfer leg never goes on a
-                          // wallet: the bank side would stay a transfer and
-                          // the money be in no figure.
-                          final paired = widget.existing?.pairId != null;
-                          final accounts = [
-                            for (final a in finance.openAccounts)
-                              if (!paired || !a.isWallet || a.id == _accountId)
-                                a,
-                            if (_accountId != null &&
-                                (finance.accountById(_accountId!)?.isClosed ??
-                                    false))
-                              finance.accountById(_accountId!)!,
-                          ];
-                          // What someone else paid came out of none.
-                          if (accounts.isEmpty || _friendPaid) {
-                            return const SizedBox.shrink();
-                          }
-                          final onWallet = _wallet(finance) != null;
-                          // The chosen account's own icon, the field's one
-                          // icon; a bank while Unassigned.
-                          final icon =
-                              (_accountId == null
-                                      ? null
-                                      : finance.accountById(_accountId!))
-                                  ?.icon ??
-                              Icons.account_balance_outlined;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (_inSplit)
-                                  InputDecorator(
-                                    decoration: InputDecoration(
-                                      labelText: 'Account (optional)',
-                                      helperText: _kSplitLocked,
-                                      enabled: false,
-                                      prefixIcon: Icon(icon),
-                                    ),
-                                    child: Text(
-                                      _accountId == null
-                                          ? 'Unassigned'
-                                          : finance
-                                                    .accountById(_accountId!)
-                                                    ?.displayName ??
-                                                'Unassigned',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  )
-                                else
-                                  AppDropdownField<String>(
-                                    label: 'Account (optional)',
-                                    icon: Icon(icon),
-                                    value: _accountId,
-                                    items: [
-                                      const PickerItem(
-                                        value: null,
-                                        label: 'Unassigned',
-                                      ),
-                                      for (final a in accounts)
-                                        PickerItem(
-                                          value: a.id,
-                                          label: a.displayName,
-                                          leading: Icon(a.icon, size: 18),
-                                        ),
-                                    ],
-                                    onChanged: (v) => setState(
-                                      () => _pickAccountByHand(finance, v),
-                                    ),
-                                  ),
-                                // Wallet rows stay out of spending and
-                                // income unless turned on here. Not on a
-                                // transfer, which is never spending or
-                                // income. A ListTile with its own Switch,
-                                // not a SwitchListTile: that merges the tip
-                                // into the switch, so a screen reader could
-                                // only toggle it (see settings_screen
-                                // _TipSwitchTile).
-                                if (onWallet && _kind != _EntryKind.transfer)
-                                  Builder(
-                                    builder: (context) {
-                                      final label = _kind == _EntryKind.income
-                                          ? 'Count as income'
-                                          : 'Count as spending';
-                                      return ListTile(
-                                        contentPadding: EdgeInsets.zero,
-                                        title: InfoLabel(
-                                          icon: true,
-                                          label: Text(label),
-                                          tip: InfoTip(
-                                            title: label,
-                                            // Both say which way cashback and a
-                                            // bank top-up go, so they agree.
-                                            message: _kind == _EntryKind.income
-                                                ? 'Turn on for money that came '
-                                                      'from outside your accounts, '
-                                                      'such as cashback or a gift '
-                                                      'card. Leave off for a top-up '
-                                                      'from your bank.'
-                                                : 'Turn on when this wallet money '
-                                                      'came from cashback, a gift '
-                                                      'card or rewards. Leave off '
-                                                      'when it was a bank top-up: '
-                                                      'that already counted as '
-                                                      'spending when it left the '
-                                                      'bank.',
-                                          ),
-                                        ),
-                                        trailing: Semantics(
-                                          label: label,
-                                          child: Switch(
-                                            value: _walletCounted,
-                                            onChanged: (v) => setState(
-                                              () => _walletCounted = v,
-                                            ),
-                                          ),
-                                        ),
-                                        onTap: () => setState(
-                                          () =>
-                                              _walletCounted = !_walletCounted,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ..._emiButton(context),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      ..._whenField(context),
-                      const SizedBox(height: 16),
-                      TextFormField(
-                        controller: _noteCtrl,
-                        maxLines: 3,
-                        minLines: 1,
-                        decoration: const InputDecoration(
-                          labelText: 'Note (optional)',
-                          prefixIcon: Icon(Icons.notes),
-                        ),
-                        // Free text. The merchant is Paid to; on rows saved
-                        // before it existed, the note stands in.
-                        onChanged: (_) => setState(() {}),
-                      ),
+      child: _newLook
+          ? _entryPage(context, finance)
+          : _layout(
+              context,
+              Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isEditing) ...[
+                      ..._guessBanners(context),
+                      ..._pairedBanners(context),
+                      ..._refundBanners(context),
+                      ..._cashMoveBanners(context),
                     ],
-                  ),
+                    ..._favouriteChips(finance),
+                    _amountField(context),
+                    const SizedBox(height: 12),
+                    // No per-segment icons and no selected checkmark: three
+                    // segments wide, icon + label + check made "Expense" wrap onto
+                    // two lines on narrow phones. The fill colour already marks the
+                    // selection; FittedBox shrinks rather than wraps at large font
+                    // scales.
+                    SegmentedButton<_EntryKind>(
+                      showSelectedIcon: false,
+                      segments: [
+                        ButtonSegment(
+                          value: _EntryKind.expense,
+                          enabled:
+                              !_inSplit ||
+                              widget.existing!.type == TxType.expense,
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Expense', maxLines: 1),
+                          ),
+                        ),
+                        // A split part keeps its direction.
+                        ButtonSegment(
+                          value: _EntryKind.income,
+                          enabled:
+                              !_inSplit ||
+                              widget.existing!.type == TxType.income,
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Income', maxLines: 1),
+                          ),
+                        ),
+                        const ButtonSegment(
+                          value: _EntryKind.transfer,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Transfer', maxLines: 1),
+                          ),
+                        ),
+                      ],
+                      selected: {_kind},
+                      onSelectionChanged: (s) => _changeKind(s.first),
+                    ),
+                    const SizedBox(height: 16),
+                    // The everyday fields: what almost every entry sets.
+                    GroupedSurface(
+                      first: true,
+                      last: true,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // Category leads the block, under the kind toggle:
+                            // picking what the money was for flows straight from
+                            // picking its direction.
+                            AppDropdownField<String>(
+                              label: 'Category',
+                              // The chosen category's own icon; the generic one
+                              // while none on the list is chosen (To sort).
+                              icon: switch (categories
+                                  .where((c) => c.id == _categoryId)
+                                  .firstOrNull) {
+                                null => const Icon(Icons.category_outlined),
+                                final c => Icon(c.icon, color: c.color),
+                              },
+                              value: _categoryId,
+                              // To sort is not on the list, so the field shows empty.
+                              helper: isToSortCategory(_categoryId)
+                                  ? 'To sort: pick a category'
+                                  : null,
+                              items: [
+                                for (final c in categories)
+                                  PickerItem(
+                                    value: c.id,
+                                    // Transfers carry their direction in the
+                                    // type — surface it, or "Refund" vs "To
+                                    // savings" reads as a coin flip.
+                                    label: c.isTransfer
+                                        ? '${c.label} · money '
+                                              '${c.type == TxType.income ? 'in' : 'out'}'
+                                        : c.label,
+                                    leading: Icon(
+                                      c.icon,
+                                      color: c.color,
+                                      size: 20,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _categoryId = v);
+                              },
+                            ),
+                            const SizedBox(height: 16),
+                            ..._payeeField(context),
+                            ..._personField(context),
+                            Builder(
+                              builder: (context) {
+                                // watch, not read: an account created while the
+                                // sheet is open must appear in the dropdown.
+                                final finance = context
+                                    .watch<FinanceProvider>();
+                                final accounts = _accountChoices(finance);
+                                // What someone else paid came out of none.
+                                if (accounts.isEmpty || _friendPaid) {
+                                  return const SizedBox.shrink();
+                                }
+                                // The chosen account's own icon, the field's one
+                                // icon; a bank while Unassigned.
+                                final icon =
+                                    (_accountId == null
+                                            ? null
+                                            : finance.accountById(_accountId!))
+                                        ?.icon ??
+                                    Icons.account_balance_outlined;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 16),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      if (_inSplit)
+                                        InputDecorator(
+                                          decoration: InputDecoration(
+                                            labelText: 'Account (optional)',
+                                            helperText: _kSplitLocked,
+                                            enabled: false,
+                                            prefixIcon: Icon(icon),
+                                          ),
+                                          child: Text(
+                                            _accountId == null
+                                                ? 'Unassigned'
+                                                : finance
+                                                          .accountById(
+                                                            _accountId!,
+                                                          )
+                                                          ?.displayName ??
+                                                      'Unassigned',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        )
+                                      else
+                                        AppDropdownField<String>(
+                                          label: 'Account (optional)',
+                                          icon: Icon(icon),
+                                          value: _accountId,
+                                          items: [
+                                            const PickerItem(
+                                              value: null,
+                                              label: 'Unassigned',
+                                            ),
+                                            for (final a in accounts)
+                                              PickerItem(
+                                                value: a.id,
+                                                label: a.displayName,
+                                                leading: Icon(a.icon, size: 18),
+                                              ),
+                                          ],
+                                          onChanged: (v) => setState(
+                                            () =>
+                                                _pickAccountByHand(finance, v),
+                                          ),
+                                        ),
+                                      ?_walletSwitch(finance),
+                                      ..._emiButton(context),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                            ..._whenField(context),
+                            const SizedBox(height: 16),
+                            TextFormField(
+                              controller: _noteCtrl,
+                              maxLines: 3,
+                              minLines: 1,
+                              decoration: const InputDecoration(
+                                labelText: 'Note (optional)',
+                                prefixIcon: Icon(Icons.notes),
+                              ),
+                              // Free text. The merchant is Paid to; on rows saved
+                              // before it existed, the note stands in.
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    for (final parts in [
+                      ?_splitFold(context, finance),
+                      ?_rewardsFold(context, finance),
+                      (
+                        fold: _Fold.extras,
+                        title: 'Tags, subscription, count in',
+                        value: _extrasValue(),
+                        body: [
+                          _tagField(context),
+                          const SizedBox(height: 16),
+                          ..._subscriptionField(context),
+                          _countInField(),
+                        ],
+                      ),
+                      ?_smsFold(context),
+                    ])
+                      _fold(context, parts),
+                  ],
                 ),
               ),
-              const SizedBox(height: 8),
-              ?_splitFold(context, finance),
-              ?_rewardsFold(context, finance),
-              _fold(
-                context,
-                _Fold.extras,
-                title: 'Tags, subscription, count in',
-                value: _extrasValue(),
-                body: [
-                  _tagField(context),
-                  const SizedBox(height: 16),
-                  ..._subscriptionField(context),
-                  _countInField(),
-                ],
-              ),
-              ?_smsFold(context),
-            ],
-          ),
-        ),
-      ),
+            ),
     );
   }
 }

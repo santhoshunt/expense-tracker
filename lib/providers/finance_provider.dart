@@ -8623,7 +8623,15 @@ class FinanceProvider extends ChangeNotifier {
   /// A part of a category split takes only a category [isSplitPartCategory]
   /// allows, so a money-in part never becomes a friend's repayment.
   /// Returns how many rows changed.
-  Future<int> setCategoryForMany(Set<String> ids, String categoryId) async {
+  ///
+  /// [looked] when the user answered for these rows one by one: each is no
+  /// longer new, and one made a transfer drops its payee, as a save of its
+  /// edit sheet does.
+  Future<int> setCategoryForMany(
+    Set<String> ids,
+    String categoryId, {
+    bool looked = false,
+  }) async {
     final cat = categoryById(categoryId);
     final catType = cat.type;
     final intoTransfer = isTransferCategory(categoryId);
@@ -8637,7 +8645,14 @@ class FinanceProvider extends ChangeNotifier {
       // Without the sanitizer, bulk-moving a split row into "To savings"
       // kept a stale share that resurfaced if the row later moved back.
       _transactions[i] = _sanitizeSplit(
-        t.movedTo(cat).copyWith(userCategorized: true, categoryGuessed: false),
+        t
+            .movedTo(cat)
+            .copyWith(
+              userCategorized: true,
+              categoryGuessed: false,
+              unseen: looked ? false : null,
+              payee: looked && intoTransfer ? '' : null,
+            ),
       );
       changed++;
     }

@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
 import '../models/favourite.dart';
+import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
+import '../screens/add_transaction_sheet.dart' show orderedCategories;
 import '../services/sms_parser.dart';
 import '../utils/format.dart';
 import '../utils/text_scale.dart';
@@ -10,6 +14,7 @@ import 'dispose_scope.dart';
 import 'editor_sheet.dart';
 import 'info_tip.dart';
 import 'one_field_dialog.dart';
+import 'undo_snackbar.dart';
 
 /// Asks [f]'s name and amount under [title]; an empty amount is typed each
 /// time.
@@ -37,12 +42,15 @@ Future<Favourite?> showFavouriteDialog(
     context,
     title: title,
     label: 'Name',
-    tip: const InfoTip(
+    tip: InfoTip(
       title: 'Favourites',
-      message:
-          'A favourite is a button above a new entry. A tap fills in its '
-          'category, payee, account, tags, note and amount; nothing is saved '
-          'until you tap Add.',
+      message: isNewLook(context)
+          ? 'A favourite is a button under the number keys of a new payment. '
+                'With an amount, a tap saves it at once. Without one, a tap '
+                'fills in the rest and you type the amount.'
+          : 'A favourite is a button above a new entry. A tap fills in its '
+                'category, payee, account, tags, note and amount; nothing is '
+                'saved until you tap Add.',
     ),
     keyboard: TextInputType.text,
     capitalization: TextCapitalization.sentences,
@@ -93,11 +101,105 @@ Future<Favourite?> showFavouriteDialog(
 }
 
 /// The favourites, each with Edit and Delete.
-Future<void> showFavouritesSheet(BuildContext context) =>
-    showEditorSheet<void>(context, builder: (_) => const _FavouritesList());
+Future<void> showFavouritesSheet(BuildContext context) => isNewLook(context)
+    ? Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const _FavouritesList(page: true),
+        ),
+      )
+    : showEditorSheet<void>(context, builder: (_) => const _FavouritesList());
 
 class _FavouritesList extends StatelessWidget {
-  const _FavouritesList();
+  /// The new look's page of them.
+  final bool page;
+
+  const _FavouritesList({this.page = false});
+
+  /// A favourite made here holds a category, a name and maybe an amount; the
+  /// rest comes with one saved from a payment.
+  Future<void> _add(BuildContext context) async {
+    final finance = context.read<FinanceProvider>();
+    if (finance.favourites.length >= kMaxFavourites) {
+      showAppToast(
+        context,
+        'You have $kMaxFavourites favourites, the most there can be. Delete '
+        'one first.',
+      );
+      return;
+    }
+    final category = await pickCategoryTile(
+      context,
+      title: 'What is it for?',
+      categories: orderedCategories(context, [
+        for (final c in allCategories)
+          if (c.type == TxType.expense &&
+              !c.isTransfer &&
+              !isToSortCategory(c.id))
+            c,
+      ]),
+    );
+    if (category == null || !context.mounted) return;
+    final made = await showFavouriteDialog(
+      context,
+      Favourite(
+        id: finance.newFavouriteId(),
+        name: '',
+        categoryId: category.id,
+        type: category.type,
+      ),
+      title: 'New favourite',
+    );
+    if (made != null) await finance.saveFavourite(made);
+  }
+
+  Widget _page(BuildContext context, List<Favourite> favourites) => LookPage(
+    title: 'Favourites',
+    actions: [LookButton('Add', onTap: () => _add(context))],
+    body: ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        LookSection(
+          title: 'One tap when adding',
+          children: [
+            if (favourites.isEmpty)
+              Text(
+                'No favourites yet. Add one here, or open a payment and pick '
+                'Save as favourite under More.',
+                style: TextStyle(
+                  fontSize: 16,
+                  color: LookColors.of(context).mute,
+                ),
+              ),
+            for (final f in favourites)
+              LookLine(
+                key: ValueKey('favourite-row-${f.id}'),
+                leading: CategoryMark(f.category),
+                title: f.name,
+                sub:
+                    '${f.category.label}, '
+                    '${f.amount == null ? 'amount typed each time' : fmtMoneyTidy(f.amount!)}',
+                onTap: () => _edit(context, f),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    LookButton(
+                      'Edit',
+                      spoken: 'Edit ${f.name}',
+                      onTap: () => _edit(context, f),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete ${f.name}',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _delete(context, f),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Future<void> _edit(BuildContext context, Favourite f) async {
     final finance = context.read<FinanceProvider>();
@@ -209,6 +311,7 @@ class _FavouritesList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final favourites = context.watch<FinanceProvider>().favourites;
+    if (page) return _page(context, favourites);
     return EditorSheetBody(
       title: 'Favourites',
       footerLabel: 'Done',

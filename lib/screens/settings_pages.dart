@@ -277,13 +277,16 @@ class _AppearancePage extends StatelessWidget {
             'Accent colour',
             style: Theme.of(context).textTheme.titleMedium,
           ),
-          tip: const InfoTip(
+          tip: InfoTip(
             title: 'Accent colour',
-            message:
-                'Colours buttons, highlights and selected items in light '
-                "and dark mode. Theme uses the current dark theme's "
-                'accent. Picking another dark theme later resets the '
-                "accent to that theme's.",
+            message: settings.isNewLook
+                ? 'Colours buttons and selected items in light and dark '
+                      'mode. Theme leaves them black and white. Picking '
+                      'another dark theme later goes back to Theme.'
+                : 'Colours buttons, highlights and selected items in light '
+                      "and dark mode. Theme uses the current dark theme's "
+                      'accent. Picking another dark theme later resets the '
+                      "accent to that theme's.",
           ),
         ),
         const SizedBox(height: 12),
@@ -308,7 +311,9 @@ class _AppearancePage extends StatelessWidget {
                 'phone. It uses the motion sensor, which needs no '
                 'permission, and stops while the app is locked, in the '
                 "background, or when Android's Remove animations is on.",
-            subtitle: 'Shift the background glow as you tilt the phone',
+            subtitle: settings.isNewLook
+                ? 'Only the Classic look has the glow'
+                : 'Shift the background glow as you tilt the phone',
             value: settings.tiltGlow,
             onChanged: (v) => context.read<SettingsProvider>().setTiltGlow(v),
           ),

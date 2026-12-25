@@ -35,6 +35,179 @@ double _textWidth(BuildContext context, String text, TextStyle? style) {
   );
 }
 
+/// What a payment's row says of [tx] beside its amount and category, the
+/// same in both looks. Read in build: it listens to the ledger.
+class TxRowFacts {
+  /// False on a wallet row left out of spending.
+  final bool counted;
+
+  /// A refund linked to its purchase: the purchase's date, merchant and
+  /// category label. Null otherwise, a refund whose link no longer holds
+  /// included.
+  final ({DateTime date, String? merchant, String category})? refundFor;
+
+  /// The amount is struck through: the purchase came back in full, or this
+  /// is the refund. The pair is money that went out and came back, neither
+  /// income nor spend.
+  final bool struck;
+
+  /// The merchant, or null where [title] is the category.
+  final String? rowTitle;
+  final String title;
+
+  /// The note's first line, where the title is not the note already.
+  final String? note;
+
+  /// One part of a payment split by category: "1 of 3".
+  final String? splitLabel;
+
+  /// "₹500 refunded · 4 Oct" on the purchase, "For 25 Sep purchase" on the
+  /// refund.
+  final String? refundLine;
+
+  /// The user's own part of a bill they split, where it counts.
+  final double? share;
+
+  const TxRowFacts._({
+    required this.counted,
+    required this.refundFor,
+    required this.struck,
+    required this.rowTitle,
+    required this.title,
+    required this.note,
+    required this.splitLabel,
+    required this.refundLine,
+    required this.share,
+  });
+
+  factory TxRowFacts.of(BuildContext context, Tx tx) {
+    final counted = context.select<FinanceProvider, bool>(
+      (f) => f.countsInTotals(tx),
+    );
+    final refundFor = context
+        .select<
+          FinanceProvider,
+          ({DateTime date, String? merchant, String category})?
+        >((f) {
+          if (!f.isLinkedRefund(tx)) return null;
+          final p = f.refundPurchaseOf(tx);
+          return p == null
+              ? null
+              : (
+                  date: p.date,
+                  merchant: f.merchantLabelFor(p),
+                  category: p.category.label,
+                );
+        });
+    // A purchase with refunds linked to it: how much came back and when
+    // the latest did.
+    final refunded = tx.type == TxType.expense
+        ? context.select<FinanceProvider, ({double sum, DateTime last})?>((f) {
+            final refunds = f.refundsOf(tx);
+            if (refunds.isEmpty) return null;
+            return (
+              sum: f.refundedFor(tx),
+              last: refunds
+                  .map((r) => r.date)
+                  .reduce((a, b) => a.isAfter(b) ? a : b),
+            );
+          })
+        : null;
+    final refundedInFull =
+        refunded != null && refunded.sum >= tx.amount - 0.005;
+    // Merchant first: the alias, the alert's merchant, Paid to or the note;
+    // the category when the row names none. A linked refund leads with what
+    // it refunds instead: the merchant of either row, else the purchase's
+    // category, always after "Refund · ".
+    final refundMerchant =
+        refundFor?.merchant ??
+        (refundFor == null
+            ? null
+            : context.select<FinanceProvider, String?>(
+                (f) => f.merchantLabelFor(tx),
+              ));
+    final rowTitle = refundFor == null
+        ? context.select<FinanceProvider, String?>((f) => f.rowTitleFor(tx))
+        : null;
+    final noteText = tx.note.split('\n').first.trim();
+    final splitAt = tx.splitId == null
+        ? null
+        : context.select<FinanceProvider, (int, int)>((f) {
+            final parts = f.splitPartsOf(tx);
+            return (parts.indexWhere((p) => p.id == tx.id) + 1, parts.length);
+          });
+    // Days only: the time would crowd the line.
+    String day(DateTime d) => fmtDateCompact(DateTime(d.year, d.month, d.day));
+    return TxRowFacts._(
+      counted: counted,
+      refundFor: refundFor,
+      struck: refundedInFull || refundFor != null,
+      rowTitle: rowTitle,
+      title: refundFor != null
+          ? 'Refund · ${refundMerchant ?? refundFor.category}'
+          : rowTitle ?? tx.category.label,
+      note: noteText.isNotEmpty && noteText != rowTitle ? noteText : null,
+      splitLabel: splitAt == null ? null : '${splitAt.$1} of ${splitAt.$2}',
+      refundLine: refundFor != null
+          ? 'For ${day(refundFor.date)} purchase'
+          : refunded == null
+          ? null
+          : refundedInFull
+          ? 'Refunded in full · ${day(refunded.last)}'
+          : '${fmtMoney(refunded.sum)} refunded · ${day(refunded.last)}',
+      // Expense rows outside the transfers only, the one place a share
+      // means anything. Not on an uncounted wallet row: no share of it
+      // counts.
+      share:
+          tx.isSplit &&
+              counted &&
+              tx.type == TxType.expense &&
+              !isTransferCategory(tx.categoryId)
+          ? tx.myShare
+          : null,
+    );
+  }
+}
+
+/// "₹2,200 to get back · Arun, Priya" (or "Settled · …") on a split that
+/// names its people and on money lent; "You owe ₹500 · Arun" on money
+/// borrowed, and "You owe ₹500 · Arun paid" on what someone else paid;
+/// "from Arun" on a repayment and "to Arun" on a pay back. On a loan or
+/// pay back with no name, that it counts toward nobody. Null otherwise.
+String? txPeopleLine(BuildContext context, Tx tx) {
+  final borrowed = tx.categoryId == kBorrowedCategoryId;
+  final paidBack = tx.categoryId == kPaidBackCategoryId;
+  if (tx.repaidBy case final name?) {
+    return '${paidBack ? 'to' : 'from'} $name';
+  }
+  if (paidBack || (borrowed && tx.owedTo == null)) return 'No person named';
+  // Only a bill's people count: a row moved to income or a transfer by a
+  // path that hasn't cleaned it yet shows nothing.
+  if (!borrowed &&
+      !tx.isLent &&
+      !tx.isFriendPaid &&
+      (!tx.tracksPeople ||
+          tx.type != TxType.expense ||
+          isTransferCategory(tx.categoryId))) {
+    return null;
+  }
+  // The figure leads, so a long list of names cuts off first.
+  final names = tx.isFriendPaid
+      ? '${tx.person} paid'
+      : tx.person ?? tx.people.map((p) => p.name).join(', ');
+  // Balances cover confirmed rows only; a pending bill shows its full
+  // friends' part until it is confirmed.
+  final owed = tx.pending
+      ? (tx.isSplit ? tx.frontedAmount : tx.amount)
+      : context.select<FinanceProvider, double>((f) => f.billOwed(tx.id));
+  if (owed <= 0) return 'Settled · $names';
+  // A loan is one name, so it drops the ".00" to show more of it.
+  return borrowed || tx.isFriendPaid
+      ? 'You owe ${fmtMoneyTidy(owed)} · $names'
+      : '${tx.isLent ? fmtMoneyTidy(owed) : fmtMoney(owed)} to get back · '
+            '$names';
+}
+
 class TransactionTile extends StatelessWidget {
   final Tx tx;
 
@@ -73,45 +246,6 @@ class TransactionTile extends StatelessWidget {
     this.showDate = true,
     this.matchNote,
   });
-
-  /// "₹2,200 to get back · Arun, Priya" (or "Settled · …") on a split that
-  /// names its people and on money lent; "You owe ₹500 · Arun" on money
-  /// borrowed, and "You owe ₹500 · Arun paid" on what someone else paid;
-  /// "from Arun" on a repayment and "to Arun" on a pay back. On a loan or
-  /// pay back with no name, that it counts toward nobody. Null otherwise.
-  String? _peopleLine(BuildContext context) {
-    final borrowed = tx.categoryId == kBorrowedCategoryId;
-    final paidBack = tx.categoryId == kPaidBackCategoryId;
-    if (tx.repaidBy case final name?) {
-      return '${paidBack ? 'to' : 'from'} $name';
-    }
-    if (paidBack || (borrowed && tx.owedTo == null)) return 'No person named';
-    // Only a bill's people count: a row moved to income or a transfer by a
-    // path that hasn't cleaned it yet shows nothing.
-    if (!borrowed &&
-        !tx.isLent &&
-        !tx.isFriendPaid &&
-        (!tx.tracksPeople ||
-            tx.type != TxType.expense ||
-            isTransferCategory(tx.categoryId))) {
-      return null;
-    }
-    // The figure leads, so a long list of names cuts off first.
-    final names = tx.isFriendPaid
-        ? '${tx.person} paid'
-        : tx.person ?? tx.people.map((p) => p.name).join(', ');
-    // Balances cover confirmed rows only; a pending bill shows its full
-    // friends' part until it is confirmed.
-    final owed = tx.pending
-        ? (tx.isSplit ? tx.frontedAmount : tx.amount)
-        : context.select<FinanceProvider, double>((f) => f.billOwed(tx.id));
-    if (owed <= 0) return 'Settled · $names';
-    // A loan is one name, so it drops the ".00" to show more of it.
-    return borrowed || tx.isFriendPaid
-        ? 'You owe ${fmtMoneyTidy(owed)} · $names'
-        : '${tx.isLent ? fmtMoneyTidy(owed) : fmtMoney(owed)} to get back · '
-              '$names';
-  }
 
   /// Line two's text: [base] (the category and any note the title did not
   /// use), then the search's [reason] after " · ".
@@ -269,48 +403,23 @@ class TransactionTile extends StatelessWidget {
     final isIncome = tx.type == TxType.income;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    // A wallet row left out of spending reads muted, like a note.
-    final counted = context.select<FinanceProvider, bool>(
-      (f) => f.countsInTotals(tx),
+    // Merchant first; line two carries the category and any note the title
+    // did not use. A wallet row left out of spending reads muted, like a
+    // note.
+    final TxRowFacts(
+      :counted,
+      :refundFor,
+      :struck,
+      :rowTitle,
+      :title,
+      note: extraNote,
+      :splitLabel,
+      :refundLine,
+      :share,
+    ) = TxRowFacts.of(
+      context,
+      tx,
     );
-    // A refund linked to its purchase: the purchase's date, merchant and
-    // category label. Null otherwise, a refund whose link no longer holds
-    // included.
-    final refundFor = context
-        .select<
-          FinanceProvider,
-          ({DateTime date, String? merchant, String category})?
-        >((f) {
-          if (!f.isLinkedRefund(tx)) return null;
-          final p = f.refundPurchaseOf(tx);
-          return p == null
-              ? null
-              : (
-                  date: p.date,
-                  merchant: f.merchantLabelFor(p),
-                  category: p.category.label,
-                );
-        });
-    // A purchase with refunds linked to it: how much came back and when
-    // the latest did.
-    final refunded = tx.type == TxType.expense
-        ? context.select<FinanceProvider, ({double sum, DateTime last})?>((f) {
-            final refunds = f.refundsOf(tx);
-            if (refunds.isEmpty) return null;
-            return (
-              sum: f.refundedFor(tx),
-              last: refunds
-                  .map((r) => r.date)
-                  .reduce((a, b) => a.isAfter(b) ? a : b),
-            );
-          })
-        : null;
-    // Refunded in full: the purchase no longer counts, so its amount is
-    // muted and struck through, as is every linked refund: the pair is
-    // money that went out and came back, neither income nor spend.
-    final refundedInFull =
-        refunded != null && refunded.sum >= tx.amount - 0.005;
-    final struck = refundedInFull || refundFor != null;
     // Money in green, money out red; a transfer plain, as it is neither,
     // and an uncounted row muted.
     final amountColor = struck
@@ -322,28 +431,6 @@ class TransactionTile extends StatelessWidget {
             counted: counted,
           );
 
-    // Merchant first: the alias, the alert's merchant, Paid to or the note;
-    // the category when the row names none. Line two carries the category
-    // and any note the title did not use. A linked refund leads with what it
-    // refunds instead: the merchant of either row, else the purchase's
-    // category, always after "Refund · ".
-    final refundMerchant =
-        refundFor?.merchant ??
-        (refundFor == null
-            ? null
-            : context.select<FinanceProvider, String?>(
-                (f) => f.merchantLabelFor(tx),
-              ));
-    final rowTitle = refundFor == null
-        ? context.select<FinanceProvider, String?>((f) => f.rowTitleFor(tx))
-        : null;
-    final title = refundFor != null
-        ? 'Refund · ${refundMerchant ?? refundFor.category}'
-        : rowTitle ?? cat.label;
-    final noteText = tx.note.split('\n').first.trim();
-    final extraNote = noteText.isNotEmpty && noteText != rowTitle
-        ? noteText
-        : null;
     // A category the import guessed, or To sort, goes in an outlined pill.
     // Where the title is the category already, the pill does not repeat it:
     // a guess says only "Guessed", and To sort needs nothing more.
@@ -358,16 +445,6 @@ class TransactionTile extends StatelessWidget {
     final pillBorder = toSort
         ? AppColors.of(context).orange
         : accentTextColor(context);
-    // One part of a payment split by category: "1 of 3".
-    final splitAt = tx.splitId == null
-        ? null
-        : context.select<FinanceProvider, (int, int)>((f) {
-            final parts = f.splitPartsOf(tx);
-            return (parts.indexWhere((p) => p.id == tx.id) + 1, parts.length);
-          });
-    final splitLabel = splitAt == null
-        ? null
-        : '${splitAt.$1} of ${splitAt.$2}';
     final String? baseSecond = refundFor != null || pillLabel != null
         ? extraNote
         : rowTitle == null
@@ -376,17 +453,6 @@ class TransactionTile extends StatelessWidget {
     // The search's reason ends line two, kept whole while the rest of the
     // line ellipsizes (see _lineText).
     final extra = matchNote;
-    // The refund line under line two: "₹500 refunded · 4 Oct" on the
-    // purchase, "For 25 Sep purchase" on the refund. Days only: the time
-    // would crowd the line.
-    String day(DateTime d) => fmtDateCompact(DateTime(d.year, d.month, d.day));
-    final String? refundLine = refundFor != null
-        ? 'For ${day(refundFor.date)} purchase'
-        : refunded == null
-        ? null
-        : refundedInFull
-        ? 'Refunded in full · ${day(refunded.last)}'
-        : '${fmtMoney(refunded.sum)} refunded · ${day(refunded.last)}';
     // The line under the amount: the date, compact (no year) as the list
     // already groups under month headers. Under a day header only the time
     // is new, and a midnight row has none.
@@ -443,17 +509,11 @@ class TransactionTile extends StatelessWidget {
         ),
         // Group split: the full amount above mirrors the bank debit; this
         // line shows what actually counts as the user's own spend.
-        // Expense rows outside the transfers only, the one place a share
-        // means anything. Not on an uncounted wallet row: no share of it
-        // counts.
-        if (tx.isSplit &&
-            counted &&
-            tx.type == TxType.expense &&
-            !isTransferCategory(tx.categoryId))
+        if (share != null)
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              'your share ${fmtMoney(tx.myShare!)}',
+              'your share ${fmtMoney(share)}',
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
@@ -604,7 +664,7 @@ class TransactionTile extends StatelessWidget {
                       ),
                     // Who owes what on a split, or who paid back on a
                     // repayment.
-                    if (_peopleLine(context) case final line?)
+                    if (txPeopleLine(context, tx) case final line?)
                       Text(
                         line,
                         // One name wraps, so neither it nor the figure is

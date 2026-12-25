@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'look/look_theme.dart';
 import 'providers/finance_provider.dart';
 import 'providers/settings_provider.dart';
 import 'screens/home_screen.dart';
@@ -10,7 +11,6 @@ import 'services/drive_backup_service.dart';
 import 'services/launch_actions.dart';
 import 'services/notification_service.dart';
 import 'services/sms_import_service.dart';
-import 'utils/app_theme.dart';
 import 'widgets/glow_tilt.dart';
 import 'widgets/import_wait_screen.dart';
 import 'widgets/keyboard_unfocus.dart';
@@ -45,7 +45,12 @@ Future<void> main() async {
   await LaunchActions.instance.init(
     coldNotificationPayload: NotificationService.instance.launchPayload,
   );
-  runApp(ExpenseTrackerApp(importWait: importWait));
+  runApp(
+    ExpenseTrackerApp(
+      importWait: importWait,
+      startTheme: importWait?.theme ?? await readStartTheme(),
+    ),
+  );
 }
 
 /// The headless engine's entry point (SmsImportWorker.kt): loads the
@@ -95,9 +100,14 @@ class ExpenseTrackerApp extends StatelessWidget {
   /// and [_Root] keeps showing that screen until the app has loaded.
   final ImportWait? importWait;
 
-  const ExpenseTrackerApp({super.key, this.importWait});
+  /// The stored theme, read before the first frame; it stands in the same
+  /// way on every other start, so no other look or mode shows first.
+  final StartTheme? startTheme;
 
-  StartTheme? _start(SettingsProvider s) => s.loaded ? null : importWait?.theme;
+  const ExpenseTrackerApp({super.key, this.importWait, this.startTheme});
+
+  StartTheme _theme(SettingsProvider s) =>
+      s.loaded ? s.theme : importWait?.theme ?? startTheme ?? s.theme;
 
   @override
   Widget build(BuildContext context) {
@@ -113,16 +123,9 @@ class ExpenseTrackerApp extends StatelessWidget {
         builder: (context, settings, _) => MaterialApp(
           title: 'Expense Tracker',
           debugShowCheckedModeBanner: false,
-          theme: buildAppTheme(
-            brightness: Brightness.light,
-            accent: _start(settings)?.accent ?? settings.accent,
-          ),
-          darkTheme: buildAppTheme(
-            brightness: Brightness.dark,
-            accent: _start(settings)?.accent ?? settings.accent,
-            palette: _start(settings)?.palette ?? settings.palette,
-          ),
-          themeMode: _start(settings)?.mode ?? settings.mode,
+          theme: appThemeFor(_theme(settings), Brightness.light),
+          darkTheme: appThemeFor(_theme(settings), Brightness.dark),
+          themeMode: _theme(settings).mode,
           // Mode/accent changes cross-fade instead of snapping.
           themeAnimationDuration: const Duration(milliseconds: 400),
           themeAnimationCurve: Curves.easeOutCubic,

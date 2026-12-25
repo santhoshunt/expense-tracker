@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/payment_row.dart';
 import '../models/account.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -22,6 +27,8 @@ import 'info_tip.dart';
 import 'section_label.dart';
 import 'undo_snackbar.dart';
 
+part '../look/review_page.dart';
+
 /// True while a review sheet is open: a second call (a notification tapped
 /// twice, the icon and a launch action together) does nothing.
 bool _reviewSheetOpen = false;
@@ -38,13 +45,21 @@ Future<void> showReviewSheet(BuildContext context) async {
   // there, since the sheet's own closes with it.
   final host = ScaffoldMessenger.of(context);
   try {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (_) => _ReviewSheet(host: host),
-    );
+    if (isNewLook(context)) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => _ReviewSheet(host: host, page: true),
+        ),
+      );
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (_) => _ReviewSheet(host: host),
+      );
+    }
   } catch (_) {
     _reviewSheetOpen = false;
     rethrow;
@@ -60,10 +75,17 @@ typedef _OfferUndo =
       AppToastTone tone,
     });
 
+/// Runs an answer given anywhere on the sheet ([_ReviewSheetState._answer]).
+void _answerOn(BuildContext context, FutureOr<void> Function() run) =>
+    context.findAncestorStateOfType<_ReviewSheetState>()!._answer(run);
+
 class _ReviewSheet extends StatefulWidget {
   final ScaffoldMessengerState host;
 
-  const _ReviewSheet({required this.host});
+  /// The new look's page, whose rows are answered with a tap on a category.
+  final bool page;
+
+  const _ReviewSheet({required this.host, this.page = false});
 
   @override
   State<_ReviewSheet> createState() => _ReviewSheetState();
@@ -93,8 +115,29 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     _host = widget.host;
   }
 
+  /// Set while an answer on the new look's page is being saved, and for
+  /// [_answerRest] after.
+  bool _answering = false;
+  Timer? _rested;
+  static const _answerRest = Duration(milliseconds: 300);
+
+  /// Runs an answer. On the new look's page one at a time: the rows move up
+  /// as one is answered, so a second tap would file the next payment, and
+  /// two answers to one row would leave an Undo for only one of them.
+  Future<void> _answer(FutureOr<void> Function() run) async {
+    if (!widget.page) return run();
+    if (_answering) return;
+    _answering = true;
+    try {
+      await run();
+    } finally {
+      if (mounted) _rested = Timer(_answerRest, () => _answering = false);
+    }
+  }
+
   @override
   void dispose() {
+    _rested?.cancel();
     // Here, not after showReviewSheet's await: removeRoute never completes
     // that future.
     _reviewSheetOpen = false;
@@ -131,6 +174,8 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     if (route == null || !route.isActive) return;
     final navigator = Navigator.of(context);
     if (route.isCurrent) {
+      // The tap that gave the last answer may have a second behind it.
+      if (widget.page) holdTaps(navigator);
       navigator.pop();
     } else {
       navigator.removeRoute(route);
@@ -275,6 +320,19 @@ class _ReviewSheetState extends State<_ReviewSheet> {
         : q.reviewCount == 0
         ? spamLine
         : ['${q.reviewCount} to review', ?spamLine].join(' · ');
+    const tip = InfoTip(
+      title: 'Imported from SMS',
+      message:
+          'These imports need a look: the app was not sure of '
+          'their account, category or whether they are a '
+          'transfer. They count once you confirm them. Other '
+          'imports already count and show as new in the list.',
+      link: InfoLink(
+        prompt: 'Imports classified wrong?',
+        label: 'Set up transaction rules',
+        onTap: goCockpitRules,
+      ),
+    );
 
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(AppSpace.card, 0, 4, 4),
@@ -290,19 +348,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
                 InfoLabel(
                   icon: true,
                   label: Text('Imported from SMS', style: text.titleMedium),
-                  tip: const InfoTip(
-                    title: 'Imported from SMS',
-                    message:
-                        'These imports need a look: the app was not sure of '
-                        'their account, category or whether they are a '
-                        'transfer. They count once you confirm them. Other '
-                        'imports already count and show as new in the list.',
-                    link: InfoLink(
-                      prompt: 'Imports classified wrong?',
-                      label: 'Set up transaction rules',
-                      onTap: goCockpitRules,
-                    ),
-                  ),
+                  tip: tip,
                 ),
                 if (subtitle != null)
                   Text(
@@ -325,7 +371,8 @@ class _ReviewSheetState extends State<_ReviewSheet> {
 
     // The batch bar sits in a SafeArea; without it (spam or suggestions
     // only, or nothing) the list keeps clear of the system nav bar itself.
-    final navInset = q.pending.isEmpty
+    // The new look's page does that for every list.
+    final navInset = q.pending.isEmpty && !widget.page
         ? MediaQuery.viewPaddingOf(context).bottom
         : 0.0;
     final Widget body;
@@ -335,7 +382,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     } else if (q.isEmpty) {
       final canImport = AppNav.instance.canImportSms;
       // Scrollable so the empty state survives a short sheet at large text.
-      body = Center(
+      final empty = Center(
         child: SingleChildScrollView(
           padding: EdgeInsets.only(bottom: navInset),
           child: EmptyState(
@@ -351,13 +398,31 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           ),
         ),
       );
+      if (widget.page) {
+        body = ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [empty, const _AddedByItself()],
+        );
+      } else {
+        body = empty;
+      }
     } else {
       // The rows waiting for one reason, newest first.
+      // In the new look, a category answers a row; with many waiting, one
+      // line of them each.
+      _RowAnswers? answers(HoldReason reason) => !widget.page
+          ? null
+          : reason == HoldReason.duplicate
+          ? _RowAnswers.keepOrDrop
+          : q.reviewCount > 3
+          ? _RowAnswers.fewTiles
+          : _RowAnswers.tiles;
       List<Widget> rows(HoldReason reason) => [
         for (final tx in q.held[reason] ?? const <Tx>[])
           _ReviewRow(
             tx: tx,
             sameRef: q.sameRefAs[tx.id],
+            answers: answers(reason),
             offerUndo: _offerUndo,
           ),
       ];
@@ -374,7 +439,8 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             count: items.length,
             onConfirm: confirm == null
                 ? null
-                : () => _confirmGroup(q.held[confirm] ?? const []),
+                : () =>
+                      _answer(() => _confirmGroup(q.held[confirm] ?? const [])),
           ),
           ...items,
         ],
@@ -394,7 +460,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           _GroupHeader(
             name: 'Closed accounts',
             count: held.length,
-            onConfirm: () => _confirmGroup(held),
+            onConfirm: () => _answer(() => _confirmGroup(held)),
           ),
           Padding(
             // Level with the group header's label (16 plus SectionLabel's 4).
@@ -409,6 +475,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             _ReviewRow(
               tx: tx,
               accountName: _finance.accountForKey(tx.acctKey)?.displayName,
+              answers: answers(HoldReason.closedAccount),
               offerUndo: _offerUndo,
             ),
           Padding(
@@ -420,7 +487,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
               children: [
                 for (final a in closed.values)
                   TextButton(
-                    onPressed: () => _reopen(a),
+                    onPressed: () => _answer(() => _reopen(a)),
                     child: Text('Reopen ${a.displayName}'),
                   ),
               ],
@@ -479,7 +546,54 @@ class _ReviewSheetState extends State<_ReviewSheet> {
               onToggle: () => setState(() => _spamOpen = !_spamOpen),
               offerUndo: _offerUndo,
             ),
+          if (widget.page) ...[
+            if (q.pending.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                child: LookButton(
+                  'Discard all',
+                  onTap: () => _answer(() => _discardAll(q.pending.length)),
+                ),
+              ),
+            const _AddedByItself(),
+          ],
         ],
+      );
+    }
+
+    if (widget.page) {
+      return ScaffoldMessenger(
+        key: _messengerKey,
+        child: LookPage(
+          title: 'To review',
+          actions: [
+            if (q.pending.isNotEmpty)
+              LookButton(
+                'Confirm all',
+                onTap: () => _answer(() => _confirmAll(q.pending.length)),
+              ),
+          ],
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (subtitle != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: InfoLabel(
+                    icon: true,
+                    label: Text(
+                      subtitle,
+                      style: text.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    tip: tip,
+                  ),
+                ),
+              Expanded(child: body),
+            ],
+          ),
+        ),
       );
     }
 
@@ -552,6 +666,7 @@ class _GroupHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) return _lookHeader();
     final large = isLargeTextScale(context);
     // On two lines the count stays with the name's last word: the break
     // falls inside the name ("No account / number · 1").
@@ -743,7 +858,7 @@ class _AtmSuggestionRow extends StatelessWidget {
       dismissLabel: 'Keep as spending',
       onDismiss: () {
         final before = tx;
-        finance.confirmTransaction(before.id);
+        final saved = finance.confirmTransaction(before.id);
         // Imports that counted once this one was confirmed go back too.
         final released = finance.takeReleased();
         offerUndo(
@@ -752,6 +867,7 @@ class _AtmSuggestionRow extends StatelessWidget {
           icon: Icons.done_all,
           tone: AppToastTone.success,
         );
+        return saved;
       },
       acceptLabel: 'Move',
       onAccept: () async {
@@ -783,9 +899,9 @@ class _SuggestionCard extends StatelessWidget {
   final String kind;
   final List<({String label, Tx tx})> sides;
   final String dismissLabel;
-  final VoidCallback onDismiss;
+  final FutureOr<void> Function() onDismiss;
   final String acceptLabel;
-  final VoidCallback onAccept;
+  final FutureOr<void> Function() onAccept;
 
   const _SuggestionCard({
     required this.icon,
@@ -894,7 +1010,7 @@ class _SuggestionCard extends StatelessWidget {
                   ),
                   tapTargetSize: MaterialTapTargetSize.padded,
                 ),
-                onPressed: onDismiss,
+                onPressed: () => _answerOn(context, onDismiss),
                 child: Text(dismissLabel),
               ),
               FilledButton.tonal(
@@ -903,7 +1019,7 @@ class _SuggestionCard extends StatelessWidget {
                   minimumSize: const Size(56, 32),
                   tapTargetSize: MaterialTapTargetSize.padded,
                 ),
-                onPressed: onAccept,
+                onPressed: () => _answerOn(context, onAccept),
                 child: Text(acceptLabel),
               ),
             ],
@@ -942,6 +1058,8 @@ class _SpamFold extends StatelessWidget {
     );
     // The warning lives on the outline and icon, not a pink fill under text.
     return Card(
+      // The new look's buttons inside are in a card's own colour.
+      color: isNewLook(context) ? LookColors.of(context).bg : null,
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.card),
@@ -1034,7 +1152,12 @@ class _SpamFold extends StatelessWidget {
                   ),
                 ),
                 for (final tx in suspects)
-                  _ReviewRow(tx: tx, spam: true, offerUndo: offerUndo),
+                  _ReviewRow(
+                    tx: tx,
+                    spam: true,
+                    answers: isNewLook(context) ? _RowAnswers.keepOrDrop : null,
+                    offerUndo: offerUndo,
+                  ),
               ],
             ),
           ),
@@ -1066,12 +1189,16 @@ class _ReviewRow extends StatelessWidget {
   final String? accountName;
   final _OfferUndo offerUndo;
 
+  /// How the new look's page answers it; null in Classic.
+  final _RowAnswers? answers;
+
   const _ReviewRow({
     required this.tx,
     required this.offerUndo,
     this.spam = false,
     this.sameRef,
     this.accountName,
+    this.answers,
   });
 
   /// "the sender" part of a toast: the SMS sender, or "SMS".
@@ -1123,6 +1250,15 @@ class _ReviewRow extends StatelessWidget {
       maxLines: 3,
     );
     final sameRef = this.sameRef;
+    // A split payment at its total, as its alert gave it.
+    final sameRefText = sameRef == null
+        ? null
+        : 'Same bank reference as '
+              '${fmtMoneyTidy(finance.splitTotalOf(sameRef))} on '
+              '${_sameRefDay(sameRef.date)}';
+    if (answers case final answers?) {
+      return _lookRow(context, answers, title, sameRefText);
+    }
     final warn = AppColors.of(context).orange;
     final tile = ListTile(
       dense: true,
@@ -1157,14 +1293,7 @@ class _ReviewRow extends StatelessWidget {
                         alignment: PlaceholderAlignment.middle,
                         child: Icon(Icons.content_copy, size: 14, color: warn),
                       ),
-                      TextSpan(
-                        text:
-                            ' Same bank reference as '
-                            // A split payment at its total, as its alert
-                            // gave it.
-                            '${fmtMoneyTidy(finance.splitTotalOf(sameRef))} on '
-                            '${_sameRefDay(sameRef.date)}',
-                      ),
+                      TextSpan(text: ' $sameRefText'),
                     ],
                   ),
                   style: TextStyle(color: warn),
@@ -1198,39 +1327,44 @@ class _ReviewRow extends StatelessWidget {
           Icons.check_circle_outline,
           color: AppColors.of(context).green,
         ),
-        // Symmetric with Discard below: Undo puts the captured pending copy
-        // back in review, with the imports that counted once it was
-        // confirmed.
-        onPressed: () {
-          final finance = context.read<FinanceProvider>();
-          final confirmed = tx;
-          finance.confirmTransaction(confirmed.id);
-          final released = finance.takeReleased();
-          offerUndo(
-            'Confirmed ${fmtMoney(confirmed.amount)} from $_from',
-            () => finance.restoreEditedTransactions([confirmed, ...released]),
-            icon: Icons.done_all,
-            tone: AppToastTone.success,
-          );
-        },
+        onPressed: () => _confirm(context),
       ),
       IconButton(
         tooltip: 'Discard',
         icon: const Icon(Icons.cancel_outlined),
-        onPressed: () {
-          final finance = context.read<FinanceProvider>();
-          final discarded = tx;
-          finance.deleteTransaction(discarded.id);
-          // Restoring keeps pending: true, so the row returns to review
-          // rather than silently joining the ledger.
-          offerUndo(
-            'Discarded ${fmtMoney(discarded.amount)} from $_from',
-            () => finance.restoreTransaction(discarded),
-            icon: Icons.block,
-            tone: AppToastTone.removal,
-          );
-        },
+        onPressed: () => _discard(context),
       ),
     ],
   );
+
+  // Symmetric with Discard below: Undo puts the captured pending copy back
+  // in review, with the imports that counted once it was confirmed.
+  Future<void> _confirm(BuildContext context) {
+    final finance = context.read<FinanceProvider>();
+    final confirmed = tx;
+    final saved = finance.confirmTransaction(confirmed.id);
+    final released = finance.takeReleased();
+    offerUndo(
+      'Confirmed ${fmtMoney(confirmed.amount)} from $_from',
+      () => finance.restoreEditedTransactions([confirmed, ...released]),
+      icon: Icons.done_all,
+      tone: AppToastTone.success,
+    );
+    return saved;
+  }
+
+  Future<void> _discard(BuildContext context) {
+    final finance = context.read<FinanceProvider>();
+    final discarded = tx;
+    final saved = finance.deleteTransaction(discarded.id);
+    // Restoring keeps pending: true, so the row returns to review rather
+    // than silently joining the ledger.
+    offerUndo(
+      'Discarded ${fmtMoney(discarded.amount)} from $_from',
+      () => finance.restoreTransaction(discarded),
+      icon: Icons.block,
+      tone: AppToastTone.removal,
+    );
+    return saved;
+  }
 }

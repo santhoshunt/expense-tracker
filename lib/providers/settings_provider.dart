@@ -77,7 +77,12 @@ enum AppLook {
 
 /// The theme settings, read before the provider loads
 /// ([SettingsProvider.startTheme]).
-typedef StartTheme = ({ThemeMode mode, Color accent, AppPalette palette});
+typedef StartTheme = ({
+  ThemeMode mode,
+  Color accent,
+  AppPalette palette,
+  AppLook look,
+});
 
 /// App preferences: theme mode, dark palette + accent colour, SMS
 /// auto-import cadence and monthly budget alerts.
@@ -108,6 +113,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kHideIncome = 'hide_income_v1';
   static const _kTiltGlow = 'tilt_glow_v1';
   static const _kLook = 'look_v1';
+  static const _kLastAddAccount = 'last_add_account_v1';
   static const _kDismissedPairs = 'pair_dismissed_v1';
   static const _kIgnoredGaps = 'gap_ignored_v1';
   static const _kCategoryOrder = 'category_order_v1';
@@ -167,6 +173,7 @@ class SettingsProvider extends ChangeNotifier {
   bool _hideIncome = false;
   bool _tiltGlow = true;
   AppLook _look = AppLook.classic;
+  String? _lastAddAccount;
   CategoryOrder _categoryOrder = CategoryOrder.mostUsed;
   CategorySort _categorySort = CategorySort.biggestChange;
   YearStart _yearStart = YearStart.january;
@@ -246,6 +253,17 @@ class SettingsProvider extends ChangeNotifier {
   /// Which look Home wears. Per device, like the tilt glow: backups leave
   /// it out.
   AppLook get look => _look;
+
+  /// Every look but Classic: what a page asks before it draws the new way.
+  bool get isNewLook => _look != AppLook.classic;
+
+  /// The theme as chosen now, as [startTheme] reads it before the load.
+  StartTheme get theme =>
+      (mode: _mode, accent: _accent, palette: _palette, look: _look);
+
+  /// The account the last payment typed in was saved on, chosen again on the
+  /// new look's next one; null for none. Per device: backups leave it out.
+  String? get lastAddAccount => _lastAddAccount;
 
   /// Transfer-pair suggestions the user rejected ("Not a transfer"), keyed
   /// by pairSuggestionKey (two row ids). Backed up: the judgement is about
@@ -335,6 +353,12 @@ class SettingsProvider extends ChangeNotifier {
       mode: mode,
       accent: migrated ? accent : _migrateAccent(accent, palette),
       palette: palette,
+      look: tryRead(
+        () =>
+            AppLook.values.asNameMap()[stored[_kLook] as String?] ??
+            AppLook.classic,
+        AppLook.classic,
+      ),
     );
   }
 
@@ -431,6 +455,7 @@ class SettingsProvider extends ChangeNotifier {
           AppLook.classic,
       AppLook.classic,
     );
+    _lastAddAccount = tryRead(() => prefs.getString(_kLastAddAccount), null);
     _dismissedPairs = tryRead(
       () => (prefs.getStringList(_kDismissedPairs) ?? const []).toSet(),
       <String>{},
@@ -973,6 +998,19 @@ class SettingsProvider extends ChangeNotifier {
     _look = look;
     notifyListeners();
     await _persistPref(_kLook, (p) => p.setString(_kLook, look.name));
+  }
+
+  /// Nothing on screen shows it until the next payment opens, so no one is
+  /// told.
+  Future<void> setLastAddAccount(String? id) async {
+    if (id == _lastAddAccount) return;
+    _lastAddAccount = id;
+    await _persistPref(
+      _kLastAddAccount,
+      (p) => id == null
+          ? p.remove(_kLastAddAccount)
+          : p.setString(_kLastAddAccount, id),
+    );
   }
 
   Future<void> setAutoImport(AutoImportFrequency frequency) async {

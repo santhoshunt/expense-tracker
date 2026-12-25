@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart' show CategoryMark;
 import '../models/transaction.dart';
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
@@ -31,6 +33,14 @@ class CategoryTileIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (watchNewLook(context)) {
+      return CategoryMark(
+        category,
+        size: size,
+        checked: selected ? true : null,
+        icon: icon,
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final glyphSize = size / 2;
     // One timing for every selection change, so the fill and the icon swap
