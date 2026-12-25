@@ -101,28 +101,12 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
   /// all data removes the record with no signal, so a ledger change still
   /// reads it, but without re-reading every stored key.
   Future<void> _reload({bool fromStorage = false}) async {
-    final health = await ImportHealth.load(fromStorage: fromStorage);
-    var lastScan = await ImportHealth.lastScan();
-    // With Read SMS revoked the marker stops, and silence measured to it
-    // would never grow: that is the case the warning's advice names, so
-    // count to today instead.
-    if (lastScan != null && !await _smsReadable()) lastScan = DateTime.now();
+    final (health, lastScan) = await loadImportHealth(fromStorage: fromStorage);
     if (!mounted) return;
     setState(() {
       _health = health;
       _lastScan = lastScan;
     });
-  }
-
-  static Future<bool> _smsReadable() async {
-    final source = SmsSource();
-    if (!source.isSupported) return true;
-    try {
-      return await source.hasPermission();
-    } catch (_) {
-      // No platform answer (tests, a plugin hiccup): assume nothing changed.
-      return true;
-    }
   }
 
   Future<void> _dismiss(List<ImportWarning> warnings) async {
@@ -183,12 +167,8 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final first = warnings.first;
-    final bank = bankLabel(first.bank);
     final one = first.count == 1;
-    final title = first.kind == ImportWarningKind.unreadable
-        ? '${first.count} $bank ${one ? 'alert' : 'alerts'} in '
-              '$kUnreadWindowDays days could not be read'
-        : 'No $bank alerts since ${fmtDate(first.since)}';
+    final title = importWarningTitle(first);
     final detail = first.kind != ImportWarningKind.unreadable
         ? 'It usually sends one every ${first.usualGapDays} '
               '${first.usualGapDays == 1 ? 'day' : 'days'}. Check SMS '
@@ -259,6 +239,43 @@ class _ImportHealthBannerState extends State<ImportHealthBanner>
   }
 }
 
+/// The import record, and how far the inbox was read: what the warnings are
+/// built from, for the banner and the money map's review tile.
+Future<(ImportHealthState, DateTime?)> loadImportHealth({
+  bool fromStorage = false,
+}) async {
+  final health = await ImportHealth.load(fromStorage: fromStorage);
+  final lastScan = await ImportHealth.lastScan();
+  // With Read SMS revoked the marker stops, and silence measured to it
+  // would never grow: that is the case the warning's advice names, so
+  // count to today instead.
+  return (
+    health,
+    lastScan == null || await _smsReadable() ? lastScan : DateTime.now(),
+  );
+}
+
+Future<bool> _smsReadable() async {
+  final source = SmsSource();
+  if (!source.isSupported) return true;
+  try {
+    return await source.hasPermission();
+  } catch (_) {
+    // No platform answer (tests, a plugin hiccup): assume nothing changed.
+    return true;
+  }
+}
+
+/// A warning in one line: its card's heading.
+String importWarningTitle(ImportWarning w) => switch (w.kind) {
+  ImportWarningKind.unreadable =>
+    '${w.count} ${bankLabel(w.bank)} ${w.count == 1 ? 'alert' : 'alerts'} in '
+        '$kUnreadWindowDays days could not be read',
+  ImportWarningKind.silent =>
+    'No ${bankLabel(w.bank)} alerts since ${fmtDate(w.since)}',
+  ImportWarningKind.unknownSender => 'New bank sender: ${w.bank}',
+};
+
 /// Readable bank alerts skipped because the app does not know their DLT
 /// sender: each payment (date, account, amount), then Import from it, which
 /// scans again from the first one, or Not a bank, never asked again.
@@ -304,7 +321,7 @@ class _UnknownSenderCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'New bank sender: $code',
+                      importWarningTitle(warning),
                       style: text.titleMedium,
                     ),
                   ),

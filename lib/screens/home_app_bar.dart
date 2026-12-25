@@ -148,7 +148,12 @@ class HomeMenu extends StatelessWidget {
   /// The shown home tab (a kHomeTab* index).
   final int tab;
 
-  const HomeMenu({super.key, required this.tab});
+  /// Brings the page the entries belong to in front, when something else
+  /// shows in its place: the new look's map, over the Dashboard. It gets an
+  /// entry of its own, Details, and runs before one that changes the page.
+  final VoidCallback? onDetails;
+
+  const HomeMenu({super.key, required this.tab, this.onDetails});
 
   /// One 44dp row. The height is a minimum, so the row grows with large
   /// text. The menu sizes itself to its widest row's own width, rounded up
@@ -195,11 +200,24 @@ class HomeMenu extends StatelessWidget {
       // button itself shows nothing that changes, so it listens to nothing.
       itemBuilder: (_) {
         final page = AppNav.instance.pageMenu.actionsFor(tab);
+        final details = onDetails;
         return [
           if (page.isNotEmpty) ...[
             const _MenuSectionLabel('This page'),
+            if (details != null)
+              _item(Icons.dashboard_outlined, 'Details', details),
             for (final a in page)
-              _item(a.icon, a.label, a.onTap, trailing: a.trailing),
+              _item(
+                a.icon,
+                a.label,
+                details == null || !a.showsPage
+                    ? a.onTap
+                    : () {
+                        details();
+                        a.onTap();
+                      },
+                trailing: a.trailing,
+              ),
             const PopupMenuDivider(),
           ],
           const _MenuSectionLabel('App'),

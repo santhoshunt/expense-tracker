@@ -74,6 +74,10 @@ class DueBill {
   /// Monthly budget's bills ([emiChargesDue]), a bill's charges the app
   /// records itself on its date.
   final String? emiPlanId;
+
+  /// The card's account id on a card's own bill, which only the money map
+  /// lists here: no budget counts one.
+  final String? cardId;
   const DueBill({
     required this.due,
     required this.label,
@@ -81,6 +85,7 @@ class DueBill {
     this.patternKey,
     this.reminderId,
     this.emiPlanId,
+    this.cardId,
   });
 }
 

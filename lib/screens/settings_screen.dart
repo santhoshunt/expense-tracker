@@ -8,6 +8,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../look/look_colors.dart';
+import '../models/transaction.dart' show categoryById;
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/app_icon_service.dart';

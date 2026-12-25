@@ -11,7 +11,9 @@ import 'update_banner.dart';
 /// mounted (the hidden ones offstage), so each keeps watching for its own
 /// news.
 class NoticeStack extends StatefulWidget {
-  const NoticeStack({super.key});
+  /// Starts on the import warning, for a visit opened to answer it.
+  final bool importFirst;
+  const NoticeStack({super.key, this.importFirst = false});
 
   @override
   State<NoticeStack> createState() => _NoticeStackState();
@@ -20,7 +22,15 @@ class NoticeStack extends StatefulWidget {
 class _NoticeStackState extends State<NoticeStack> {
   /// The notice paged to: 0 the update, 1 the import warning, 2 a missing
   /// payment. Its place in the pager moves as others come and go.
-  int _chosen = 0;
+  late int _chosen = widget.importFirst ? 1 : 0;
+
+  @override
+  void didUpdateWidget(NoticeStack old) {
+    super.didUpdateWidget(old);
+    if (widget.importFirst != old.importFirst) {
+      _chosen = widget.importFirst ? 1 : 0;
+    }
+  }
 
   /// A gap is asked about once its alert is 2 hours old, which nothing
   /// announces: coming back to the app looks again.

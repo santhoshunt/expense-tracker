@@ -54,8 +54,137 @@ class _PageHeading extends StatelessWidget {
   );
 }
 
-/// Theme, dark theme, accent colour, the tilt glow, the app icon and the
-/// month the year starts in.
+/// One look to pick, over a small drawing of the first tab in it: a card
+/// and rows for Classic, blocks for New.
+class _LookTile extends StatelessWidget {
+  final AppLook look;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _LookTile({
+    required this.look,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = LookColors.of(context);
+    Widget box(Color color, {double? height, double radius = 3}) => Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+    // Drawn with the categories' own colours, as the map draws them.
+    Widget block(String id, int flex) =>
+        Expanded(flex: flex, child: box(blockColor(categoryById(id).color)));
+    Widget row(List<Widget> blocks) => Row(
+      spacing: 2,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: blocks,
+    );
+    final preview = switch (look) {
+      AppLook.classic => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 4,
+        children: [
+          Container(
+            height: 26,
+            padding: const EdgeInsets.fromLTRB(6, 5, 30, 5),
+            decoration: BoxDecoration(
+              color: scheme.surface,
+              border: Border.all(color: scheme.outlineVariant),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                box(scheme.onSurfaceVariant, height: 4),
+                box(scheme.onSurface, height: 5),
+              ],
+            ),
+          ),
+          for (var i = 0; i < 3; i++) box(scheme.outlineVariant, height: 8),
+        ],
+      ),
+      AppLook.map => Column(
+        spacing: 2,
+        children: [
+          Expanded(
+            flex: 5,
+            child: row([block('shopping', 5), block('food', 4)]),
+          ),
+          Expanded(
+            flex: 4,
+            child: row([
+              block('bills', 3),
+              block('transport', 2),
+              block('health', 2),
+            ]),
+          ),
+          Expanded(
+            flex: 4,
+            child: Container(
+              decoration: BoxDecoration(
+                color: colors.hatch,
+                border: Border.all(color: colors.line),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          ),
+        ],
+      ),
+    };
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${look.label} look',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 96,
+              height: 84,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: look == AppLook.map
+                    ? colors.bg
+                    : theme.scaffoldBackgroundColor,
+                borderRadius: BorderRadius.circular(AppRadius.card),
+                border: Border.all(
+                  color: selected ? scheme.primary : scheme.outlineVariant,
+                  width: selected ? 2.5 : 1,
+                ),
+              ),
+              child: preview,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              look.label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                color: selected ? scheme.onSurface : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Look, theme, dark theme, accent colour, the tilt glow, the app icon and
+/// the month the year starts in.
 class _AppearancePage extends StatelessWidget {
   const _AppearancePage();
 
@@ -68,6 +197,30 @@ class _AppearancePage extends StatelessWidget {
     return SettingsGroupPage(
       title: 'Appearance',
       children: [
+        _PageHeading(
+          label: Text('Look', style: Theme.of(context).textTheme.titleMedium),
+          tip: const InfoTip(
+            title: 'Look',
+            message:
+                'New opens on this month as blocks, one per category, sized '
+                'by what it spent. The dashboard is one tap away, on the '
+                'month name. Classic opens on the dashboard.',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            for (final l in AppLook.values)
+              _LookTile(
+                look: l,
+                selected: l == settings.look,
+                onTap: () => context.read<SettingsProvider>().setLook(l),
+              ),
+          ],
+        ),
+        const SizedBox(height: 24),
         _PageHeading(
           label: Text('Theme', style: Theme.of(context).textTheme.titleMedium),
           tip: const InfoTip(
@@ -421,8 +574,8 @@ class _BackupDataPage extends StatelessWidget {
                 'Uploads a backup file to the Expense Tracker Backups '
                 'folder in your Google Drive. It holds transactions, '
                 'accounts, rules, categories, budgets and most settings, '
-                'but not SMS text, app lock, the app icon, the tilt glow '
-                'or this schedule. Each phone keeps its newest 7 backups; '
+                'but not SMS text, app lock, the look, the app icon, the tilt '
+                'glow or this schedule. Each phone keeps its newest 7 backups; '
                 'older ones are deleted. To restore, use Data, Import, From '
                 'Google Drive.',
           ),

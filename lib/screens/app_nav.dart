@@ -85,11 +85,16 @@ class PageMenuAction {
   final String label;
   final VoidCallback onTap;
   final Widget? trailing;
+
+  /// It changes the page itself (Year view), so the page has to be in front
+  /// to see it: on the new look's map the menu opens the dashboard first.
+  final bool showsPage;
   const PageMenuAction({
     required this.icon,
     required this.label,
     required this.onTap,
     this.trailing,
+    this.showsPage = false,
   });
 }
 
@@ -169,6 +174,7 @@ class AppNav {
   void Function(DateTime week)? _showWeeklyDigest;
   VoidCallback? _showBigBills;
   VoidCallback? _endHeatmapVisit;
+  void Function(DateTime month)? _showMonth;
 
   void attachHome(
     Object owner, {
@@ -225,6 +231,7 @@ class AppNav {
     required void Function(DateTime week) showWeeklyDigest,
     required VoidCallback showBigBills,
     required VoidCallback endHeatmapVisit,
+    void Function(DateTime month)? showMonth,
   }) {
     _dashboardOwner = owner;
     _showRecap = showRecap;
@@ -233,6 +240,7 @@ class AppNav {
     _showWeeklyDigest = showWeeklyDigest;
     _showBigBills = showBigBills;
     _endHeatmapVisit = endHeatmapVisit;
+    _showMonth = showMonth;
   }
 
   void detachDashboard(Object owner) {
@@ -244,7 +252,12 @@ class AppNav {
     _showWeeklyDigest = null;
     _showBigBills = null;
     _endHeatmapVisit = null;
+    _showMonth = null;
   }
+
+  /// The Dashboard on [month] in Month view, on a page that has a month:
+  /// the new look keeps it on the map's month while the map is in front.
+  void showDashboardMonth(DateTime month) => _showMonth?.call(month);
 
   /// Ends the visit a Spending heatmap widget's tap opened, so the heatmap
   /// shows the stored choice again: on any other launch action, on leaving

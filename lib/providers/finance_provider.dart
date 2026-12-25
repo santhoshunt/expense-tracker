@@ -321,8 +321,9 @@ class _Derived {
 
   /// Totals for part of a month, keyed `'<monthKey>|<throughDay>'` — the
   /// day-aligned spending comparisons ask for "August as far as the 17th".
-  /// Only the live month's window lands here; a complete month short-circuits
-  /// to [months], so this stays small however far back the user browses.
+  /// A complete month short-circuits to [months]. Playing a month on the
+  /// money map adds one entry per day before its last, kept until the next
+  /// ledger change.
   final Map<String, _MonthTotals> partialMonths = {};
   final Map<String, _AccountFigures> accountFigures = {};
   _MonthTotals? allTime;

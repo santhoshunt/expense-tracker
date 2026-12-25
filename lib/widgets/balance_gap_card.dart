@@ -19,6 +19,11 @@ List<BalanceGap> watchBalanceGaps(BuildContext context) {
   );
 }
 
+/// A gap in one line: its card's heading.
+String balanceGapTitle(BalanceGap gap) => gap.isOut
+    ? '${fmtMoneyTidy(gap.amount)} not accounted for'
+    : '${fmtMoneyTidy(gap.amount)} more than expected';
+
 /// The Overview's missing payment notice: the newest of [gaps], and See all
 /// when there are more. Empty with none.
 class BalanceGapNotice extends StatelessWidget {
@@ -33,7 +38,7 @@ class BalanceGapNotice extends StatelessWidget {
       extra: gaps.length == 1
           ? null
           : TextButton(
-              onPressed: () => _showGapsSheet(context),
+              onPressed: () => showGapsSheet(context),
               child: Text('See all (${gaps.length})'),
             ),
     );
@@ -42,7 +47,7 @@ class BalanceGapNotice extends StatelessWidget {
 
 /// Every open gap, a card each. It stays open once the last is answered:
 /// that one's Undo shows on it.
-Future<void> _showGapsSheet(BuildContext context) => showEditorSheet<void>(
+Future<void> showGapsSheet(BuildContext context) => showEditorSheet<void>(
   context,
   builder: (_) => Builder(
     builder: (context) {
@@ -140,9 +145,7 @@ class _GapCard extends StatelessWidget {
                       // Level with the 48dp tip; more lines grow downwards.
                       padding: const EdgeInsets.only(top: 12, bottom: 4),
                       child: Text(
-                        gap.isOut
-                            ? '${fmtMoneyTidy(gap.amount)} not accounted for'
-                            : '${fmtMoneyTidy(gap.amount)} more than expected',
+                        balanceGapTitle(gap),
                         style: text.titleMedium,
                       ),
                     ),

@@ -65,6 +65,16 @@ enum YearStart {
   final int month;
 }
 
+/// How Home looks: the dashboard and its bar, or this month drawn as a map
+/// of blocks (lib/look), with the dashboard one tap away.
+enum AppLook {
+  classic('Classic'),
+  map('New');
+
+  final String label;
+  const AppLook(this.label);
+}
+
 /// The theme settings, read before the provider loads
 /// ([SettingsProvider.startTheme]).
 typedef StartTheme = ({ThemeMode mode, Color accent, AppPalette palette});
@@ -97,6 +107,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kAppLock = 'app_lock_enabled_v1';
   static const _kHideIncome = 'hide_income_v1';
   static const _kTiltGlow = 'tilt_glow_v1';
+  static const _kLook = 'look_v1';
   static const _kDismissedPairs = 'pair_dismissed_v1';
   static const _kIgnoredGaps = 'gap_ignored_v1';
   static const _kCategoryOrder = 'category_order_v1';
@@ -155,6 +166,7 @@ class SettingsProvider extends ChangeNotifier {
   bool _appLock = false;
   bool _hideIncome = false;
   bool _tiltGlow = true;
+  AppLook _look = AppLook.classic;
   CategoryOrder _categoryOrder = CategoryOrder.mostUsed;
   CategorySort _categorySort = CategorySort.biggestChange;
   YearStart _yearStart = YearStart.january;
@@ -230,6 +242,10 @@ class SettingsProvider extends ChangeNotifier {
   /// The screen glow drifts with the phone's tilt. Per device, like the app
   /// lock: backups leave it out.
   bool get tiltGlow => _tiltGlow;
+
+  /// Which look Home wears. Per device, like the tilt glow: backups leave
+  /// it out.
+  AppLook get look => _look;
 
   /// Transfer-pair suggestions the user rejected ("Not a transfer"), keyed
   /// by pairSuggestionKey (two row ids). Backed up: the judgement is about
@@ -409,6 +425,12 @@ class SettingsProvider extends ChangeNotifier {
     _appLock = tryRead(() => prefs.getBool(_kAppLock) ?? false, false);
     _hideIncome = tryRead(() => prefs.getBool(_kHideIncome) ?? false, false);
     _tiltGlow = tryRead(() => prefs.getBool(_kTiltGlow) ?? true, true);
+    _look = tryRead(
+      () =>
+          AppLook.values.asNameMap()[prefs.getString(_kLook)] ??
+          AppLook.classic,
+      AppLook.classic,
+    );
     _dismissedPairs = tryRead(
       () => (prefs.getStringList(_kDismissedPairs) ?? const []).toSet(),
       <String>{},
@@ -944,6 +966,13 @@ class SettingsProvider extends ChangeNotifier {
     _tiltGlow = enabled;
     notifyListeners();
     await _persistPref(_kTiltGlow, (p) => p.setBool(_kTiltGlow, enabled));
+  }
+
+  Future<void> setLook(AppLook look) async {
+    if (look == _look) return;
+    _look = look;
+    notifyListeners();
+    await _persistPref(_kLook, (p) => p.setString(_kLook, look.name));
   }
 
   Future<void> setAutoImport(AutoImportFrequency frequency) async {

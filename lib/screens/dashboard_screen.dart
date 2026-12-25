@@ -502,6 +502,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ])
       s: GlobalKey(),
   };
+  final GlobalKey _noticesKey = GlobalKey();
 
   /// The heatmap choice a Spending heatmap widget's tap shows for this
   /// visit, in place of the stored one, which it leaves alone; '' is All
@@ -509,6 +510,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   /// Dashboard tab, on a pick in the pill, or with any other launch action
   /// ([AppNav.endHeatmapVisit]).
   String? _heatmapVisit;
+
+  /// The money map's "Not importing" opened this visit: the notices start on
+  /// that one. Ends with the heatmap's visit ([AppNav.endHeatmapVisit]).
+  bool _importVisit = false;
 
   /// Where a home-screen widget lands: [section]'s page on this month,
   /// its fold opened for this visit (any on Trends, Ahead and Breakdown),
@@ -523,6 +528,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _yearMode = false;
       // Another widget's tap ends the heatmap widget's visit.
       _heatmapVisit = heatmapFilter;
+      _importVisit = section == DashboardSection.week;
     });
     _setView(switch (section.page) {
       DashboardPage.overview => DashboardView.overview,
@@ -557,7 +563,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         () => _jumpingTo = null,
       );
     }
-    final key = _sectionKeys[section];
+    // This week, asked for by the money map only, stands for the Overview's
+    // top, where its notices are.
+    final key = section == DashboardSection.week
+        ? _noticesKey
+        : _sectionKeys[section];
     if (key == null) return;
     void reveal({required bool retry}) {
       final slot = key.currentContext;
@@ -959,11 +969,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
       showWeeklyDigest: _showWeeklyDigest,
       showBigBills: _showBigBills,
       endHeatmapVisit: () {
-        if (mounted && _heatmapVisit != null) {
-          setState(() => _heatmapVisit = null);
+        if (mounted && (_heatmapVisit != null || _importVisit)) {
+          setState(() {
+            _heatmapVisit = null;
+            _importVisit = false;
+          });
         }
       },
+      showMonth: _showMonth,
     );
+  }
+
+  /// The new look's map moved to [month] or opens this page on it: Month
+  /// view of that month, and off Ahead, which has no month to show.
+  void _showMonth(DateTime month) {
+    if (!mounted) return;
+    setState(() {
+      _month = month;
+      _yearMode = false;
+    });
+    // At once, not a slide: the page is out of sight or just appearing.
+    if (_view == DashboardView.ahead && _pageCtrl.hasClients) {
+      _pageCtrl.jumpToPage(DashboardView.overview.index);
+    }
   }
 
   /// The Big bills ahead sheet, as the Ahead tab's card opens it: from the Big
@@ -1259,6 +1287,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             label: _yearMode ? 'Month view' : 'Year view',
             // Month is the default; nothing is persisted.
             onTap: () => setState(() => _yearMode = !_yearMode),
+            showsPage: true,
             // Its own tap: the tip opens over the menu, pointing at the "i",
             // and the view stays as it is. A menu row is one node for a
             // screen reader, so the tip is also the row's custom action.
@@ -1397,7 +1426,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final header = <Widget>[
         // A newer release, offered by the launch check, and a bank whose
         // alerts stopped importing: one at a time; empty when neither.
-        const NoticeStack(),
+        NoticeStack(key: _noticesKey, importFirst: _importVisit),
         // First-run: the landing tab used to greet a new user with ₹0.00
         // everywhere and no hint of what to do next.
         // The floating button adds; the card offers the import.
@@ -4030,15 +4059,8 @@ class _BudgetCard extends StatelessWidget {
     final String verdict;
     final bool over;
     if (s != null) {
-      final r = s.remainingAfterToday;
-      over = r < 0;
-      verdict = over
-          ? (s.billsDue > 0
-                ? '${fmtMoneyWhole(-r)} over once these bills are paid'
-                : '${fmtMoneyWhole(-r)} over the cap')
-          : (s.billsDue > 0
-                ? '${fmtMoneyWhole(r)} left after these bills'
-                : '${fmtMoneyWhole(r)} left');
+      over = s.over;
+      verdict = budgetVerdict(s);
     } else {
       final r = cap - confirmed - waiting;
       over = r < 0;
@@ -4104,6 +4126,20 @@ class _BudgetCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What the cap leaves this month once the bills due are paid, in words:
+/// the Monthly budget card's verdict, and the money map's line when only
+/// payments to review change it.
+String budgetVerdict(SafeToSpend s) {
+  final r = s.remainingAfterToday;
+  return s.over
+      ? (s.billsDue > 0
+            ? '${fmtMoneyWhole(-r)} over once these bills are paid'
+            : '${fmtMoneyWhole(-r)} over the cap')
+      : (s.billsDue > 0
+            ? '${fmtMoneyWhole(r)} left after these bills'
+            : '${fmtMoneyWhole(r)} left');
 }
 
 /// The three ways [_BudgetStackBar] draws a part, and its legend swatch.
@@ -4398,8 +4434,8 @@ DateTime Function() billsDueClock = DateTime.now;
 /// marked here keeps an Undo while its mark is still the current one; the
 /// total below is the unpaid rows'. A reminder's later row keeps its Paid
 /// off while an earlier date of it is still owed: a paid mark covers every
-/// month up to its own.
-@visibleForTesting
+/// month up to its own. The money map also lists the cards' own bills
+/// ([DueBill.cardId]) and reminders with no amount.
 Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
   final finance = context.read<FinanceProvider>();
   final now = billsDueClock();
@@ -4422,6 +4458,11 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
     if (key != null) {
       final through = DateTime.tryParse(finance.patternPaidThrough(key) ?? '');
       return through != null && !b.due.isAfter(through);
+    }
+    final card = b.cardId;
+    if (card != null) {
+      final through = finance.accountById(card)?.billPaidMonth ?? '';
+      return through.compareTo(monthKey(b.due)) >= 0;
     }
     final r = reminderOf(b);
     return r != null && reminderOccurrenceDone(r, b.due);
@@ -4449,6 +4490,16 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
       return (
         current: () => finance.patternPaidThrough(key) == marked,
         run: () => finance.restorePatternPaid(key, before, marked: marked),
+      );
+    }
+    final card = b.cardId;
+    if (card != null) {
+      final before = finance.accountById(card)?.billPaidMonth;
+      finance.markCardBillPaid(card, b.due);
+      return (
+        current: () =>
+            finance.accountById(card)?.billPaidMonth == monthKey(b.due),
+        run: () => finance.setCardBillPaidMonth(card, before),
       );
     }
     final r = reminderOf(b);
@@ -4483,6 +4534,8 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
           }
           final last = bills.length - 1;
           final emi = bills.any((b) => b.emiPlanId != null);
+          // Only the money map lists card bills here.
+          final cards = bills.any((b) => b.cardId != null);
           return SafeArea(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -4501,7 +4554,8 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
                       InfoTip(
                         title: 'Due this month',
                         message:
-                            'Reminders not yet paid, and regular payments the '
+                            '${cards ? 'Card bills, reminders' : 'Reminders'} '
+                            'not yet paid, and regular payments the '
                             'app has spotted in your history, due by '
                             '${fmtDateCompact(lastDay)} or up to a week '
                             'overdue. Paid one already? Tap Paid: it stops '
@@ -4514,7 +4568,10 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    emi
+                    cards
+                        ? 'Every unpaid bill due by '
+                              '${fmtDateCompact(lastDay)}.'
+                        : emi
                         ? 'Reminders, regular payments and card EMI charges '
                               'due by ${fmtDateCompact(lastDay)}.'
                         : 'Reminders and regular payments due by '
@@ -4631,7 +4688,11 @@ class _BillDueRow extends StatelessWidget {
                 'Expected ${fmtDateCompact(b.due)}, not seen yet',
               (false, false) => 'Expected ${fmtDateCompact(b.due)}',
             },
-            reminder ? 'reminder' : 'regular payment',
+            b.cardId != null
+                ? 'card bill'
+                : reminder
+                ? 'reminder'
+                : 'regular payment',
           ]);
     final nameStyle = paid ? TextStyle(color: scheme.onSurfaceVariant) : null;
     return Padding(
@@ -4655,7 +4716,8 @@ class _BillDueRow extends StatelessWidget {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    fmtMoneyWhole(b.amount),
+                    // A reminder saved without one, from the money map.
+                    b.amount == 0 ? '' : fmtMoneyWhole(b.amount),
                     style: paid
                         ? TextStyle(
                             color: scheme.onSurfaceVariant,
