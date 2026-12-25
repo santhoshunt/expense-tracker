@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/see_saw.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../utils/app_theme.dart';
@@ -12,9 +15,12 @@ import '../widgets/fold_section.dart';
 import '../widgets/glossy.dart';
 import '../widgets/grouped_surface.dart';
 import '../widgets/info_tip.dart';
+import '../widgets/motion.dart' show motionDuration;
 import '../widgets/picker_sheet.dart';
 import '../widgets/undo_snackbar.dart';
 import 'add_transaction_sheet.dart';
+
+part '../look/people_page.dart';
 
 /// Who owes who: everyone the user split a bill with, lent to, borrowed
 /// from or was paid for by, each with one net figure in words. Repayments pay off the oldest
@@ -37,6 +43,11 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   /// Folded by default and per visit: settled people are history.
   bool _settledOpen = false;
+
+  void _toggleSettled() => setState(() => _settledOpen = !_settledOpen);
+
+  /// The new look's lists under the see-saw.
+  final GlobalKey _listsKey = GlobalKey();
 
   @override
   void initState() {
@@ -61,6 +72,12 @@ class _PeopleScreenState extends State<PeopleScreen> {
       for (final b in all)
         if (!active(b)) b,
     ];
+    if (watchNewLook(context)) {
+      return _peoplePage([
+        for (final b in all)
+          if (active(b)) b,
+      ], settled);
+    }
     final owed = finance.totalOwed;
     final youOwe = finance.totalYouOwe;
     final muted = Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -363,6 +380,13 @@ class _PersonTile extends StatelessWidget {
 /// or mark debts settled. Reads the balance live, so it follows every
 /// change made from inside it.
 Future<void> showPersonSheet(BuildContext context, String key) {
+  if (isNewLook(context)) {
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _PersonSheet(personKey: key, page: null),
+      ),
+    );
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -380,8 +404,9 @@ class _PersonSheet extends StatefulWidget {
   final String personKey;
 
   /// The page under the sheet: toasts and the add sheet open from it, since
-  /// the actions close this sheet first.
-  final BuildContext page;
+  /// the actions close this sheet first. Null on the new look's person page,
+  /// which stays open under them.
+  final BuildContext? page;
 
   const _PersonSheet({required this.personKey, required this.page});
 
@@ -389,23 +414,16 @@ class _PersonSheet extends StatefulWidget {
   State<_PersonSheet> createState() => _PersonSheetState();
 }
 
-class _PersonSheetState extends State<_PersonSheet> {
-  bool _settledOpen = false;
-
-  /// Closes this sheet and opens a new loan to or from [b], or with no
-  /// [categoryId] an expense they paid.
-  void _start(PersonBalance b, [String? categoryId]) {
-    Navigator.pop(context);
-    _startLoan(widget.page, categoryId, b.name);
-  }
+/// What can be done about a person's balance, over [page].
+class _PersonActions {
+  final BuildContext page;
+  const _PersonActions(this.page);
 
   /// Records money [b] paid back, or with [out] that the user paid them
   /// back, starting at the net while it is owed that way, else at what is
   /// open that way.
-  Future<void> _record(PersonBalance b, {bool out = false}) async {
-    final finance = context.read<FinanceProvider>();
-    final page = widget.page;
-    Navigator.pop(context);
+  Future<void> record(PersonBalance b, {bool out = false}) async {
+    final finance = page.read<FinanceProvider>();
     final net = out ? b.credit : b.owed;
     final near = net > 0
         ? net
@@ -439,13 +457,11 @@ class _PersonSheetState extends State<_PersonSheet> {
 
   /// Files a payment already here as a repayment from [b], or with [out] as
   /// one to them.
-  Future<void> _link(PersonBalance b, {required bool out}) async {
-    final finance = context.read<FinanceProvider>();
-    final page = widget.page;
+  Future<void> link(PersonBalance b, {required bool out}) async {
+    final finance = page.read<FinanceProvider>();
     // Closest to what is owed first: the first three lead.
     final near = out ? b.credit : b.owed;
     final candidates = finance.repaymentCandidates(near: near, out: out);
-    Navigator.pop(context);
     PickerItem<String> item(Tx t) => PickerItem(
       value: t.id,
       label: '${out ? '−' : '+'}${fmtMoney(t.amount)} · ${t.category.label}',
@@ -491,20 +507,30 @@ class _PersonSheetState extends State<_PersonSheet> {
 
   /// Marks [bill] settled, or lets go of what was paid [extra], or both on
   /// every line.
-  Future<void> _settle(PersonBalance b, {Tx? bill, bool extra = false}) async {
-    final finance = context.read<FinanceProvider>();
-    final page = widget.page;
-    // Closed first: the Undo toast shows on the page, under this sheet.
-    Navigator.pop(context);
+  Future<void> settle(PersonBalance b, {Tx? bill, bool extra = false}) async {
+    final finance = page.read<FinanceProvider>();
     final before = await finance.settleShares(
       b.name,
       billId: bill?.id,
       extraOnly: extra,
     );
     if (before.isEmpty || !page.mounted) return;
+    // Owed both ways, the row shows only the difference: New names both.
+    double left(List<ShareLeft> open) => open.fold(0.0, (s, e) => s + e.left);
+    final theirs = left(b.open) + b.paidExtraToThem;
+    final mine = left(b.mine) + b.paidExtra;
+    final both =
+        bill == null &&
+        !extra &&
+        theirs > 0.005 &&
+        mine > 0.005 &&
+        isNewLook(page);
     showUndoSnackBar(
       page,
-      extra
+      both
+          ? 'Settled ${fmtMoneyTidy(theirs)} ${b.name} owed you and '
+                '${fmtMoneyTidy(mine)} you owed ${b.name}'
+          : extra
           ? b.paidExtra > 0
                 ? 'Settled the extra ${b.name} paid'
                 : 'Settled the extra you paid ${b.name}'
@@ -517,6 +543,32 @@ class _PersonSheetState extends State<_PersonSheet> {
       icon: Icons.task_alt,
     );
   }
+}
+
+class _PersonSheetState extends State<_PersonSheet> {
+  bool _settledOpen = false;
+
+  /// Closes the sheet, not the page of the new look, before an action.
+  _PersonActions _closed() {
+    final page = widget.page;
+    if (page != null) Navigator.pop(context);
+    return _PersonActions(page ?? context);
+  }
+
+  /// Closes this sheet and opens a new loan to or from [b], or with no
+  /// [categoryId] an expense they paid.
+  void _start(PersonBalance b, [String? categoryId]) =>
+      _startLoan(_closed().page, categoryId, b.name);
+
+  Future<void> _record(PersonBalance b, {bool out = false}) =>
+      _closed().record(b, out: out);
+
+  Future<void> _link(PersonBalance b, {required bool out}) =>
+      _closed().link(b, out: out);
+
+  // Closed first: the Undo toast shows on the page, under this sheet.
+  Future<void> _settle(PersonBalance b, {Tx? bill, bool extra = false}) =>
+      _closed().settle(b, bill: bill, extra: extra);
 
   @override
   Widget build(BuildContext context) {
@@ -524,6 +576,7 @@ class _PersonSheetState extends State<_PersonSheet> {
     final b = finance.peopleBalances
         .where((p) => p.key == widget.personKey)
         .firstOrNull;
+    if (widget.page == null) return _personPage(finance, b);
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     if (b == null) {

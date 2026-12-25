@@ -12,6 +12,7 @@ import 'package:expense_tracker/providers/finance_provider.dart';
 import 'package:expense_tracker/providers/settings_provider.dart';
 import 'package:expense_tracker/screens/accounts_screen.dart';
 import 'package:expense_tracker/screens/app_nav.dart';
+import 'package:expense_tracker/screens/cockpit_tabs.dart';
 import 'package:expense_tracker/screens/dashboard_screen.dart';
 import 'package:expense_tracker/screens/home_screen.dart';
 import 'package:expense_tracker/screens/search_screen.dart';
@@ -323,16 +324,12 @@ void main() {
       expect(AppNav.instance.dashboardHeader.yearMode, isFalse);
     });
 
+    // Budgets and bills open pages of their own: new_look_money_test.dart.
     for (final action in const [
       LaunchAction.openRecap,
-      LaunchAction.openBudget,
-      LaunchAction.openBudgets,
       LaunchAction.openPace,
-      LaunchAction.openUpcoming,
       LaunchAction.openBreakdown,
-      LaunchAction.openBigBills,
       LaunchAction.openThisWeek,
-      LaunchAction.openAhead,
       LaunchAction.openHeatmap,
     ]) {
       testWidgets('${action.name} opens Details from the map', (tester) async {
@@ -511,9 +508,12 @@ void main() {
     // 9,000 less 250 spent, 90 waiting and 700 due.
     expect(find.text('₹7,960 left once budget bills are paid'), findsOneWidget);
     await tap(tester, find.text('left of ₹9,000 this month'));
-    expect(details, findsOneWidget);
-    // The card keeps its own words.
-    expect(find.text('₹7,960 left after these bills'), findsOneWidget);
+    // The monthly budget's own page says the same.
+    expect(details, findsNothing);
+    expect(find.byType(LookBudgetPage), findsOneWidget);
+    expect(find.text('₹7,960 left once budget bills are paid'), findsOneWidget);
+    await back(tester);
+    expect(map, findsOneWidget);
   });
 
   testWidgets('a stopped import opens the Overview at its notice', (

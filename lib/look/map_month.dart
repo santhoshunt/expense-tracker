@@ -8,19 +8,17 @@ import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../screens/app_nav.dart';
-import '../screens/dashboard_screen.dart' show budgetVerdict, showBillsDueSheet;
+import '../screens/cockpit_tabs.dart' show openLookBudget;
+import '../screens/dashboard_screen.dart' show showBillsDueSheet;
 import '../services/import_health.dart';
-import '../services/recurring_detector.dart';
-import '../services/reminder_schedule.dart';
 import '../services/safe_to_spend.dart';
 import '../services/subscriptions.dart' show hiddenListKey;
-import '../services/upcoming_items.dart';
-import '../utils/dates.dart';
 import '../utils/format.dart';
 import '../widgets/balance_breakdown.dart';
 import '../widgets/balance_gap_card.dart';
 import '../widgets/import_health_banner.dart';
 import '../widgets/motion.dart';
+import 'every_bill.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'map_layout.dart';
@@ -156,148 +154,12 @@ class _MapMonthState extends State<MapMonth> {
       // The bills do not depend on the cap, but without one there is no
       // answer at all.
       cap: cap > 0 ? cap : 1,
-      patterns: detectRecurringPatterns(
-        finance.countedTransactions,
-        now: now,
-        alias: finance.merchantAlias,
-        pinned: finance.subscriptionPins,
-      ),
+      patterns: regularPayments(finance, now),
       hidden: settings.hiddenUpcoming,
       now: now,
     )!;
     _safe = cap > 0 ? safe : null;
-    _bills = _everyBill(finance, safe.bills, now);
-  }
-
-  static List<String> _words(String name) => [
-    for (final w in name.toLowerCase().split(
-      RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true),
-    ))
-      if (w.isNotEmpty) w,
-  ];
-
-  /// Whether [name] is about a card but not about which: "Pay card bill".
-  static bool _generalCardName(String name) {
-    const general = {
-      'pay', 'paid', 'payment', 'payments', 'card', 'cards', 'credit', 'cc', //
-      'bill', 'bills', 'due', 'dues', 'monthly', 'my', 'the', 'of', 'for',
-    };
-    final words = _words(name);
-    return words.isNotEmpty && words.every(general.contains);
-  }
-
-  /// The budget's [counted] bills and those it leaves out: the cards' own,
-  /// reminders with no amount and reminders to move money. Soonest first,
-  /// so an overdue one leads.
-  static List<DueBill> _everyBill(
-    FinanceProvider finance,
-    List<DueBill> counted,
-    DateTime now,
-  ) {
-    final monthEnd = DateTime(now.year, now.month + 1, 0);
-    final cards = [
-      for (final u in buildUpcomingItems(
-        finance,
-        hits: const [],
-        hidden: const {},
-        now: now,
-      ))
-        // Muted: paid, or not billed yet.
-        if (u.card != null && !u.muted && !u.due.isAfter(monthEnd))
-          DueBill(
-            due: u.due,
-            label: u.label,
-            amount: u.amount!,
-            cardId: u.card!.id,
-          ),
-    ];
-    // A reminder about a card listed here, or whose bill is paid, is that
-    // bill again when due within 3 days of it. It says which card by name
-    // ("Quill card", not "Quill home loan"), or filed under Card bill, by
-    // nothing but general words. Any other name may be a card the app does
-    // not know: that one stays, since a bill shown twice beats one missed.
-    // One reminder for each bill.
-    final reminders = {for (final r in finance.reminders) r.id: r};
-    final open = [
-      for (final a in finance.openAccounts)
-        if (a.isCard) a,
-    ];
-    String padded(String name) => ' ${_words(name).join(' ')} ';
-    final taken = <String>{};
-    // Reminders whose card has an overdue bill listed: the card's next bill
-    // comes after it, so a later date of theirs is not due yet.
-    final overdue = <String>{};
-    bool cardsOwn(DueBill b) {
-      final r = reminders[b.reminderId];
-      if (r == null) return false;
-      if (overdue.contains(r.id)) return true;
-      final name = padded(r.name);
-      var named = [
-        for (final a in open)
-          if (_words(a.name).isNotEmpty &&
-              name.contains(padded(a.name)) &&
-              // One called just "Credit card" is in every card's name.
-              (!_generalCardName(a.name) || _generalCardName(r.name)))
-            a,
-      ];
-      // "Quill card 2" is not Quill card.
-      named = [
-        for (final a in named)
-          if (!named.any(
-            (o) =>
-                padded(o.name).length > padded(a.name).length &&
-                padded(o.name).contains(padded(a.name)),
-          ))
-            a,
-      ];
-      final filed = r.categoryId == kCardBillCategoryId;
-      if (named.isEmpty
-          ? !filed || !_generalCardName(r.name)
-          : !filed && !name.contains(' card ')) {
-        return false;
-      }
-      if (named.any((a) => a.dueDay == null)) return false;
-      for (final a in named.isEmpty ? open : named) {
-        if (a.dueDay == null) continue;
-        final due = nextMonthlyOccurrence(
-          a.dueDay!,
-          addCalendarDays(b.due, -3),
-        );
-        if (calendarDaysBetween(b.due, due) > 3) continue;
-        final listed = cards.any((c) => c.cardId == a.id && c.due == due);
-        if (!listed && (a.billPaidMonth ?? '').compareTo(monthKey(due)) < 0) {
-          continue;
-        }
-        if (!taken.add('${a.id} $due')) continue;
-        if (listed && calendarDaysBetween(due, now) > 0) overdue.add(r.id);
-        return true;
-      }
-      return false;
-    }
-
-    return [
-      ...cards,
-      for (final b in [
-        ...counted,
-        for (final r in finance.reminders)
-          if ((r.expectedAmount == null || isTransferCategory(r.categoryId)) &&
-              categoryById(r.categoryId, fallbackType: TxType.expense).type ==
-                  TxType.expense)
-            for (final due in reminderDueDatesBetween(
-              r,
-              addCalendarDays(now, -kReminderGraceDays),
-              monthEnd,
-            ))
-              if (!reminderOccurrenceDone(r, due))
-                DueBill(
-                  due: due,
-                  label: r.name,
-                  amount: r.expectedAmount ?? 0,
-                  reminderId: r.id,
-                ),
-      ])
-        if (!cardsOwn(b)) b,
-    ]..sort((a, b) => a.due.compareTo(b.due));
+    _bills = everyBillThisMonth(finance, safe.bills, now);
   }
 
   /// The Overview's import warnings, most urgent first, worked out again
@@ -505,21 +367,15 @@ class _MapMonthState extends State<MapMonth> {
       amount: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
       words: words,
       // The figure above counts neither what waits for review nor the bills
-      // due; the budget card's verdict counts both. "Budget bills": the
-      // tile below also counts the cards' own, which no budget does.
-      verdict: safe == null
-          ? null
-          : safe.billsDue > 0
-          ? '${fmtMoneyWhole(safe.remainingAfterToday.abs())} '
-                '${safe.over ? 'over' : 'left'} once budget bills are paid'
-          : waiting
-          ? '${budgetVerdict(safe)}, counting payments to review'
-          : null,
+      // due; the budget card's verdict counts both.
+      verdict: safe == null ? null : afterBills(safe),
       verdictOver: safe?.over ?? false,
       over: over,
-      // The cap has no sheet of its own: it is the field on Cockpit's
-      // Budgets tab. Once set, the dashboard's budget card has its parts.
-      onTap: () => cap > 0
+      // Drawn alone, outside the new look, the tile has the dashboard's card
+      // and Cockpit's field.
+      onTap: () => isNewLook(context)
+          ? openLookBudget(context, month: month)
+          : cap > 0
           ? widget.onOpenDetails(section: DashboardSection.monthlyBudget)
           : goCockpitBudgets(context),
     );
@@ -604,7 +460,11 @@ class _MapMonthState extends State<MapMonth> {
         words:
             '${late ? 'Overdue' : 'Next'}: ${next.label}, '
             '${fmtDayHeading(next.due, now: now)}',
-        onTap: () => showBillsDueSheet(context, bills),
+        // Bills lists the same ones first. Drawn alone, outside the new
+        // look, the tile opens them as a sheet.
+        onTap: () => isNewLook(context)
+            ? goBills(context)
+            : showBillsDueSheet(context, bills),
       );
     } else if (fresh && finance.reminders.isEmpty) {
       due = _Tile(
@@ -619,7 +479,9 @@ class _MapMonthState extends State<MapMonth> {
         title: 'No bills due',
         words: 'Nothing due in ${monthFormat.format(now)}',
         quiet: true,
-        onTap: () => widget.onOpenDetails(section: DashboardSection.projection),
+        onTap: () => isNewLook(context)
+            ? goBills(context)
+            : widget.onOpenDetails(section: DashboardSection.projection),
       );
     }
 

@@ -4,6 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:provider/provider.dart';
 
+import '../look/block_rows.dart';
+import '../look/day_page.dart';
+import '../look/every_bill.dart';
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/look_theme.dart' show kLookRadius;
 import '../models/account.dart';
 import '../models/dashboard_layout.dart' show kAheadDays;
 import '../models/emi_plan.dart';
@@ -13,20 +19,26 @@ import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
-import '../services/big_bills.dart' show reminderIsBigBill;
+import '../services/big_bills.dart' show buildBigBillsPlan, reminderIsBigBill;
+import '../services/forward_series.dart';
 import '../services/recurring_detector.dart';
 import '../services/reminder_schedule.dart';
+import '../services/safe_to_spend.dart';
 import '../services/subscriptions.dart';
-import '../services/upcoming_items.dart' show hitMarkedPaid;
+import '../services/upcoming_items.dart';
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
+import '../utils/dates.dart';
 import '../utils/format.dart';
+import '../widgets/ahead_projection.dart' show billOpens;
+import '../widgets/big_bills_sheet.dart' show BigBillsStrip;
 import '../widgets/budget_dialog.dart';
 import '../widgets/emi_plan_editor.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/fold_section.dart';
 import '../widgets/info_tip.dart';
 import '../widgets/link_pill.dart';
+import '../widgets/one_field_dialog.dart';
 import '../widgets/picker_sheet.dart';
 import '../widgets/rename_merchant_dialog.dart';
 import '../widgets/reminder_editor_dialog.dart';
@@ -35,8 +47,19 @@ import '../widgets/tag_editor_dialog.dart';
 import '../utils/text_scale.dart';
 import '../widgets/glossy.dart';
 import '../widgets/undo_snackbar.dart';
+import 'accounts_screen.dart' show showLookAccount;
 import 'app_nav.dart';
+import 'dashboard_screen.dart'
+    show
+        BillMarks,
+        BillUndo,
+        markCardUnpaid,
+        showDetectedActions,
+        showsInNext7Days;
 import 'transactions_screen.dart' show TxFilterRequest;
+
+part '../look/bills_page.dart';
+part '../look/budgets_page.dart';
 
 /// The Budgets and Reminders tabs of the Cockpit screen. The sections moved
 /// here from Settings (2026-09) so all recurring money management lives in
@@ -220,13 +243,10 @@ class TagsTab extends StatelessWidget {
                     title: Text(tag),
                     // A tag only imports in review carry: no spend until
                     // they are confirmed.
-                    subtitle: Text(
-                      switch (waiting[tagKey(tag)]) {
-                        final n? => '$n waiting in review',
-                        null => 'No payments yet',
-                      },
-                      style: text.bodySmall,
-                    ),
+                    subtitle: Text(switch (waiting[tagKey(tag)]) {
+                      final n? => '$n waiting in review',
+                      null => 'No payments yet',
+                    }, style: text.bodySmall),
                     trailing: rowChevron(context),
                     onTap: () => showTagEditor(context, tag),
                   ),
@@ -588,7 +608,10 @@ class _SubscriptionTile extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.visibility_off_outlined),
                   title: const Text('Hide'),
-                  subtitle: const Text('Also hides it from Upcoming'),
+                  subtitle: Text(
+                    'Also hides it from '
+                    '${isNewLook(context) ? 'Coming up' : 'Upcoming'}',
+                  ),
                   onTap: () => Navigator.pop(ctx, 'hide'),
                 ),
             ],
@@ -724,17 +747,7 @@ class EmisTab extends StatelessWidget {
       for (final a in finance.openAccounts)
         if (a.isCard) a,
     ];
-    final now = finance.figuresNow;
-    final today = DateTime(now.year, now.month, now.day);
-    final end = DateTime(today.year, today.month, today.day + kAheadDays - 1);
-    var coming = 0.0;
-    var notBilled = 0.0;
-    for (final e in plans) {
-      notBilled += e.plan.unbilled(now);
-      for (final b in e.plan.bills) {
-        if (b.date.isAfter(today) && !b.date.isAfter(end)) coming += b.total;
-      }
-    }
+    final (:coming, :notBilled) = _emiTotals(finance, plans);
     final add = TextButton.icon(
       onPressed: () => _addEmiPlan(context, cards),
       icon: const Icon(Icons.add),
@@ -819,6 +832,25 @@ class EmisTab extends StatelessWidget {
       ],
     );
   }
+}
+
+/// What [plans] bill in the Ahead window, and what of them is not billed yet.
+({double coming, double notBilled}) _emiTotals(
+  FinanceProvider finance,
+  List<({Account card, EmiPlan plan, EmiBill next})> plans,
+) {
+  final now = finance.figuresNow;
+  final today = DateTime(now.year, now.month, now.day);
+  final end = DateTime(today.year, today.month, today.day + kAheadDays - 1);
+  var coming = 0.0;
+  var notBilled = 0.0;
+  for (final e in plans) {
+    notBilled += e.plan.unbilled(now);
+    for (final b in e.plan.bills) {
+      if (b.date.isAfter(today) && !b.date.isAfter(end)) coming += b.total;
+    }
+  }
+  return (coming: coming, notBilled: notBilled);
 }
 
 /// Add EMI plan: the editor on the one open credit card, or on the card
@@ -1196,28 +1228,32 @@ class _MonthlyCapSectionState extends State<_MonthlyCapSection> {
 class _CustomBudgetsSection extends StatelessWidget {
   const _CustomBudgetsSection();
 
+  /// What [b] counts, and its limit.
+  static (String, String) _facts(SpendBudget b) {
+    if (b.tag case final tag?) {
+      return switch (b.range) {
+        final r? => (
+          'Tagged $tag',
+          '${fmtMoneyTidy(b.limit)} for ${fmtDayRange(r, DateTime.now())}',
+        ),
+        null => ('Tagged $tag', '${fmtMoneyTidy(b.limit)} a month'),
+      };
+    }
+    final n = b.categoryIds.length;
+    final scope = b.mode == BudgetMode.include
+        ? 'Only $n ${n == 1 ? 'category' : 'categories'}'
+        : (n == 0
+              ? 'All spending'
+              : 'All except $n ${n == 1 ? 'category' : 'categories'}');
+    return (scope, '${fmtMoneyTidy(b.limit)} a month');
+  }
+
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
     final scheme = Theme.of(context).colorScheme;
 
-    String subtitle(SpendBudget b) {
-      if (b.tag case final tag?) {
-        return switch (b.range) {
-          final r? =>
-            'Tagged $tag · ${fmtMoneyTidy(b.limit)} for '
-                '${fmtDayRange(r, DateTime.now())}',
-          null => 'Tagged $tag · ${fmtMoneyTidy(b.limit)} a month',
-        };
-      }
-      final n = b.categoryIds.length;
-      final scope = b.mode == BudgetMode.include
-          ? 'Only $n ${n == 1 ? 'category' : 'categories'}'
-          : (n == 0
-                ? 'All spending'
-                : 'All except $n ${n == 1 ? 'category' : 'categories'}');
-      return '$scope · ${fmtMoneyTidy(b.limit)} a month';
-    }
+    String subtitle(SpendBudget b) => '${_facts(b).$1} · ${_facts(b).$2}';
 
     return FrostedPanel(
       radius: BorderRadius.circular(AppRadius.card),
@@ -1267,30 +1303,35 @@ class _CustomBudgetsSection extends StatelessWidget {
 class _RemindersSection extends StatelessWidget {
   const _RemindersSection();
 
+  static List<String> _facts(Reminder r, DateTime now) => [
+    reminderCycleLabel(r),
+    if (r.expectedAmount != null) fmtMoneyTidy(r.expectedAmount!),
+    if (r.autoAdd) 'adds itself',
+    // A one-time reminder past its date or paid needs nothing more; it
+    // stays listed so it can be deleted.
+    if (reminderFinished(r, now))
+      'done'
+    else if (reminderPaidThisPeriod(r, now))
+      'paid',
+  ];
+
+  /// Only a real mark: Add it for me before its start date reads as paid
+  /// too.
+  static bool _markedPaid(Reminder r, DateTime now) =>
+      r.lastPaidMonth != null && reminderPaidThisPeriod(r, now);
+
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
     final now = DateTime.now();
 
-    String subtitle(Reminder r) => [
-      reminderCycleLabel(r),
-      if (r.expectedAmount != null) fmtMoneyTidy(r.expectedAmount!),
-      if (r.autoAdd) 'adds itself',
-      // A one-time reminder past its date or paid needs nothing more; it
-      // stays listed so it can be deleted.
-      if (reminderFinished(r, now))
-        'done'
-      else if (reminderPaidThisPeriod(r, now))
-        'paid',
-    ].join(' · ');
+    Widget details(Reminder r) => Text(
+      _facts(r, now).join(' · '),
+      style: Theme.of(context).textTheme.bodySmall,
+    );
 
-    Widget details(Reminder r) =>
-        Text(subtitle(r), style: Theme.of(context).textTheme.bodySmall);
-
-    // The lasting way back from a paid mark once its toast is gone. Only a
-    // real mark: Add it for me before its start date reads as paid too.
-    Widget? unpaidButton(Reminder r) =>
-        r.lastPaidMonth == null || !reminderPaidThisPeriod(r, now)
+    // The lasting way back from a paid mark once its toast is gone.
+    Widget? unpaidButton(Reminder r) => !_markedPaid(r, now)
         ? null
         : TextButton(
             onPressed: () => _markUnpaid(context, r),

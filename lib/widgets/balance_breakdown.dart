@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/balance_page.dart';
+import '../look/look_colors.dart' show isNewLook;
 import '../models/account.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
@@ -19,6 +21,11 @@ Future<void> showBalanceBreakdownSheet(
   BuildContext context,
   FinanceProvider finance,
 ) {
+  if (isNewLook(context)) {
+    return Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const LookBalancePage()));
+  }
   // Wallets alone don't: they are never part of net balance.
   final useAccounts = finance.hasNetAccounts;
   return showModalBottomSheet(
@@ -129,25 +136,8 @@ Future<void> showBalanceBreakdownSheet(
                               ' a credit limit, not counted',
                           amount: '?',
                           onTap: () {
-                            final missing = [
-                              for (final a in finance.accounts)
-                                // As cardsMissingLimit: an emptied card
-                                // counts in no total, so it needs no limit.
-                                if (!a.isClosed &&
-                                    a.isCard &&
-                                    !finance.isOrphanedAccount(a) &&
-                                    finance.accountOutstanding(a) == null)
-                                  a,
-                            ];
                             Navigator.pop(ctx);
-                            if (missing.length == 1) {
-                              showCreditLimitDialog(context, missing.single);
-                            } else {
-                              AppNav.instance.openAccounts(
-                                context,
-                                type: AccountType.creditCard,
-                              );
-                            }
+                            fixMissingLimits(context, finance);
                           },
                         ),
                       const Divider(height: 24),
@@ -236,6 +226,26 @@ Future<void> showBalanceBreakdownSheet(
       ),
     ),
   );
+}
+
+/// The one card counted nowhere for want of a credit limit gets its dialog;
+/// several open Accounts on the cards.
+void fixMissingLimits(BuildContext context, FinanceProvider finance) {
+  final missing = [
+    for (final a in finance.accounts)
+      // As cardsMissingLimit: an emptied card counts in no total, so it
+      // needs no limit.
+      if (!a.isClosed &&
+          a.isCard &&
+          !finance.isOrphanedAccount(a) &&
+          finance.accountOutstanding(a) == null)
+        a,
+  ];
+  if (missing.length == 1) {
+    showCreditLimitDialog(context, missing.single);
+  } else {
+    AppNav.instance.openAccounts(context, type: AccountType.creditCard);
+  }
 }
 
 /// Set over a list of [BreakdownRow]s where some rows carry a chevron:

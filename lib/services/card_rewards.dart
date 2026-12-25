@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/transaction.dart';
@@ -133,10 +135,17 @@ class RewardEstimate {
   /// point; null otherwise.
   final double? rupees;
 
+  /// What each group earned by its id, held to its cap; and what everything
+  /// else did.
+  final Map<String, double> byGroup;
+  final double base;
+
   const RewardEstimate({
     required this.earned,
     required this.capped,
     this.rupees,
+    this.byGroup = const {},
+    this.base = 0,
   });
 }
 
@@ -180,5 +189,10 @@ RewardEstimate estimateRewards(CardRewards r, Iterable<RewardCharge> charges) {
     rupees: r.unit == RewardUnit.points && value != null
         ? earned * value
         : null,
+    byGroup: {
+      for (final e in byGroup.entries)
+        e.key.id: math.min(e.value, e.key.cap ?? double.infinity),
+    },
+    base: base,
   );
 }

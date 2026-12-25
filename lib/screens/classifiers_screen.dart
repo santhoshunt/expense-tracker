@@ -6,6 +6,8 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart' show Clipboard;
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show showLookMore;
 import '../models/import_rule.dart';
 import '../models/spend_budget.dart';
 import '../models/transaction.dart';
@@ -168,6 +170,34 @@ class _CockpitHub extends StatelessWidget {
   static String _count(int n, String one, String many) =>
       '$n\u{a0}${n == 1 ? one : many}';
 
+  /// The new look's pages for budgets and bills, in place of their tabs.
+  static void _openPlans(BuildContext context) => showLookMore(
+    context,
+    title: CockpitGroup.plan.title,
+    actions: [
+      (
+        title: 'Budgets',
+        sub: 'The monthly one, your own and trips',
+        run: () => goCockpitBudgets(context),
+      ),
+      (
+        title: 'Bills',
+        sub: 'What is due, and every reminder',
+        run: () => goBills(context),
+      ),
+      (
+        title: 'Subscriptions',
+        sub: 'What repeats',
+        run: () => goCockpitSubscriptions(context),
+      ),
+      (
+        title: 'EMIs',
+        sub: 'Card purchases in parts',
+        run: () => goCockpitEmis(context),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
@@ -303,12 +333,14 @@ class _CockpitHub extends StatelessWidget {
                     ),
                   ),
                   trailing: large ? null : const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => CockpitGroupPage(group: g),
-                    ),
-                  ),
+                  onTap: () => g == CockpitGroup.plan && isNewLook(context)
+                      ? _openPlans(context)
+                      : Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => CockpitGroupPage(group: g),
+                          ),
+                        ),
                 ),
               ),
           ],

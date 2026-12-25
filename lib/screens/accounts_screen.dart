@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../look/block_rows.dart';
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
+import '../look/map_layout.dart' show kMapGap;
 import '../models/account.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -41,6 +45,12 @@ import '../widgets/status_dot.dart';
 import '../widgets/undo_snackbar.dart';
 import 'app_nav.dart';
 import 'card_rewards_page.dart';
+import 'dashboard_screen.dart'
+    show markCardPaid, markCardUnpaid, showCardPaymentDialog;
+import 'home_app_bar.dart' show HomeMenu;
+import 'transactions_screen.dart' show TxFilterRequest;
+
+part '../look/accounts_page.dart';
 
 class AccountsScreen extends StatefulWidget {
   /// Tapping an account jumps to its filtered transaction list.
@@ -101,6 +111,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
 
   late final PageController _pageCtrl = PageController();
 
+  /// The new look's parts of the page, for links to one kind of account.
+  final Map<AccountType, GlobalKey> _sections = {};
+
   @override
   void initState() {
     super.initState();
@@ -109,7 +122,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
     AppNav.instance.attachAccounts(
       this,
       showType: (t) => WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _pageCtrl.hasClients) {
+        if (mounted && isNewLook(context)) {
+          _showSection(t);
+        } else if (mounted && _pageCtrl.hasClients) {
           _pageCtrl.jumpToPage(_pageOf(t));
         }
       }),
@@ -154,7 +169,14 @@ class _AccountsScreenState extends State<AccountsScreen> {
   /// came over the channel.
   void _showCard(String id) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_pageCtrl.hasClients) return;
+      if (!mounted) return;
+      if (isNewLook(context)) {
+        if (context.read<FinanceProvider>().accountById(id) != null) {
+          showLookAccount(context, id);
+        }
+        return;
+      }
+      if (!_pageCtrl.hasClients) return;
       final account = context.read<FinanceProvider>().accountById(id);
       _pageCtrl.jumpToPage(_pageOf(account?.type ?? AccountType.creditCard));
       if (account == null) return;
@@ -202,6 +224,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
   @override
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
+    if (watchNewLook(context)) return _accountsPage(finance);
     final scheme = Theme.of(context).colorScheme;
 
     // The first savings account added, or the last one gone, adds or drops
@@ -391,6 +414,22 @@ class _AccountsScreenState extends State<AccountsScreen> {
   /// headed by its name and, for two or more wallets, their ₹ total;
   /// wallets with no service come last, under "Other wallets".
   List<Widget> _walletGroups(FinanceProvider finance, List<Account> wallets) {
+    return [
+      for (final (service, group) in _walletsByService(wallets)) ...[
+        _WalletServiceHeader(
+          service: service,
+          total: group.length > 1
+              ? group.fold<double>(0.0, (s, a) => s + finance.accountBalance(a))
+              : null,
+        ),
+        ..._cardRun(group),
+      ],
+    ];
+  }
+
+  static List<(String, List<Account>)> _walletsByService(
+    List<Account> wallets,
+  ) {
     final groups = <String, List<Account>>{};
     for (final a in wallets) {
       (groups[a.service?.trim().toLowerCase() ?? ''] ??= []).add(a);
@@ -401,20 +440,11 @@ class _AccountsScreenState extends State<AccountsScreen> {
         return a.compareTo(b);
       });
     return [
-      for (final k in keys) ...[
-        _WalletServiceHeader(
-          service: k.isEmpty
-              ? 'Other wallets'
-              : groups[k]!.first.service!.trim(),
-          total: groups[k]!.length > 1
-              ? groups[k]!.fold<double>(
-                  0.0,
-                  (s, a) => s + finance.accountBalance(a),
-                )
-              : null,
+      for (final k in keys)
+        (
+          k.isEmpty ? 'Other wallets' : groups[k]!.first.service!.trim(),
+          groups[k]!,
         ),
-        ..._cardRun(groups[k]!),
-      ],
     ];
   }
 
@@ -2352,21 +2382,7 @@ class _CardFigures extends StatelessWidget {
             ),
             tip: InfoTip(
               title: 'Rewards estimate',
-              message:
-                  'What this card earns in the current statement cycle, '
-                  'from the rates set for it, rounded down. A card with no '
-                  'statement day counts the calendar month. Every payment '
-                  'out earns on the amount charged, less refunds, except '
-                  'card bill payments, transfers paired with your own '
-                  'accounts and payments with Earns cashback cleared. A '
-                  'payment earns at the group picked on it, else the group '
-                  'picked before for that merchant on this card, else the '
-                  'first group naming its merchant, else the first holding '
-                  "its category, else Everything else. Under a group's "
-                  'minimum it earns nothing from that group. A split '
-                  'payment earns once, on its total. '
-                  '${account.rewards?.wholeHundreds == true ? '$wholeHundredsNote ' : ''}'
-                  'The bank decides the real figure.',
+              message: rewardEstimateNote(account),
               link: InfoLink(
                 prompt: 'Change the rates?',
                 label: 'Rewards…',
@@ -3050,12 +3066,11 @@ class AccountActionsSheet extends StatelessWidget {
   final Account account;
   const AccountActionsSheet({super.key, required this.account});
 
-  @override
-  Widget build(BuildContext context) {
-    final finance = context.watch<FinanceProvider>();
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final acc = finance.accountById(account.id) ?? account;
+  /// [acc]'s settings by section, none for a closed account.
+  static List<(String, List<_ActionRowData>)> _sectionsOf(
+    FinanceProvider finance,
+    Account acc,
+  ) {
     final linkedBank = finance.linkedAccountOf(acc);
 
     final sections = <(String, List<_ActionRowData>)>[];
@@ -3203,6 +3218,16 @@ class AccountActionsSheet extends StatelessWidget {
         ));
       }
     }
+    return sections;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final finance = context.watch<FinanceProvider>();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final acc = finance.accountById(account.id) ?? account;
+    final sections = _sectionsOf(finance, acc);
     // A closed account is an archive entry: everything but Reopen and
     // Delete manages a live account.
     final buttons = acc.isClosed
@@ -3427,6 +3452,7 @@ class _ActionRow extends StatelessWidget {
 Future<void> showLinkedNumbersSheet(BuildContext context, Account account) {
   return showEditorSheet<void>(
     context,
+    page: true,
     builder: (_) => Consumer<FinanceProvider>(
       builder: (ctx, finance, _) {
         final theme = Theme.of(ctx);
@@ -3473,6 +3499,8 @@ Future<void> showLinkedNumbersSheet(BuildContext context, Account account) {
                     tooltip: 'Unlink',
                     icon: const Icon(Icons.link_off),
                     onPressed: () {
+                      // The next number slides under the finger.
+                      if (isNewLook(ctx)) holdTaps(Navigator.of(ctx));
                       // Undo puts the account back as it was, so a number
                       // linked by hand stays one even after its SMS rows
                       // came in (addAccountKey would call it From an SMS).
@@ -3998,10 +4026,12 @@ Future<void> showAddAccountDialog(
   final messenger = ScaffoldMessenger.of(context);
   return showEditorSheet<void>(
     context,
+    page: true,
     builder: (_) => _NewAccountSheet(
       // No Debit card row: a debit card arrives from its alerts or through
-      // Change type, so a page asking for one gets the bank form.
-      initialType: initialType == AccountType.debitCard
+      // Change type, so a page asking for one gets the bank form. The new
+      // look's page has its own form for one.
+      initialType: initialType == AccountType.debitCard && !isNewLook(context)
           ? AccountType.bank
           : initialType,
       messenger: messenger,
@@ -4070,6 +4100,7 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
   bool get _dirty =>
       _ctrls.any((c) => c.text.isNotEmpty) ||
       _key != null ||
+      _bankId != null ||
       _holdsPoints ||
       _kindIcon != 'savings';
 
@@ -4092,12 +4123,34 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
     _kindIcon = 'savings';
     _holdsPoints = false;
     _key = null;
+    _bankId = null;
   });
 
   @override
   Widget build(BuildContext context) {
     final type = _type;
+    if (type == null && isEditorPage(context)) {
+      return _AccountKinds(onPick: (t) => setState(() => _type = t));
+    }
     return type == null ? _typeList(context) : _form(context, type);
+  }
+
+  /// The bank a new debit card draws from; only the new look's page makes
+  /// one by hand.
+  String? _bankId;
+
+  Future<void> _pickBank() async {
+    final picked = await pickDrawsFrom(
+      context,
+      Account(
+        id: '',
+        name: '',
+        type: AccountType.debitCard,
+        keys: const {},
+        linkedAccountId: _bankId,
+      ),
+    );
+    if (picked != null && mounted) setState(() => _bankId = picked.value);
   }
 
   Widget _typeList(BuildContext context) {
@@ -4184,7 +4237,8 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
       AccountType.savings => 'New savings account',
       AccountType.wallet => 'New wallet',
       AccountType.cash => 'New cash account',
-      AccountType.bank || AccountType.debitCard => 'New bank account',
+      AccountType.bank => 'New bank account',
+      AccountType.debitCard => 'New debit card',
     };
 
     Widget suggestions(List<String> words, TextEditingController ctrl) => Wrap(
@@ -4364,8 +4418,26 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
             ),
           ),
         ],
+        if (type == AccountType.debitCard) ...[
+          gap,
+          LookBox(
+            label: 'Draws from',
+            value: _bankId == null
+                ? 'Not linked yet'
+                : finance.accountById(_bankId!)?.displayName ?? '',
+            onTap: _pickBank,
+          ),
+        ],
         // Wallets and Cash are entered by hand: no bank number to link.
-        if (!wallet && !cash) ...[
+        if (!wallet && !cash && isEditorPage(context)) ...[
+          gap,
+          LookBox(
+            key: const ValueKey('account-link'),
+            label: 'Number in its SMS',
+            value: _key?.replaceFirst(':', ' ••') ?? 'Not linked yet',
+            onTap: _pickKey,
+          ),
+        ] else if (!wallet && !cash) ...[
           const SizedBox(height: 8),
           ListTile(
             key: const ValueKey('account-link'),
@@ -4394,14 +4466,16 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
                 ],
               ),
             ),
-            onTap: () async {
-              final k = await showAccountKeyDialog(context);
-              if (k != null && mounted) setState(() => _key = k);
-            },
+            onTap: _pickKey,
           ),
         ],
       ],
     );
+  }
+
+  Future<void> _pickKey() async {
+    final k = await showAccountKeyDialog(context);
+    if (k != null && mounted) setState(() => _key = k);
   }
 
   Future<void> _create(
@@ -4445,6 +4519,7 @@ class _NewAccountSheetState extends State<_NewAccountSheet> {
           wallet && _holdsPoints ? balance * pointValue! : balance,
         );
       }
+      if (_bankId != null) await finance.linkDebitCard(id, _bankId);
       if (key != null && !wallet && !cash) {
         final ok = await finance.addAccountKey(id, key);
         if (!ok) {

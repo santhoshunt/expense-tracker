@@ -2624,10 +2624,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               detectedActions: (ctx, key) {
                 final all = [...patterns, for (final i in subs.active) i.hit];
                 if (!all.any((h) => h.key == key)) return null;
-                return () => _UpcomingCard(
-                  finance: finance,
-                  hits: all,
-                )._showDetectedActions(ctx, key);
+                return () => showDetectedActions(ctx, key, all);
               },
             ),
           ],
@@ -3298,9 +3295,13 @@ class _UpcomingCard extends StatelessWidget {
                                   e.due,
                                 )
                               : e.card != null
-                              ? () => _showCardBillActions(context, e.card!)
+                              ? () => showCardBillActions(context, e.card!)
                               : e.hideKey != null
-                              ? () => _showDetectedActions(context, e.hideKey!)
+                              ? () => showDetectedActions(
+                                  context,
+                                  e.hideKey!,
+                                  hits,
+                                )
                               : null,
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 6),
@@ -3410,13 +3411,48 @@ class _UpcomingCard extends StatelessWidget {
       ],
     );
   }
+}
+
+const showsInNext7Days = _UpcomingCard.inWindow;
+const showCardBillActions = _BillActions.card;
+const showCardPaymentDialog = _BillActions.cardPayment;
+const showDetectedActions = _BillActions.detected;
+const markCardPaid = _BillActions.cardPaid;
+const markCardUnpaid = _BillActions.cardUnpaid;
+
+/// What a due card bill or a payment the app detected offers: for the Next 7
+/// days card and the new look's Bills.
+abstract final class _BillActions {
+  static void cardPaid(BuildContext context, Account a, DateTime cycle) {
+    final finance = context.read<FinanceProvider>();
+    final prev = a.billPaidMonth;
+    finance.markCardBillPaid(a.id, cycle);
+    showUndoSnackBar(
+      context,
+      '${a.name} bill marked paid',
+      () => finance.setCardBillPaidMonth(a.id, prev),
+      icon: Icons.task_alt,
+      tone: AppToastTone.success,
+    );
+  }
+
+  static void cardUnpaid(BuildContext context, Account a) {
+    final finance = context.read<FinanceProvider>();
+    final prev = a.billPaidMonth;
+    finance.clearCardBillPaid(a.id);
+    showUndoSnackBar(
+      context,
+      '${a.name} bill marked unpaid',
+      () => finance.setCardBillPaidMonth(a.id, prev),
+      icon: Icons.undo,
+    );
+  }
 
   /// Mark paid / record payment for a card bill row. Both act on the current
   /// cycle ([CardBillStatus.cycleDue], an overdue one included): a paid row
   /// already DISPLAYS next cycle's date, but un-marking and the paid flag
   /// itself are about the current cycle.
-  void _showCardBillActions(BuildContext context, Account a) {
-    final finance = context.read<FinanceProvider>();
+  static void card(BuildContext context, Account a) {
     // Closed, or its due day cleared since the row was built: no cycle.
     final status = cardBillStatus(a, DateTime.now());
     if (status == null) return;
@@ -3446,14 +3482,7 @@ class _UpcomingCard extends StatelessWidget {
                   title: const Text('Mark unpaid'),
                   onTap: () {
                     Navigator.pop(ctx);
-                    final prev = a.billPaidMonth;
-                    finance.clearCardBillPaid(a.id);
-                    showUndoSnackBar(
-                      context,
-                      '${a.name} bill marked unpaid',
-                      () => finance.setCardBillPaidMonth(a.id, prev),
-                      icon: Icons.undo,
-                    );
+                    cardUnpaid(context, a);
                   },
                 )
               else
@@ -3466,15 +3495,7 @@ class _UpcomingCard extends StatelessWidget {
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
-                    final prev = a.billPaidMonth;
-                    finance.markCardBillPaid(a.id, cycle);
-                    showUndoSnackBar(
-                      context,
-                      '${a.name} bill marked paid',
-                      () => finance.setCardBillPaidMonth(a.id, prev),
-                      icon: Icons.task_alt,
-                      tone: AppToastTone.success,
-                    );
+                    cardPaid(context, a, cycle);
                   },
                 ),
               ListTile(
@@ -3486,7 +3507,7 @@ class _UpcomingCard extends StatelessWidget {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _showRecordPaymentDialog(context, a, cycle);
+                  cardPayment(context, a, cycle);
                 },
               ),
               // The phase logic is only as good as the cycle dates — surface
@@ -3508,7 +3529,7 @@ class _UpcomingCard extends StatelessWidget {
     );
   }
 
-  Future<void> _showRecordPaymentDialog(
+  static Future<void> cardPayment(
     BuildContext context,
     Account a,
     DateTime due,
@@ -3519,6 +3540,7 @@ class _UpcomingCard extends StatelessWidget {
     var paidOn = openedAt;
     await showEditorSheet<void>(
       context,
+      page: true,
       builder: (ctx) => DisposeScope(
         disposables: [ctrl],
         child: StatefulBuilder(
@@ -3627,7 +3649,7 @@ class _UpcomingCard extends StatelessWidget {
     );
   }
 
-  Future<void> _confirmHide(
+  static Future<void> _confirmHide(
     BuildContext context,
     String label,
     String key,
@@ -3668,7 +3690,11 @@ class _UpcomingCard extends StatelessWidget {
 
   /// A detected payment's row: its transactions, a reminder made from it
   /// (money out only: reminders are for bills), or hiding it.
-  Future<void> _showDetectedActions(BuildContext context, String key) async {
+  static Future<void> detected(
+    BuildContext context,
+    String key,
+    List<RecurringHit> hits,
+  ) async {
     RecurringHit? hit;
     for (final h in hits) {
       if (h.key == key) hit = h;
@@ -4443,77 +4469,11 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
   final lastDay = DateTime(now.year, now.month + 1, 0);
   // Row index → the Paid tapped on it: whether its mark still stands (a
   // later mark or an alert can move it on), and how to undo it.
-  final undo =
-      <int, ({bool Function() current, Future<void> Function() run})>{};
-
-  Reminder? reminderOf(DueBill b) {
-    for (final r in finance.reminders) {
-      if (r.id == b.reminderId) return r;
-    }
-    return null;
-  }
-
-  bool isPaid(DueBill b) {
-    final key = b.patternKey;
-    if (key != null) {
-      final through = DateTime.tryParse(finance.patternPaidThrough(key) ?? '');
-      return through != null && !b.due.isAfter(through);
-    }
-    final card = b.cardId;
-    if (card != null) {
-      final through = finance.accountById(card)?.billPaidMonth ?? '';
-      return through.compareTo(monthKey(b.due)) >= 0;
-    }
-    final r = reminderOf(b);
-    return r != null && reminderOccurrenceDone(r, b.due);
-  }
-
-  /// Why [b]'s Paid is off: an earlier date of its reminder is still owed.
-  /// Add it for me shows no Paid, so none.
-  String? payFirstFor(DueBill b) {
-    final r = reminderOf(b);
-    if (r == null || r.autoAdd || isPaid(b)) return null;
-    final owed = reminderEarlierOwed(r, b.due, now);
-    return owed == null ? null : reminderPayFirstLine(owed);
-  }
-
-  /// Marks [b] paid; returns its undo when the tap changed anything.
-  ({bool Function() current, Future<void> Function() run})? markPaid(
-    DueBill b,
-  ) {
-    final key = b.patternKey;
-    if (key != null) {
-      final before = finance.patternPaidThrough(key);
-      finance.markPatternPaid(key, b.due);
-      final marked = finance.patternPaidThrough(key);
-      if (marked == before) return null;
-      return (
-        current: () => finance.patternPaidThrough(key) == marked,
-        run: () => finance.restorePatternPaid(key, before, marked: marked),
-      );
-    }
-    final card = b.cardId;
-    if (card != null) {
-      final before = finance.accountById(card)?.billPaidMonth;
-      finance.markCardBillPaid(card, b.due);
-      return (
-        current: () =>
-            finance.accountById(card)?.billPaidMonth == monthKey(b.due),
-        run: () => finance.setCardBillPaidMonth(card, before),
-      );
-    }
-    final r = reminderOf(b);
-    if (r == null) return null;
-    final before = r.lastPaidMonth;
-    finance.markReminderPaid(r.id, b.due);
-    final marked = reminderOf(b)?.lastPaidMonth;
-    if (marked == null || marked == before) return null;
-    return (
-      current: () => reminderOf(b)?.lastPaidMonth == marked,
-      run: () =>
-          finance.undoReminderPaid(r.id, marked: marked, previous: before),
-    );
-  }
+  final undo = <int, BillUndo>{};
+  final BillMarks(:reminderOf, :isPaid, :payFirstFor, :markPaid) = BillMarks(
+    finance,
+    now,
+  );
 
   // The theme's sheet, as every other list sheet: drag handle, its own
   // surface and scrim.
@@ -4636,6 +4596,85 @@ Future<void> showBillsDueSheet(BuildContext context, List<DueBill> bills) {
       ),
     ),
   );
+}
+
+/// The undo of a Paid: whether its mark still stands, and how to take it
+/// back.
+typedef BillUndo = ({bool Function() current, Future<void> Function() run});
+
+/// Whether a due bill is paid, why its Paid is off, and Paid itself: for the
+/// Due this month sheet and the new look's Bills.
+class BillMarks {
+  final FinanceProvider finance;
+  final DateTime now;
+  const BillMarks(this.finance, this.now);
+
+  Reminder? reminderOf(DueBill b) {
+    for (final r in finance.reminders) {
+      if (r.id == b.reminderId) return r;
+    }
+    return null;
+  }
+
+  bool isPaid(DueBill b) {
+    final key = b.patternKey;
+    if (key != null) {
+      final through = DateTime.tryParse(finance.patternPaidThrough(key) ?? '');
+      return through != null && !b.due.isAfter(through);
+    }
+    final card = b.cardId;
+    if (card != null) {
+      final through = finance.accountById(card)?.billPaidMonth ?? '';
+      return through.compareTo(monthKey(b.due)) >= 0;
+    }
+    final r = reminderOf(b);
+    return r != null && reminderOccurrenceDone(r, b.due);
+  }
+
+  /// Why [b]'s Paid is off: an earlier date of its reminder is still owed.
+  /// Add it for me shows no Paid, so none.
+  String? payFirstFor(DueBill b) {
+    final r = reminderOf(b);
+    if (r == null || r.autoAdd || isPaid(b)) return null;
+    final owed = reminderEarlierOwed(r, b.due, now);
+    return owed == null ? null : reminderPayFirstLine(owed);
+  }
+
+  /// Marks [b] paid; returns its undo when the tap changed anything.
+  BillUndo? markPaid(DueBill b) {
+    final key = b.patternKey;
+    if (key != null) {
+      final before = finance.patternPaidThrough(key);
+      finance.markPatternPaid(key, b.due);
+      final marked = finance.patternPaidThrough(key);
+      if (marked == before) return null;
+      return (
+        current: () => finance.patternPaidThrough(key) == marked,
+        run: () => finance.restorePatternPaid(key, before, marked: marked),
+      );
+    }
+    final card = b.cardId;
+    if (card != null) {
+      final before = finance.accountById(card)?.billPaidMonth;
+      finance.markCardBillPaid(card, b.due);
+      return (
+        current: () =>
+            finance.accountById(card)?.billPaidMonth == monthKey(b.due),
+        run: () => finance.setCardBillPaidMonth(card, before),
+      );
+    }
+    final r = reminderOf(b);
+    if (r == null) return null;
+    final before = r.lastPaidMonth;
+    finance.markReminderPaid(r.id, b.due);
+    final marked = reminderOf(b)?.lastPaidMonth;
+    if (marked == null || marked == before) return null;
+    return (
+      current: () => reminderOf(b)?.lastPaidMonth == marked,
+      run: () =>
+          finance.undoReminderPaid(r.id, marked: marked, previous: before),
+    );
+  }
 }
 
 /// One bill in [_showBillsDue]: name and amount, then when it is due and

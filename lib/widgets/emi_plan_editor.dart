@@ -433,6 +433,7 @@ Future<bool> showEmiPlanEditor(
 
   await showEditorSheet<void>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: [
         labelCtrl,
@@ -548,8 +549,13 @@ Future<bool> showEmiPlanEditor(
             setState(() => firstBill = picked);
           }
 
+          final page = isEditorPage(ctx);
           return EditorSheetBody(
-            title: existing == null ? 'New EMI plan' : 'Edit EMI plan',
+            title: existing != null
+                ? 'Edit EMI plan'
+                : page
+                ? 'New EMI'
+                : 'New EMI plan',
             menu: existing == null
                 ? null
                 : [
@@ -651,7 +657,10 @@ Future<bool> showEmiPlanEditor(
                   ),
                   textInputAction: TextInputAction.next,
                   decoration: InputDecoration(
-                    labelText: 'Processing fee (optional)',
+                    labelText: page
+                        ? 'Processing fee'
+                        : 'Processing fee (optional)',
+                    helperText: page ? 'If there was one' : null,
                     prefixText: '₹ ',
                     errorText: bad(feeCtrl, fee)
                         ? 'Enter 0 or more, or leave it blank'

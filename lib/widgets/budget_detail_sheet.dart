@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart' show isNewLook;
 import '../models/spend_budget.dart';
 import '../models/transaction.dart' show TxCategory, TxType;
 import '../providers/finance_provider.dart';
+import '../screens/cockpit_tabs.dart' show openLookBudget;
 import '../utils/app_theme.dart';
 import '../utils/contrast.dart';
 import '../utils/format.dart';
@@ -93,6 +95,10 @@ Future<void> showBudgetDetailSheet(
   void Function(String budgetId, String categoryId, DateTime month)?
   onViewBudgetCategory,
 }) {
+  if (isNewLook(context)) {
+    openLookBudget(context, id: initial.id, month: month);
+    return Future.value();
+  }
   // The shown month and budget are sheet-local state: switching here must
   // not move the dashboard behind the sheet. Outside the builder: the
   // sheet rebuilds it on a drag, which would put back the opening budget,

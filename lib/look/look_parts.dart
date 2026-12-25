@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -681,19 +682,21 @@ class LookHeading extends StatelessWidget {
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
+      // In large text the end goes on a line of its own, rather than leave
+      // the name so little that it breaks inside a word.
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 10,
         children: [
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(
-                title,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: look.ink,
-                ),
+          Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: look.ink,
               ),
             ),
           ),
@@ -795,6 +798,336 @@ class LookLine extends StatelessWidget {
       ),
     );
   }
+}
+
+/// How much of something is used, in [color]; what is left of it striped with
+/// [rest], as the map draws what is still yours.
+class LookBar extends StatelessWidget {
+  /// 0 to 1.
+  final double share;
+  final Color color;
+  final bool rest;
+
+  const LookBar({
+    super.key,
+    required this.share,
+    required this.color,
+    this.rest = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return ExcludeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: CustomPaint(
+          size: const Size(double.infinity, 8),
+          painter: _BarPainter(
+            share: share.isFinite ? share.clamp(0.0, 1.0) : 0,
+            color: color,
+            track: look.panel,
+            stripe: rest ? look.line : null,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BarPainter extends CustomPainter {
+  final double share;
+  final Color color;
+  final Color track;
+  final Color? stripe;
+
+  const _BarPainter({
+    required this.share,
+    required this.color,
+    required this.track,
+    required this.stripe,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = track;
+    canvas
+      ..save()
+      ..clipRRect(
+        RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(4)),
+      )
+      ..drawRect(Offset.zero & size, paint);
+    if (stripe case final stripe?) {
+      final pen = Paint()
+        ..color = stripe
+        ..strokeWidth = 2;
+      for (var x = 0.0; x < size.width + size.height; x += 6) {
+        canvas.drawLine(
+          Offset(x, 0),
+          Offset(x - size.height, size.height),
+          pen,
+        );
+      }
+    }
+    if (share > 0) {
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, math.max(3, size.width * share), size.height),
+        paint..color = color,
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_BarPainter old) =>
+      old.share != share ||
+      old.color != color ||
+      old.track != track ||
+      old.stripe != stripe;
+}
+
+/// A line of a list with a figure at its end, and a button of its own after
+/// it. In large text or on a narrow phone the two go under the words.
+class LookMoneyLine extends StatelessWidget {
+  final String title;
+  final String sub;
+  final Widget? leading;
+
+  /// Under the words: a [LookBar].
+  final Widget? bar;
+  final String figure;
+
+  /// Red, or green, for a figure that is not plain.
+  final Color? figureColor;
+  final bool struck;
+  final Widget? button;
+  final VoidCallback? onTap;
+
+  const LookMoneyLine({
+    super.key,
+    required this.title,
+    this.sub = '',
+    this.leading,
+    this.bar,
+    this.figure = '',
+    this.figureColor,
+    this.struck = false,
+    this.button,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final width = MediaQuery.sizeOf(context).width / scale;
+    final stacked = width < (button == null ? 240 : 330);
+    final money = figure.isEmpty
+        ? null
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              figure,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+                color: struck ? look.mute : figureColor ?? look.ink,
+                decoration: struck ? TextDecoration.lineThrough : null,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          );
+    final words = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w500,
+            color: struck ? look.mute : look.ink,
+          ),
+        ),
+        if (sub.isNotEmpty)
+          Text(sub, style: TextStyle(fontSize: 14, color: look.mute)),
+        ?bar,
+      ],
+    );
+    Widget tap(Widget child) => Semantics(
+      button: onTap != null ? true : null,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 62),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: child,
+          ),
+        ),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: look.thin)),
+      ),
+      child: stacked
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                tap(
+                  Row(
+                    spacing: 10,
+                    children: [
+                      ?leading,
+                      Expanded(child: words),
+                    ],
+                  ),
+                ),
+                if (money != null || button != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      spacing: 10,
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: money,
+                          ),
+                        ),
+                        if (button case final button?)
+                          Flexible(
+                            child: Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: button,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            )
+          : Row(
+              spacing: 10,
+              children: [
+                Expanded(
+                  child: tap(
+                    Row(
+                      spacing: 10,
+                      children: [
+                        ?leading,
+                        Expanded(child: words),
+                        if (money != null)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 130),
+                            child: money,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (button case final button?)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 130),
+                    child: button,
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+/// A line with a switch at its end; a tap anywhere on it turns it.
+class LookSwitchLine extends StatelessWidget {
+  final String title;
+  final String sub;
+  final bool on;
+  final ValueChanged<bool> onChanged;
+
+  const LookSwitchLine({
+    super.key,
+    required this.title,
+    this.sub = '',
+    required this.on,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: LookLine(
+      title: title,
+      sub: sub,
+      onTap: () => onChanged(!on),
+      trailing: Switch(value: on, onChanged: onChanged),
+    ),
+  );
+}
+
+/// Words of a page's own: what a section is, or how a figure is made up.
+class LookNote extends StatelessWidget {
+  final String text;
+
+  const LookNote(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text(
+      text,
+      style: TextStyle(fontSize: 15, color: LookColors.of(context).mute),
+    ),
+  );
+}
+
+/// Opens the page called [name]. Already on top, it opens again in its own
+/// place, so a widget tapped twice needs one Back.
+void openLookPage(BuildContext context, String name, WidgetBuilder builder) {
+  final navigator = Navigator.of(context);
+  Route<dynamic>? top;
+  // Stopping at once reads the top route without popping.
+  navigator.popUntil((r) {
+    top = r;
+    return true;
+  });
+  final route = MaterialPageRoute<void>(
+    // Not a route's name: Flutter reads that as an address.
+    settings: RouteSettings(arguments: name),
+    builder: builder,
+  );
+  top?.settings.arguments == name
+      ? navigator.pushReplacement(route)
+      : navigator.push(route);
+}
+
+/// In place of a page about something that is gone, deleted or merged: it
+/// takes its route away, under whatever is open on top.
+class LookGone extends StatefulWidget {
+  const LookGone({super.key});
+
+  @override
+  State<LookGone> createState() => _LookGoneState();
+}
+
+class _LookGoneState extends State<LookGone> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route == null || route.isFirst || !route.isActive) return;
+      final navigator = Navigator.of(context);
+      route.isCurrent ? navigator.pop() : navigator.removeRoute(route);
+    });
+    // Under an opaque page nothing else asks for a frame.
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      const LookBackground(child: SizedBox.expand());
 }
 
 /// One thing a payment has: its name over its value, on a panel. [open]
@@ -903,7 +1236,15 @@ class LookFigure extends StatelessWidget {
   final String figure;
   final String sub;
 
-  const LookFigure({super.key, required this.figure, required this.sub});
+  /// The figure is below zero or over a limit.
+  final bool bad;
+
+  const LookFigure({
+    super.key,
+    required this.figure,
+    required this.sub,
+    this.bad = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -915,7 +1256,11 @@ class LookFigure extends StatelessWidget {
         children: [
           FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(figure, maxLines: 1, style: lookFigureStyle(look.ink)),
+            child: Text(
+              figure,
+              maxLines: 1,
+              style: lookFigureStyle(bad ? look.out : look.ink),
+            ),
           ),
           if (sub.isNotEmpty)
             Text(
@@ -1210,18 +1555,57 @@ Future<TxCategory?> pickCategoryTile(
   },
 );
 
-/// Takes every tap for a moment while a page that saved in one tap goes: one
-/// more fast tap would land on the page behind it.
+/// Takes taps where the last one was, for a moment, while a page that saved
+/// in one tap goes: one more fast tap would land on the page behind it. Taps
+/// elsewhere are meant, a digit typed right after a pick among them.
 void holdTaps(NavigatorState navigator) {
+  final at = _LastTouch.at;
   late final OverlayEntry entry;
-  entry = OverlayEntry(builder: (_) => _TapHold(onDone: () => entry.remove()));
+  entry = OverlayEntry(
+    builder: (_) => _TapHold(at: at, onDone: () => entry.remove()),
+  );
   navigator.overlay?.insert(entry);
 }
 
+/// Where a finger last came down, followed from the first
+/// [HoldTapsOnClose] on; null before that.
+abstract final class _LastTouch {
+  static Offset? at;
+  static bool _following = false;
+
+  static void follow() {
+    if (_following) return;
+    _following = true;
+    GestureBinding.instance.pointerRouter.addGlobalRoute((event) {
+      if (event is PointerDownEvent) at = event.position;
+    });
+  }
+}
+
+/// Holds taps in the new look whenever a sheet, a dialog or a menu closes, or
+/// a page hands back what was picked on it: the same tap twice would press
+/// whatever shows beneath. The app's navigator has one, for all of them.
+class HoldTapsOnClose extends NavigatorObserver {
+  HoldTapsOnClose() {
+    _LastTouch.follow();
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    final from = navigator;
+    route.popped.then((picked) {
+      if (from == null || !from.mounted || !isNewLook(from.context)) return;
+      if (route is PopupRoute || picked != null) holdTaps(from);
+    });
+  }
+}
+
 class _TapHold extends StatefulWidget {
+  /// Null holds the whole screen.
+  final Offset? at;
   final VoidCallback onDone;
 
-  const _TapHold({required this.onDone});
+  const _TapHold({required this.at, required this.onDone});
 
   @override
   State<_TapHold> createState() => _TapHoldState();
@@ -1248,9 +1632,21 @@ class _TapHoldState extends State<_TapHold>
     super.dispose();
   }
 
+  /// How far from the last tap a second one still counts as the same.
+  static const _reach = 40.0;
+
   @override
-  Widget build(BuildContext context) =>
-      const AbsorbPointer(child: SizedBox.expand());
+  Widget build(BuildContext context) => switch (widget.at) {
+    null => const AbsorbPointer(child: SizedBox.expand()),
+    final at => Stack(
+      children: [
+        Positioned.fromRect(
+          rect: Rect.fromCircle(center: at, radius: _reach),
+          child: const AbsorbPointer(child: SizedBox.expand()),
+        ),
+      ],
+    ),
+  };
 }
 
 /// One more thing a page can do, for [showLookMore]: [run] null lists it as

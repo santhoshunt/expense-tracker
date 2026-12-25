@@ -10,6 +10,7 @@ import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/forward_series.dart';
 import '../services/recurring_detector.dart';
+import '../services/safe_to_spend.dart' show DueBill;
 import '../services/subscriptions.dart';
 import '../utils/app_theme.dart';
 import '../utils/format.dart';
@@ -1039,6 +1040,39 @@ class _ItemTap extends StatelessWidget {
   );
 }
 
+/// What a tap on [b] opens: a reminder's actions, a detected payment's, or
+/// the card EMI plan's entry screen. Null when nothing stands behind it any
+/// more.
+VoidCallback? billOpens(
+  BuildContext context,
+  FinanceProvider finance,
+  DueBill b,
+  VoidCallback? Function(BuildContext context, String key)? detectedActions,
+) {
+  if (b.reminderId case final id?) {
+    final r = finance.reminders.where((r) => r.id == id).firstOrNull;
+    if (r == null) return null;
+    // A later row must not pay while an earlier date is still owed: the
+    // sheet says so.
+    return () => showReminderActions(
+      context,
+      r,
+      b.due,
+      earlierOwed: reminderEarlierOwed(r, b.due, aheadClock()),
+    );
+  }
+  if (b.emiPlanId case final id?) {
+    final e = finance.activeCardEmiPlans
+        .where((e) => e.plan.id == id)
+        .firstOrNull;
+    return e == null
+        ? null
+        : () => showEmiPlanEditor(context, card: e.card, existing: e.plan);
+  }
+  if (b.patternKey case final key?) return detectedActions?.call(context, key);
+  return null;
+}
+
 /// One row per day with payments, quiet runs merged into one muted line;
 /// the chosen day's row is outlined.
 class _DayRows extends StatelessWidget {
@@ -1061,34 +1095,8 @@ class _DayRows extends StatelessWidget {
     required this.detectedActions,
   });
 
-  /// What a tap on [item] opens: a reminder's actions, a detected
-  /// payment's, or the card EMI plan's entry screen. Null when nothing
-  /// stands behind it any more.
-  VoidCallback? _openOf(BuildContext context, ForwardItem item) {
-    final b = item.bill;
-    if (b.reminderId case final id?) {
-      final r = finance.reminders.where((r) => r.id == id).firstOrNull;
-      if (r == null) return null;
-      // A later row must not pay while an earlier date is still owed: the
-      // sheet says so.
-      return () => showReminderActions(
-        context,
-        r,
-        b.due,
-        earlierOwed: reminderEarlierOwed(r, b.due, aheadClock()),
-      );
-    }
-    if (b.emiPlanId case final id?) {
-      final e = finance.activeCardEmiPlans
-          .where((e) => e.plan.id == id)
-          .firstOrNull;
-      return e == null
-          ? null
-          : () => showEmiPlanEditor(context, card: e.card, existing: e.plan);
-    }
-    if (b.patternKey case final key?) return detectedActions?.call(context, key);
-    return null;
-  }
+  VoidCallback? _openOf(BuildContext context, ForwardItem item) =>
+      billOpens(context, finance, item.bill, detectedActions);
 
   @override
   Widget build(BuildContext context) {

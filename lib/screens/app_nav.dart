@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../look/look_colors.dart' show isNewLook;
 import '../models/account.dart';
 import '../models/dashboard_layout.dart';
 import '../widgets/reminder_editor_dialog.dart';
 import 'classifiers_screen.dart';
+import 'cockpit_tabs.dart' show LookBills, openLookBills, openLookBudgets;
 import 'people_screen.dart';
 import 'settings_screen.dart';
 import 'transactions_screen.dart';
@@ -374,7 +376,21 @@ class AppNav {
   /// group's page on the tab. From another group's page it goes over that
   /// page; from outside the Cockpit the hub goes in first, without a
   /// transition of its own, so Back from the group page lands on the hub.
+  ///
+  /// The new look has pages of its own for budgets and bills.
   void openCockpit(BuildContext context, int tab) {
+    if (isNewLook(context)) {
+      switch (tab) {
+        case kCockpitTabBudgets:
+          return openLookBudgets(context);
+        case kCockpitTabReminders:
+          return openLookBills(context);
+        case kCockpitTabSubscriptions:
+          return openLookBills(context, LookBills.subscriptions);
+        case kCockpitTabEmis:
+          return openLookBills(context, LookBills.emis);
+      }
+    }
     final scope = CockpitScope.maybeOf(context);
     if (scope != null && scope.show(tab)) return;
     final navigator = Navigator.of(context);
@@ -395,8 +411,8 @@ class AppNav {
 /// would be lost unasked. A route that reported a check
 /// ([reportUnsavedInput]) stops it only while that check says so. What the
 /// caller opens next lands under that route.
-void closePagesAboveGuard(BuildContext context) => Navigator.of(context)
-    .popUntil(
+void closePagesAboveGuard(BuildContext context) =>
+    Navigator.of(context).popUntil(
       (r) =>
           r.isFirst ||
           (r.popDisposition == RoutePopDisposition.doNotPop &&
@@ -469,6 +485,9 @@ void goNewReminder(BuildContext c) => showReminderEditor(c);
 void goNotificationSettings(BuildContext c) => Navigator.of(
   c,
 ).push(MaterialPageRoute<void>(builder: (_) => const NotificationsPage()));
+
+/// The new look's Bills, on what is coming up.
+void goBills(BuildContext c) => openLookBills(c);
 
 /// Who owes who, pushed over whatever is open.
 void goPeople(BuildContext c) => Navigator.of(

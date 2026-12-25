@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'look/look_parts.dart' show HoldTapsOnClose;
 import 'look/look_theme.dart';
 import 'providers/finance_provider.dart';
 import 'providers/settings_provider.dart';
@@ -126,6 +127,7 @@ class ExpenseTrackerApp extends StatelessWidget {
           theme: appThemeFor(_theme(settings), Brightness.light),
           darkTheme: appThemeFor(_theme(settings), Brightness.dark),
           themeMode: _theme(settings).mode,
+          navigatorObservers: [HoldTapsOnClose()],
           // Mode/accent changes cross-fade instead of snapping.
           themeAnimationDuration: const Duration(milliseconds: 400),
           themeAnimationCurve: Curves.easeOutCubic,

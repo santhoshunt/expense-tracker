@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_colors.dart';
+import '../look/look_parts.dart';
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/transaction.dart';
@@ -16,7 +18,10 @@ import '../widgets/dispose_scope.dart';
 import '../widgets/editor_sheet.dart';
 import '../widgets/glossy.dart';
 import '../widgets/grouped_surface.dart';
+import '../widgets/keyboard_unfocus.dart';
 import '../widgets/undo_snackbar.dart';
+
+part '../look/rewards_page.dart';
 
 /// Opens [CardRewardsPage] for the card with [accountId].
 Future<void> openCardRewards(BuildContext context, String accountId) =>
@@ -84,6 +89,13 @@ String rewardEstimateLine(Account card, RewardEstimate e) {
   return e.capped ? '$figure · capped' : figure;
 }
 
+/// The estimate's figure alone: "₹324", or "1,250 points, worth ₹312".
+String rewardEarnedText(Account card, RewardEstimate e) =>
+    card.rewards?.unit == RewardUnit.points
+    ? '${fmtPoints(e.earned)}'
+          '${e.rupees == null ? '' : ', worth ${fmtMoneyWhole(e.rupees!)}'}'
+    : fmtMoneyWhole(e.earned);
+
 /// The muted line under the estimate: "Cycle 16 Oct till 15 Nov · last cycle
 /// ₹290", or "Last month ₹290" for a card with no statement day.
 String rewardCycleLine(Account card, CardCycle cycle, RewardEstimate last) {
@@ -99,6 +111,23 @@ String rewardCycleLine(Account card, CardCycle cycle, RewardEstimate last) {
 /// whole ₹100s only ([CardRewards.wholeHundreds]).
 const String wholeHundredsNote =
     'This card counts whole ₹100s only, so ₹180 earns as ₹100.';
+
+/// How [card]'s estimate is worked out.
+String rewardEstimateNote(Account card) =>
+    'What this card earns in the current statement cycle, '
+    'from the rates set for it, rounded down. A card with no '
+    'statement day counts the calendar month. Every payment '
+    'out earns on the amount charged, less refunds, except '
+    'card bill payments, transfers paired with your own '
+    'accounts and payments with Earns cashback cleared. A '
+    'payment earns at the group picked on it, else the group '
+    'picked before for that merchant on this card, else the '
+    'first group naming its merchant, else the first holding '
+    "its category, else Everything else. Under a group's "
+    'minimum it earns nothing from that group. A split '
+    'payment earns once, on its total. '
+    '${card.rewards?.wholeHundreds == true ? '$wholeHundredsNote ' : ''}'
+    'The bank decides the real figure.';
 
 /// The categories a reward group may name: spending categories and Paid for
 /// Others, the rows a card's estimate counts. To sort is left out.
@@ -131,6 +160,9 @@ class _CardRewardsPageState extends State<CardRewardsPage> {
 
   /// Held here for the same reason as [_unit].
   late bool _wholeHundreds;
+
+  /// [setState], for the new look's page.
+  void _update(VoidCallback change) => setState(change);
 
   @override
   void initState() {
@@ -364,6 +396,7 @@ class _CardRewardsPageState extends State<CardRewardsPage> {
     final account = context.select<FinanceProvider, Account?>(
       (f) => f.accountById(widget.accountId),
     );
+    if (watchNewLook(context)) return _rewardsPage(account);
     final theme = Theme.of(context);
     final rewards = account?.rewards;
     final groups = rewards?.groups ?? const <RewardGroup>[];
@@ -549,6 +582,7 @@ Future<({RewardGroup? group})?> showRewardGroupDialog(
   final initialWords = {...words};
   return showEditorSheet<({RewardGroup? group})>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: controllers,
       child: StatefulBuilder(

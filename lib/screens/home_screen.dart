@@ -50,6 +50,8 @@ import '../widgets/undo_snackbar.dart';
 import 'accounts_screen.dart';
 import 'add_transaction_sheet.dart';
 import 'app_nav.dart';
+import 'cockpit_tabs.dart'
+    show budgetRequest, openLookBigBills, openLookBudget, openLookBudgets;
 import 'dashboard_screen.dart';
 import 'home_app_bar.dart';
 import 'people_screen.dart';
@@ -435,27 +437,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // A dated budget lists its whole range, by the day each row counts in.
   // [categoryId] narrows it to one slice of a tag budget's pie.
   void _viewBudget(String budgetId, DateTime month, {String? categoryId}) {
-    final range = context
+    final b = context
         .read<FinanceProvider>()
         .budgets
         .where((b) => b.id == budgetId)
-        .firstOrNull
-        ?.range;
+        .firstOrNull;
     _openTransactions(
-      range == null
+      b == null
           ? TxFilterRequest(
               budgetId: budgetId,
               categoryId: categoryId,
               month: month,
             )
-          : TxFilterRequest(
-              budgetId: budgetId,
-              categoryId: categoryId,
-              range: range,
-              rangeCounted: true,
-              // "12 till 18 Dec", as the trip shows it.
-              rangeLabel: fmtDayRange(range, DateTime.now()),
-            ),
+          : budgetRequest(b, month, categoryId: categoryId),
     );
   }
 
@@ -751,6 +745,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  /// The new look's own page for what a widget or a note is about, over the
+  /// tab in front; false when [action] has none. Open pages close first, as
+  /// for the Cockpit actions.
+  bool _openLookPage(LaunchAction action) {
+    if (!isNewLook(context)) return false;
+    final void Function(BuildContext context)? open = switch (action) {
+      LaunchAction.openBudget => openLookBudget,
+      LaunchAction.openBudgets => openLookBudgets,
+      LaunchAction.openUpcoming || LaunchAction.openAhead => goBills,
+      LaunchAction.openBigBills => openLookBigBills,
+      _ => null,
+    };
+    if (open == null) return false;
+    closePagesAboveGuard(context);
+    open(context);
+    return true;
+  }
+
   /// Takes the pending action only when Home is mounted and the app is
   /// unlocked; otherwise it waits for the next change. Whatever is open
   /// stays and the action lands on top. The two Cockpit actions close pages
@@ -769,6 +781,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     LaunchActions.instance.pending.value = null;
     // Any other widget, note or shortcut ends a Spending heatmap visit.
     if (action != LaunchAction.openHeatmap) AppNav.instance.endHeatmapVisit();
+    if (_openLookPage(action)) return;
     switch (action) {
       case LaunchAction.addExpense:
         showAddTransactionSheet(context);
@@ -1625,8 +1638,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final newLook = _look != AppLook.classic;
     final onMap = _firstTabIsMap;
     final mapBackground = onMap ? LookColors.of(context).bg : null;
-    // The new look's Payments draws its own top, with Filter and Select.
-    final ownTop = newLook && _index == kHomeTabTransactions;
+    // The new look's Payments and Accounts draw their own top.
+    final ownTop = newLook && _index != kHomeTabDashboard;
     final canPlay =
         onMap &&
         context.select<FinanceProvider, bool>(

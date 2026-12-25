@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../look/look_parts.dart' show LookChip, LookChoices;
 import '../models/spend_budget.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -47,6 +48,7 @@ Future<void> showBudgetDialog(
   // budget goes with Undo.
   final deleteRequested = await showEditorSheet<bool>(
     context,
+    page: true,
     builder: (_) => _BudgetSheet(
       kind: kind,
       existing: existing,
@@ -90,14 +92,21 @@ class _BudgetSheet extends StatefulWidget {
 class _BudgetSheetState extends State<_BudgetSheet> {
   late _BudgetKind? _kind = widget.kind;
 
+  /// The new look's page picks the kind in the form itself: what was typed
+  /// goes along when it changes.
+  ({String name, String limit}) _typed = (name: '', limit: '');
+
   @override
   Widget build(BuildContext context) {
+    final page = isEditorPage(context);
     // Back drops what the form held, after "Discard changes?" when it
     // holds edits (EditorSheetBody asks): the kind can still change.
-    final onBack = widget.kind == null
+    final onBack = widget.kind == null && !page
         ? () => setState(() => _kind = null)
         : null;
-    return switch (_kind) {
+    final kind = _kind ?? (page ? _BudgetKind.monthly : null);
+    final pick = widget.kind == null && page ? _pickKind : null;
+    return switch (kind) {
       null => _kindList(context),
       _BudgetKind.monthly => _MonthlyBudgetForm(
         existing: widget.existing,
@@ -106,14 +115,23 @@ class _BudgetSheetState extends State<_BudgetSheet> {
         presetCategoryIds: widget.presetCategoryIds,
         allowDelete: widget.allowDelete,
         onBack: onBack,
+        typed: _typed,
+        onKind: pick,
       ),
       _BudgetKind.trip => _TripBudgetForm(
         existing: widget.existing,
         allowDelete: widget.allowDelete,
         onBack: onBack,
+        typed: _typed,
+        onKind: pick,
       ),
     };
   }
+
+  void _pickKind(_BudgetKind kind, String name, String limit) => setState(() {
+    _typed = (name: name, limit: limit);
+    _kind = kind;
+  });
 
   /// "New budget": the two kinds, each opening its own form.
   Widget _kindList(BuildContext context) {
@@ -182,6 +200,33 @@ class _BudgetSheetState extends State<_BudgetSheet> {
     );
   }
 }
+
+typedef _OnKind = void Function(_BudgetKind kind, String name, String limit);
+
+/// "For": every month, or a trip. On a new budget in the new look.
+List<Widget> _kindChoice(
+  BuildContext context,
+  _BudgetKind now,
+  ValueChanged<_BudgetKind> onPick,
+) => [
+  Text('For', style: Theme.of(context).textTheme.labelLarge),
+  const SizedBox(height: 8),
+  LookChoices([
+    for (final (kind, label) in const [
+      (_BudgetKind.monthly, 'Every month'),
+      (_BudgetKind.trip, 'A trip'),
+    ])
+      LookChip(
+        label,
+        key: ValueKey('budget-kind-${kind.name}'),
+        on: kind == now,
+        onTap: () {
+          if (kind != now) onPick(kind);
+        },
+      ),
+  ]),
+  const SizedBox(height: 16),
+];
 
 /// Deletes [budget] and offers Undo on [context]'s messenger.
 void _deleteWithUndo(
@@ -300,7 +345,13 @@ class _MonthlyBudgetForm extends StatefulWidget {
   /// Back to the kind list; only on a new budget.
   final VoidCallback? onBack;
 
+  /// Typed before the kind changed, and what changes it: in the new look.
+  final ({String name, String limit}) typed;
+  final _OnKind? onKind;
+
   const _MonthlyBudgetForm({
+    required this.typed,
+    this.onKind,
     this.existing,
     this.presetName,
     this.presetMode,
@@ -359,6 +410,11 @@ class _MonthlyBudgetFormState extends State<_MonthlyBudgetForm> {
     _initialSelected = {..._selected};
     _initialIconKey = _iconKey;
     _initialTag = _tag;
+    if (widget.onKind != null) {
+      _nameCtrl.text = widget.typed.name;
+      _limitCtrl.text = widget.typed.limit;
+      _open = true;
+    }
   }
 
   @override
@@ -459,7 +515,11 @@ class _MonthlyBudgetFormState extends State<_MonthlyBudgetForm> {
     }
 
     return EditorSheetBody(
-      title: existing == null ? 'New monthly budget' : 'Edit budget',
+      title: existing != null
+          ? 'Edit budget'
+          : widget.onKind == null
+          ? 'New monthly budget'
+          : 'New budget',
       onBack: widget.onBack,
       menu: _deleteMenu(context, existing, widget.allowDelete),
       menuTooltip: 'Budget actions',
@@ -509,6 +569,12 @@ class _MonthlyBudgetFormState extends State<_MonthlyBudgetForm> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 16),
+        if (widget.onKind case final onKind?)
+          ..._kindChoice(
+            context,
+            _BudgetKind.monthly,
+            (k) => onKind(k, _nameCtrl.text, _limitCtrl.text),
+          ),
         GroupedSurface(
           first: true,
           last: true,
@@ -680,7 +746,17 @@ class _TripBudgetForm extends StatefulWidget {
   /// Back to the kind list; only on a new budget.
   final VoidCallback? onBack;
 
-  const _TripBudgetForm({this.existing, this.allowDelete = false, this.onBack});
+  /// As on [_MonthlyBudgetForm].
+  final ({String name, String limit}) typed;
+  final _OnKind? onKind;
+
+  const _TripBudgetForm({
+    this.existing,
+    this.allowDelete = false,
+    this.onBack,
+    required this.typed,
+    this.onKind,
+  });
 
   @override
   State<_TripBudgetForm> createState() => _TripBudgetFormState();
@@ -739,6 +815,10 @@ class _TripBudgetFormState extends State<_TripBudgetForm> {
     _initialLimit = _limitCtrl.text;
     _initialTag = _tagCtrl.text;
     _initialRange = _range;
+    if (widget.onKind != null) {
+      _nameCtrl.text = widget.typed.name;
+      _limitCtrl.text = widget.typed.limit;
+    }
   }
 
   @override
@@ -825,7 +905,11 @@ class _TripBudgetFormState extends State<_TripBudgetForm> {
         ].any((t) => tagKey(t) == tagKey(tag));
     final suggestions = finance.tagSuggestions.take(8).toList();
     return EditorSheetBody(
-      title: existing == null ? 'New trip budget' : 'Edit trip budget',
+      title: existing != null
+          ? 'Edit trip budget'
+          : widget.onKind == null
+          ? 'New trip budget'
+          : 'New budget',
       onBack: widget.onBack,
       menu: _deleteMenu(context, existing, widget.allowDelete),
       menuTooltip: 'Budget actions',
@@ -859,6 +943,12 @@ class _TripBudgetFormState extends State<_TripBudgetForm> {
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 16),
+        if (widget.onKind case final onKind?)
+          ..._kindChoice(
+            context,
+            _BudgetKind.trip,
+            (k) => onKind(k, _nameCtrl.text, _limitCtrl.text),
+          ),
         InkWell(
           key: const ValueKey('trip-dates'),
           borderRadius: BorderRadius.circular(AppRadius.control),

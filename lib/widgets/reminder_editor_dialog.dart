@@ -240,12 +240,14 @@ Future<void> showReminderEditor(
 
   await showEditorSheet<void>(
     context,
+    page: true,
     builder: (ctx) => DisposeScope(
       disposables: [nameCtrl, amountCtrl],
       child: StatefulBuilder(
         builder: (ctx, setState) {
           final theme = Theme.of(ctx);
           final scheme = theme.colorScheme;
+          final page = isEditorPage(ctx);
           final amountText = amountCtrl.text.trim();
           final amount = amountText.isEmpty ? null : parseAmount(amountText);
           final amountBad =
@@ -273,20 +275,23 @@ Future<void> showReminderEditor(
               !(once && shownDate == null);
           final d = draft(amount: amountBad ? null : amount, income: income);
           // The footnote's full text, now the Repeats tip.
+          final (shows, tab, from) = page
+              ? ('in Bills a month ahead', '', 'in Bills')
+              : (
+                  'on the Next 7 days card a week ahead',
+                  ' on the Ahead tab',
+                  'from the Next 7 days card',
+                );
           final repeatsHelp = income
-              ? 'Shows on the Next 7 days card a week ahead and adds to the '
-                    'expected balance on the Ahead tab from the day after it '
-                    'is due. Mark it paid from the Next 7 days card once it '
-                    'arrives.'
+              ? 'Shows $shows and adds to the expected balance$tab from the '
+                    'day after it is due. Mark it paid $from once it arrives.'
               : autoAdd
-              ? 'Shows on the Next 7 days card a week ahead, and records the '
-                    'expense on the due day when you open the app or a '
-                    'background import runs.'
-              : 'Shows on the Next 7 days card a week ahead, and notifies '
-                    'from 2 days before. Alerts are checked when the app '
-                    'opens and about every 6 hours while it is closed. A bank '
-                    'SMS for this amount near the due day marks it paid; '
-                    'otherwise mark it paid from the Next 7 days card.';
+              ? 'Shows $shows, and records the expense on the due day when '
+                    'you open the app or a background import runs.'
+              : 'Shows $shows, and notifies from 2 days before. Alerts are '
+                    'checked when the app opens and about every 6 hours while '
+                    'it is closed. A bank SMS for this amount near the due '
+                    'day marks it paid; otherwise mark it paid $from.';
           final paidFrom = accountId == null
               ? null
               : accounts.where((a) => a.id == accountId).firstOrNull;
@@ -363,7 +368,13 @@ Future<void> showReminderEditor(
               MediaQuery.sizeOf(ctx).width < 360;
 
           return EditorSheetBody(
-            title: existing == null ? 'New reminder' : 'Edit reminder',
+            title: page
+                ? existing == null
+                      ? 'New bill'
+                      : 'Edit bill'
+                : existing == null
+                ? 'New reminder'
+                : 'Edit reminder',
             menu: existing != null && allowDelete
                 ? [
                     PopupMenuItem(
@@ -387,11 +398,11 @@ Future<void> showReminderEditor(
             footerExtra: once && shownDate == null
                 ? null
                 : Text(
-                    reminderSummaryLine(d, DateTime.now()),
+                    reminderSummaryLine(d, DateTime.now(), bills: page),
                     // Two: a date already passed this month adds a
                     // sentence about it.
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: page ? null : 2,
+                    overflow: page ? null : TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -420,9 +431,13 @@ Future<void> showReminderEditor(
                 ),
                 textInputAction: TextInputAction.done,
                 decoration: InputDecoration(
-                  labelText: autoAdd && !income
+                  labelText: page || autoAdd && !income
                       ? 'Amount'
                       : 'Expected amount (optional)',
+                  // Whole in large text, where the longer name is cut.
+                  helperText: page && !(autoAdd && !income)
+                      ? 'Leave it out if it changes'
+                      : null,
                   prefixText: '₹ ',
                   errorText: amountBad
                       ? 'Enter a positive number'
@@ -450,7 +465,7 @@ Future<void> showReminderEditor(
                 children: [
                   for (final r in _Repeat.values)
                     ChoiceChip(
-                      label: Text(r.label),
+                      label: Text(page ? r.plain : r.label),
                       selected:
                           r == (once ? _Repeat.once : _Repeat.of(repeats)),
                       onSelected: (_) => setState(() {
@@ -641,6 +656,10 @@ void showReminderActions(
   DateTime? earlierOwed,
 }) {
   final finance = context.read<FinanceProvider>();
+  // The row this was opened from goes when an alert pays the bill meanwhile;
+  // the page's messenger and navigator stay.
+  final messenger = ScaffoldMessenger.of(context);
+  final page = Navigator.of(context).context;
   final payFirst = earlierOwed == null
       ? null
       : reminderPayFirstLine(earlierOwed);
@@ -679,8 +698,11 @@ void showReminderActions(
                       ),
                   onTap: () async {
                     Navigator.pop(ctx);
-                    final messenger = ScaffoldMessenger.of(context);
-                    final before = r;
+                    // As it is now, as for Mark paid below.
+                    final before = finance.reminders.firstWhere(
+                      (x) => x.id == r.id,
+                      orElse: () => r,
+                    );
                     final txId = await finance.addReminderPaymentNow(
                       r.id,
                       due,
@@ -709,10 +731,14 @@ void showReminderActions(
                   subtitle: whyOff,
                   onTap: () {
                     Navigator.pop(ctx);
-                    final before = r;
+                    // As it is now: an alert's own mark outlives this Undo.
+                    final before = finance.reminders.firstWhere(
+                      (x) => x.id == r.id,
+                      orElse: () => r,
+                    );
                     finance.markReminderPaid(r.id, due);
-                    showUndoSnackBar(
-                      context,
+                    showUndoSnackBarOn(
+                      messenger,
                       '${r.name} marked paid',
                       () => finance.updateReminder(before),
                       icon: Icons.task_alt,
@@ -725,7 +751,10 @@ void showReminderActions(
                 title: const Text('Edit'),
                 onTap: () {
                   Navigator.pop(ctx);
-                  showReminderEditor(context, existing: r);
+                  showReminderEditor(
+                    context.mounted ? context : page,
+                    existing: r,
+                  );
                 },
               ),
               // Red on the icon and its word, on the sheet's plain surface.
@@ -734,7 +763,10 @@ void showReminderActions(
                 title: Text('Delete', style: TextStyle(color: scheme.error)),
                 onTap: () {
                   Navigator.pop(ctx);
-                  deleteReminderWithUndo(context, r.id);
+                  deleteReminderWithUndo(
+                    context.mounted ? context : page,
+                    r.id,
+                  );
                 },
               ),
               const SizedBox(height: 8),
@@ -757,7 +789,10 @@ void showReminderActions(
 /// (made on 7 Nov, due on the 1st: 1 Nov). Read as paid here, the line names
 /// 1 Dec instead, then says the saved reminder lists 1 Nov as overdue, as
 /// the app will.
-String reminderSummaryLine(Reminder draft, DateTime now) {
+///
+/// With [bills], money expected in says its day: the new look's Bills lists
+/// it from the start.
+String reminderSummaryLine(Reminder draft, DateTime now, {bool bills = false}) {
   var due = reminderNextDue(draft, now);
   final today = DateTime(now.year, now.month, now.day);
   DateTime? overdue;
@@ -771,6 +806,7 @@ String reminderSummaryLine(Reminder draft, DateTime now) {
       : '. ${fmtDateCompact(overdue)} shows as overdue until you mark it '
             'paid.';
   if (reminderIsIncome(draft)) {
+    if (bills) return 'Expected on ${fmtDateCompact(due)}$then';
     final shows = DateTime(due.year, due.month, due.day - 7);
     return 'Shows on Next 7 days from ${fmtDateCompact(shows)}$then';
   }
@@ -793,6 +829,13 @@ enum _Repeat {
   final SubscriptionCycle? cycle;
 
   const _Repeat(this.label, this.cycle);
+
+  /// The new look's words for it.
+  String get plain => switch (this) {
+    quarterly => 'Every 3 months',
+    halfYearly => 'Every 6 months',
+    _ => label,
+  };
 
   static _Repeat of(SubscriptionCycle c) =>
       values.firstWhere((r) => r.cycle == c);
