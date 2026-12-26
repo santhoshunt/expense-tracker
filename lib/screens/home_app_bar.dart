@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../look/look_colors.dart' show isNewLook;
+import '../look/look_colors.dart' show LookColors, isNewLook;
 import '../utils/app_theme.dart';
 import 'app_nav.dart';
 import 'classifiers_screen.dart';
@@ -118,6 +118,67 @@ class SettingsButton extends StatelessWidget {
       onPressed: () => Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => const SettingsScreen()),
+      ),
+    );
+  }
+}
+
+/// The new look's button between the two faces of the month, in the place
+/// Settings has in Classic: "3D" on the map, "Map" on the planets.
+class FaceButton extends StatelessWidget {
+  /// Whether the planets show now.
+  final bool planets;
+  final VoidCallback onTap;
+
+  const FaceButton({super.key, required this.planets, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final tip = planets ? 'Show the money map' : 'Show the planets';
+    return Tooltip(
+      message: tip,
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: tip,
+        excludeSemantics: true,
+        onTap: onTap,
+        // As wide as the button it stands in for: the title keeps its room.
+        // Drawn inside its 48dp tap area, off the balance beside it.
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(6, 4, 0, 4),
+              child: Ink(
+                width: 42,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: look.panel,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      planets ? 'Map' : '3D',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: look.ink,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

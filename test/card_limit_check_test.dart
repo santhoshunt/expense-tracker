@@ -239,7 +239,7 @@ void main() {
       }
 
       await settle();
-      if (look == AppLook.map) {
+      if (look != AppLook.classic) {
         await tester.ensureVisible(find.text('Check a card'));
         await tester.tap(find.text('Check a card'));
         await settle();
@@ -269,7 +269,7 @@ void main() {
       expect(of(p).creditLimit, 300000);
       expect(notice, findsNothing);
       expect(find.byType(CardLimitNotice).hitTestable(), findsNothing);
-      if (look == AppLook.map) {
+      if (look != AppLook.classic) {
         expect(find.byType(LookPage), findsOneWidget);
       }
       await tester.pumpWidget(const SizedBox());

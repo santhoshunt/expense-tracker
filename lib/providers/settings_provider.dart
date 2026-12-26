@@ -67,10 +67,12 @@ enum YearStart {
 }
 
 /// How the app looks: the dashboard and its bar, or this month drawn as a map
-/// of blocks with pages of its own (lib/look).
+/// of blocks with pages of its own (lib/look), flat or in the colours of
+/// space. Stored by name: a version that does not know one uses its default.
 enum AppLook {
   classic('Classic'),
-  map('New');
+  map('Map'),
+  space('Space');
 
   final String label;
   const AppLook(this.label);
@@ -115,6 +117,10 @@ class SettingsProvider extends ChangeNotifier {
   static const _kTiltGlow = 'tilt_glow_v1';
   static const _kLook = 'look_v1';
   static const _kLookNote = 'look_note_v1';
+  static const _kPlanetsBurst = 'planets_burst_v1';
+  static const _kPlanetsBurstOn = 'planets_burst_on_v1';
+  static const _kPlanetsRest = 'planets_rest_v1';
+  static const _kPlanetsTilt = 'planets_tilt_v1';
   static const _kLastAddAccount = 'last_add_account_v1';
   static const _kDismissedPairs = 'pair_dismissed_v1';
   static const _kIgnoredGaps = 'gap_ignored_v1';
@@ -176,6 +182,11 @@ class SettingsProvider extends ChangeNotifier {
   bool _tiltGlow = true;
   AppLook _look = _unsetLook;
   bool _lookNote = false;
+  bool _planetsOpen = false;
+  String? _planetsBurstMonth;
+  bool _planetsBurst = true;
+  bool _planetsRest = true;
+  bool _planetsTilt = true;
   String? _lastAddAccount;
   CategoryOrder _categoryOrder = CategoryOrder.mostUsed;
   CategorySort _categorySort = CategorySort.biggestChange;
@@ -273,9 +284,33 @@ class SettingsProvider extends ChangeNotifier {
   /// Every look but Classic: what a page asks before it draws the new way.
   bool get isNewLook => _look != AppLook.classic;
 
-  /// The theme as chosen now, as [startTheme] reads it before the load.
+  /// What the app wears now: the stored look, and space for as long as the
+  /// planets show over the map. The theme is made from it, so a page that
+  /// draws asks `LookColors.of(context).isSpace` and nothing else.
+  AppLook get dress =>
+      _planetsOpen && _look == AppLook.map ? AppLook.space : _look;
+
+  /// Whether the first tab shows the month as planets. In memory only: the
+  /// app always starts on the map.
+  bool get planetsOpen => _planetsOpen;
+
+  /// The month ("2026-12") the star last burst in, null for never. Per
+  /// device, as the three switches below: backups leave them out.
+  String? get planetsBurstMonth => _planetsBurstMonth;
+
+  /// The star bursts when the planets open below zero.
+  bool get planetsBurst => _planetsBurst;
+
+  /// The planets come to rest when nobody touches them.
+  bool get planetsRest => _planetsRest;
+
+  /// The planets turn a little with the phone.
+  bool get planetsTilt => _planetsTilt;
+
+  /// The theme to wear now. Without the planets, what [startTheme] reads
+  /// before the load.
   StartTheme get theme =>
-      (mode: _mode, accent: _accent, palette: _palette, look: _look);
+      (mode: _mode, accent: _accent, palette: _palette, look: dress);
 
   /// The account the last payment typed in was saved on, chosen again on the
   /// new look's next one; null for none. Per device: backups leave it out.
@@ -481,6 +516,13 @@ class SettingsProvider extends ChangeNotifier {
         await _persistPref(_kLookNote, (p) => p.setBool(_kLookNote, _lookNote));
       }
     }
+    _planetsBurstMonth = tryRead(() => prefs.getString(_kPlanetsBurst), null);
+    _planetsBurst = tryRead(
+      () => prefs.getBool(_kPlanetsBurstOn) ?? true,
+      true,
+    );
+    _planetsRest = tryRead(() => prefs.getBool(_kPlanetsRest) ?? true, true);
+    _planetsTilt = tryRead(() => prefs.getBool(_kPlanetsTilt) ?? true, true);
     _lastAddAccount = tryRead(() => prefs.getString(_kLastAddAccount), null);
     _dismissedPairs = tryRead(
       () => (prefs.getStringList(_kDismissedPairs) ?? const []).toSet(),
@@ -1113,13 +1155,56 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   /// Stored even when it is the look already worn: picking the default is a
-  /// choice too, and answers [lookNote].
+  /// choice too, and answers [lookNote]. Picked by hand, so the planets close:
+  /// the page shows the look that was picked.
   Future<void> setLook(AppLook look) async {
-    final changed = look != _look || _lookNote;
+    final changed = look != _look || _lookNote || _planetsOpen;
     _look = look;
     _lookNote = false;
+    _planetsOpen = false;
     if (changed) notifyListeners();
     await _persistPref(_kLook, (p) => p.setString(_kLook, look.name));
+  }
+
+  /// Shows the planets or the map on the first tab. Classic has neither.
+  void setPlanetsOpen(bool open) {
+    if (open == _planetsOpen || (open && !isNewLook)) return;
+    _planetsOpen = open;
+    notifyListeners();
+  }
+
+  /// Nothing on screen shows it: it is read when the planets open.
+  Future<void> setPlanetsBurstMonth(String month) async {
+    if (month == _planetsBurstMonth) return;
+    _planetsBurstMonth = month;
+    await _persistPref(
+      _kPlanetsBurst,
+      (p) => p.setString(_kPlanetsBurst, month),
+    );
+  }
+
+  Future<void> setPlanetsBurst(bool on) async {
+    if (on == _planetsBurst) return;
+    _planetsBurst = on;
+    notifyListeners();
+    await _persistPref(
+      _kPlanetsBurstOn,
+      (p) => p.setBool(_kPlanetsBurstOn, on),
+    );
+  }
+
+  Future<void> setPlanetsRest(bool on) async {
+    if (on == _planetsRest) return;
+    _planetsRest = on;
+    notifyListeners();
+    await _persistPref(_kPlanetsRest, (p) => p.setBool(_kPlanetsRest, on));
+  }
+
+  Future<void> setPlanetsTilt(bool on) async {
+    if (on == _planetsTilt) return;
+    _planetsTilt = on;
+    notifyListeners();
+    await _persistPref(_kPlanetsTilt, (p) => p.setBool(_kPlanetsTilt, on));
   }
 
   /// Nothing on screen shows it until the next payment opens, so no one is

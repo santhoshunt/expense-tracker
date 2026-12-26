@@ -79,7 +79,11 @@ class LookSplitPage extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: [
-          LookFigure(figure: fmtMoneyWhole(figure), sub: sub),
+          LookFigure(
+            art: LookArt.system,
+            figure: fmtMoneyWhole(figure),
+            sub: sub,
+          ),
           LookSection(
             children: lines.isEmpty
                 ? [LookNote('Nothing here in $when any more.')]
@@ -286,7 +290,7 @@ class _Mark extends StatelessWidget {
       height: 38,
       decoration: BoxDecoration(
         color: color == null ? look.panel : blockColor(color!),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(look.isSpace ? 19 : 10),
       ),
       child: Icon(icon, size: 21, color: color == null ? look.ink : kBlockInk),
     );

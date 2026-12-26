@@ -2,8 +2,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'look/look_colors.dart' show LookColors;
 import 'look/look_parts.dart' show HoldTapsOnClose;
 import 'look/look_theme.dart';
+import 'look/space_paint.dart' show SpacePictures;
 import 'providers/finance_provider.dart';
 import 'providers/settings_provider.dart';
 import 'screens/home_screen.dart';
@@ -12,6 +14,7 @@ import 'services/drive_backup_service.dart';
 import 'services/launch_actions.dart';
 import 'services/notification_service.dart';
 import 'services/sms_import_service.dart';
+import 'widgets/glossy.dart' show AmbientBackground;
 import 'widgets/glow_tilt.dart';
 import 'widgets/import_wait_screen.dart';
 import 'widgets/keyboard_unfocus.dart';
@@ -46,12 +49,25 @@ Future<void> main() async {
   await LaunchActions.instance.init(
     coldNotificationPayload: NotificationService.instance.launchPayload,
   );
-  runApp(
-    ExpenseTrackerApp(
-      importWait: importWait,
-      startTheme: importWait?.theme ?? await readStartTheme(),
-    ),
-  );
+  final startTheme = importWait?.theme ?? await readStartTheme();
+  await readSpaceFirst(startTheme, SpacePictures.instance.read);
+  runApp(ExpenseTrackerApp(importWait: importWait, startTheme: startTheme));
+}
+
+/// In space the pictures of the sky are read before the first frame, so that no
+/// page shows without them. For a second at most: slow ones appear when they
+/// are there, and without any the app starts just the same.
+@visibleForTesting
+Future<void> readSpaceFirst(
+  StartTheme? start,
+  Future<void> Function() read,
+) async {
+  if (start?.look != AppLook.space) return;
+  try {
+    await read().timeout(const Duration(seconds: 1));
+  } catch (e) {
+    debugPrint('Started without the sky: $e');
+  }
 }
 
 /// The headless engine's entry point (SmsImportWorker.kt): loads the
@@ -95,6 +111,11 @@ Future<void> backgroundImportMain() async {
   await BackgroundImportScheduler.finished(imported, ok: ok);
 }
 
+/// Mode and accent changes cross-fade instead of snapping. The planets come at
+/// once: every page would rebuild for 400 ms while they load.
+Duration themeChangeTime(SettingsProvider settings) =>
+    settings.planetsOpen ? Duration.zero : const Duration(milliseconds: 400);
+
 class ExpenseTrackerApp extends StatelessWidget {
   /// Set when the app opened during a background import: its theme stands
   /// in until settings load, so the wait screen does not change colour,
@@ -128,8 +149,7 @@ class ExpenseTrackerApp extends StatelessWidget {
           darkTheme: appThemeFor(_theme(settings), Brightness.dark),
           themeMode: _theme(settings).mode,
           navigatorObservers: [HoldTapsOnClose()],
-          // Mode/accent changes cross-fade instead of snapping.
-          themeAnimationDuration: const Duration(milliseconds: 400),
+          themeAnimationDuration: themeChangeTime(settings),
           themeAnimationCurve: Curves.easeOutCubic,
           // App-wide: kill the stray selection handle left behind when the
           // keyboard is minimized with the system gesture (field keeps focus,
@@ -160,7 +180,16 @@ class _Root extends StatelessWidget {
     if (!loaded) {
       final wait = importWait;
       if (wait != null) return ImportWaitScreen(wait);
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      const spinner = Center(child: CircularProgressIndicator());
+      // The sky, as behind every page in space; the other looks as they were.
+      return LookColors.of(context).isSpace
+          ? const AmbientBackground(
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                body: spinner,
+              ),
+            )
+          : const Scaffold(body: spinner);
     }
     return const HomeScreen();
   }

@@ -237,7 +237,11 @@ class _WhatsNewState extends State<_WhatsNew> {
           body: ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
-              LookFigure(figure: versionLabel(widget.tag), sub: 'You have it'),
+              LookFigure(
+                art: LookArt.system,
+                figure: versionLabel(widget.tag),
+                sub: 'You have it',
+              ),
               LookSection(
                 children: waiting
                     ? const [LinearProgressIndicator()]
@@ -617,6 +621,7 @@ class _UpdateSheetState extends State<UpdateSheet> with WidgetsBindingObserver {
             },
           ),
           LookFigure(
+            art: LookArt.system,
             figure: versionLabel(_picked.tag),
             sub:
                 'You have ${versionLabel(widget.updates.currentVersion)}. '

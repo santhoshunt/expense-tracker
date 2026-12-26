@@ -46,6 +46,18 @@ class LookColors extends ThemeExtension<LookColors> {
   final Color main;
   final Color onMain;
 
+  /// The blue of the star, in space.
+  final Color star;
+
+  /// Whether this is space: the one thing to ask before drawing its sky,
+  /// planets or glow. True in the Space look, and in Map while the planets
+  /// show.
+  final bool isSpace;
+
+  /// What a part that covers its whole page paints: [bg], or nothing where
+  /// the sky behind the page must show through.
+  Color get page => isSpace ? Colors.transparent : bg;
+
   const LookColors({
     required this.bg,
     required this.panel,
@@ -58,6 +70,8 @@ class LookColors extends ThemeExtension<LookColors> {
     required this.income,
     required this.main,
     required this.onMain,
+    this.star = const Color(0xFF9DB4FF),
+    this.isSpace = false,
   });
 
   static const dark = LookColors(
@@ -88,16 +102,36 @@ class LookColors extends ThemeExtension<LookColors> {
     onMain: Color(0xFFFFFFFF),
   );
 
+  /// Space, always dark.
+  static const space = LookColors(
+    bg: Color(0xFF05060C),
+    panel: Color(0xFF1B1F33),
+    ink: Color(0xFFFBFBFA),
+    mute: Color(0xFFC0C6DD),
+    line: Color(0xFF5B678F),
+    hatch: Color(0xFF0C1020),
+    thin: Color(0xFF232842),
+    out: Color(0xFFFF9A86),
+    income: Color(0xFF74DEB0),
+    main: Color(0xFFFBFBFA),
+    onMain: Color(0xFF05060C),
+    isSpace: true,
+  );
+
   /// The set for [brightness] with the user's dark theme and accent colour.
   /// The default dark theme is [dark]; any other lends its background,
-  /// panels and text. [accent] null leaves [main] in ink.
+  /// panels and text. [accent] null leaves [main] in ink. In [space] there is
+  /// one set, whatever the brightness and the dark theme.
   factory LookColors.resolve(
     Brightness brightness, {
     AppPalette palette = AppPalette.standard,
     Color? accent,
+    bool space = false,
   }) {
     final p = palette.colors;
-    final base = brightness == Brightness.light
+    final base = space
+        ? LookColors.space
+        : brightness == Brightness.light
         ? light
         : palette == AppPalette.standard
         ? dark
@@ -114,7 +148,7 @@ class LookColors extends ThemeExtension<LookColors> {
           );
     if (accent == null) return base;
     // Pages not redrawn yet write small text in it, on the page or a panel.
-    final main = brightness == Brightness.light
+    final main = !space && brightness == Brightness.light
         ? darkenForContrast(accent, base.panel, 4.5)
         : lightenForContrast(accent, base.panel, 4.5);
     return base.copyWith(
@@ -145,6 +179,7 @@ class LookColors extends ThemeExtension<LookColors> {
     Color? income,
     Color? main,
     Color? onMain,
+    Color? star,
   }) => LookColors(
     bg: bg ?? this.bg,
     panel: panel ?? this.panel,
@@ -157,6 +192,8 @@ class LookColors extends ThemeExtension<LookColors> {
     income: income ?? this.income,
     main: main ?? this.main,
     onMain: onMain ?? this.onMain,
+    star: star ?? this.star,
+    isSpace: isSpace,
   );
 
   @override
@@ -175,11 +212,13 @@ class LookColors extends ThemeExtension<LookColors> {
       income: mix(income, other.income),
       main: mix(main, other.main),
       onMain: mix(onMain, other.onMain),
+      star: mix(star, other.star),
+      isSpace: t < 0.5 ? isSpace : other.isSpace,
     );
   }
 
   List<Color> get _all => [
-    bg, panel, ink, mute, line, hatch, thin, out, income, main, onMain, //
+    bg, panel, ink, mute, line, hatch, thin, out, income, main, onMain, star, //
   ];
 
   // By value, as AppColors: a theme rebuilt with equal colours must equal
@@ -187,12 +226,13 @@ class LookColors extends ThemeExtension<LookColors> {
   @override
   bool operator ==(Object other) =>
       other is LookColors &&
+      other.isSpace == isSpace &&
       Iterable<int>.generate(
         _all.length,
       ).every((i) => _all[i] == other._all[i]);
 
   @override
-  int get hashCode => Object.hashAll(_all);
+  int get hashCode => Object.hashAll([..._all, isSpace]);
 }
 
 /// A category's own colour, lightened until [kBlockInk] on it reads at 7

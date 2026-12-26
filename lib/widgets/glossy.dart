@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../look/look_colors.dart';
+import '../look/space_dress.dart';
 import '../utils/app_theme.dart';
 import '../utils/haptics.dart';
 import 'glow_tilt.dart';
@@ -14,7 +15,7 @@ import 'motion.dart';
 ///
 /// Under a [GlowTilt] the glows drift with the phone's tilt, the faint one
 /// half as far the other way, for depth. The new look is flat: its
-/// background alone.
+/// background alone, in space with the sky over it.
 class AmbientBackground extends StatelessWidget {
   final Widget child;
 
@@ -23,10 +24,16 @@ class AmbientBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    if (theme.extension<LookColors>() != null) {
+    if (theme.extension<LookColors>() case final look?) {
       return ColoredBox(
         color: theme.scaffoldBackgroundColor,
-        child: RepaintBoundary(child: child),
+        child: CustomPaint(
+          // Between Classic and the new look the page is built anew, as their
+          // text styles cannot blend; between the map and space it stays.
+          key: const ValueKey('look'),
+          painter: look.isSpace ? spaceSky(context) : null,
+          child: RepaintBoundary(child: child),
+        ),
       );
     }
     return ColoredBox(

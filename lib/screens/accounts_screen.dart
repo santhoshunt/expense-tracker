@@ -10,6 +10,7 @@ import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/look_sheets.dart' show payWords;
 import '../look/map_layout.dart' show kMapGap;
+import '../look/space_paint.dart' show SpaceBlockPainter;
 import '../models/account.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
@@ -1444,13 +1445,16 @@ class _GoalProgress extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 10),
-        AnimatedProgress(
-          value: goal <= 0 ? 0 : (balance / goal).clamp(0.0, 1.0),
-          minHeight: 8,
-          borderRadius: const BorderRadius.all(Radius.circular(5)),
-          color: colors.green,
-          backgroundColor: colors.green.withValues(alpha: 0.12),
-        ),
+        if (LookColors.of(context).isSpace)
+          LookBar(share: goal <= 0 ? 0 : balance / goal, color: colors.green)
+        else
+          AnimatedProgress(
+            value: goal <= 0 ? 0 : (balance / goal).clamp(0.0, 1.0),
+            minHeight: 8,
+            borderRadius: const BorderRadius.all(Radius.circular(5)),
+            color: colors.green,
+            backgroundColor: colors.green.withValues(alpha: 0.12),
+          ),
         const SizedBox(height: 6),
         if (reached)
           text

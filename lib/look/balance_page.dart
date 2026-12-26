@@ -43,6 +43,7 @@ class LookBalancePage extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           LookFigure(
+            art: LookArt.star(balance),
             figure: fmtMoneyTidy(balance),
             bad: below,
             sub: !byAccount

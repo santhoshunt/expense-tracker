@@ -204,7 +204,9 @@ extension on GroupsTab {
                   height: 38,
                   decoration: BoxDecoration(
                     color: blockColor(g.color),
-                    borderRadius: BorderRadius.circular(kLookRadius),
+                    borderRadius: BorderRadius.circular(
+                      LookColors.of(context).isSpace ? 19 : kLookRadius,
+                    ),
                   ),
                   child: const Icon(
                     Icons.workspaces_outlined,

@@ -153,6 +153,9 @@ class _LookHistoryPageState extends State<LookHistoryPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             LookFigure(
+              art: category == null
+                  ? LookArt.planet(title, kLookViolet)
+                  : LookArt.category(category),
               figure: fmtMoneyWhole(amount),
               sub: picked == null
                   ? 'spent in ${yearLabel(year, sm)}'

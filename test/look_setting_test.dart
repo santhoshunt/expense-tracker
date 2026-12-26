@@ -189,7 +189,8 @@ void main() {
         expect(slot(s), findsOneWidget);
       }
       expect(find.byTooltip('Add'), findsOneWidget);
-      expect(find.byTooltip('Settings'), findsOneWidget);
+      expect(find.byTooltip('Show the planets'), findsOneWidget);
+      expect(find.byTooltip('Settings'), findsNothing);
 
       await tap(tester, slot('Payments'));
       expect(payments, findsOneWidget);
@@ -479,14 +480,16 @@ void main() {
     await settle(tester);
     await tap(tester, find.byTooltip('Settings'));
     await tap(tester, find.text('Appearance'));
-    await tap(tester, find.bySemanticsLabel('New look'));
+    await tap(tester, find.bySemanticsLabel('Map look'));
     expect(settings.look, AppLook.map);
     await back(tester);
     await back(tester);
     expect(map, findsOneWidget);
     expect(details, findsNothing);
 
-    await tap(tester, find.byTooltip('Settings'));
+    // The map has Settings in its menu.
+    await tap(tester, find.byTooltip('More'));
+    await tap(tester, find.text('Settings'));
     await tap(tester, find.text('Appearance'));
     await tap(tester, find.bySemanticsLabel('Classic look'));
     await back(tester);

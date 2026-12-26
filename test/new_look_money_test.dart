@@ -1548,7 +1548,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(
           find.byWidgetPredicate((w) => '${w.runtimeType}' == '_TapHold'),
-          look == AppLook.map ? findsOneWidget : findsNothing,
+          look != AppLook.classic ? findsOneWidget : findsNothing,
           reason: look.name,
         );
         await settle(tester);
@@ -1642,6 +1642,7 @@ void main() {
       sub: sub,
       weight: money,
       color: null,
+      planet: null,
       striped: i.isEven,
       spoken: 'Test Bank $i',
       onTap: () {},

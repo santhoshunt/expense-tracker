@@ -322,6 +322,7 @@ class _LookMonthPageState extends State<LookMonthPage> {
     final monthName = monthFormat.format(_month);
     return [
       LookFigure(
+        art: LookArt.system,
         figure: fmtMoneyWhole(spent),
         sub: running ? 'spent so far' : 'spent in $monthName',
       ),

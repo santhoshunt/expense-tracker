@@ -7,6 +7,7 @@ import '../utils/format.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'look_theme.dart';
+import 'space_paint.dart' show drawComet;
 
 /// Money over time, where it is not one category's.
 const Color kLookViolet = Color(0xFFA7A5FF);
@@ -126,8 +127,23 @@ class LookColumns extends StatelessWidget {
       child: Container(
         height: tall(v),
         decoration: BoxDecoration(
-          color: dim ? color.withValues(alpha: 0.5) : color,
-          borderRadius: BorderRadius.circular(4),
+          color: look.isSpace
+              ? null
+              : dim
+              ? color.withValues(alpha: 0.5)
+              : color,
+          // A beam in space, brightest at its top.
+          gradient: look.isSpace
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    color.withValues(alpha: dim ? 0.5 : 1),
+                    color.withValues(alpha: dim ? 0.12 : 0.24),
+                  ],
+                )
+              : null,
+          borderRadius: BorderRadius.circular(look.isSpace ? 9 : 4),
         ),
       ),
     );
@@ -200,8 +216,13 @@ class LookColumns extends StatelessWidget {
 class SparkPainter extends CustomPainter {
   final List<double> values;
   final bool running;
+  final Color ink;
 
-  const SparkPainter(this.values, {required this.running});
+  const SparkPainter(
+    this.values, {
+    required this.running,
+    this.ink = kBlockInk,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -216,7 +237,7 @@ class SparkPainter extends CustomPainter {
       area.bottom - (top <= 0 ? 0 : math.max(0, values[i]) / top * area.height),
     );
     final pen = Paint()
-      ..color = kBlockInk
+      ..color = ink
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.5
       ..strokeCap = StrokeCap.round
@@ -233,12 +254,12 @@ class SparkPainter extends CustomPainter {
     if (running && last > 0) {
       dashLine(canvas, [at(last - 1), at(last)], pen, on: 3, off: 5);
     }
-    canvas.drawCircle(at(last), 4.5, Paint()..color = kBlockInk);
+    canvas.drawCircle(at(last), 4.5, Paint()..color = ink);
   }
 
   @override
   bool shouldRepaint(SparkPainter old) =>
-      old.running != running || !_same(old.values, values);
+      old.running != running || old.ink != ink || !_same(old.values, values);
 }
 
 bool _same(List<double>? a, List<double>? b) =>
@@ -268,8 +289,12 @@ void dashLine(
   }
 }
 
+/// The dots of the other month where this one is a comet.
+const Color kSpaceDots = Color(0xFF98A3D2);
+
 /// A month's spending day by day, filled under its line, against another's in
-/// dots, with the picked [day] marked on both.
+/// dots, with the picked [day] marked on both. In space the month is a comet
+/// that has come [flown] of its way.
 class DayByDayPainter extends CustomPainter {
   /// Running totals: entry 0 is the 1st.
   final List<double> actual;
@@ -281,6 +306,9 @@ class DayByDayPainter extends CustomPainter {
   final LookColors look;
   final double text;
 
+  /// 0 to 1.
+  final double flown;
+
   const DayByDayPainter({
     required this.actual,
     required this.other,
@@ -288,8 +316,10 @@ class DayByDayPainter extends CustomPainter {
     required this.day,
     required this.look,
     required this.text,
+    this.flown = 1,
   });
 
+  /// Room for the comet's head too.
   static const right = 6.0;
 
   double get left => 44 * text;
@@ -354,21 +384,61 @@ class DayByDayPainter extends CustomPainter {
     final points = [
       for (final (i, v) in actual.indexed) Offset(_x(i + 1, size.width), y(v)),
     ];
-    if (points.isNotEmpty) {
-      final line = Path()..moveTo(points.first.dx, points.first.dy);
+    void dots() {
+      final other = this.other;
+      if (other == null || other.isEmpty) return;
+      dashLine(
+        canvas,
+        [
+          for (var d = 1; d <= days; d++)
+            Offset(_x(d, size.width), y(referenceBy(other, d, days)!)),
+        ],
+        Paint()
+          ..color = look.isSpace ? kSpaceDots : look.ink
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = look.isSpace ? 2 : 2.5,
+        on: 0.5,
+        off: 6,
+      );
+    }
+
+    final x = _x(day, size.width);
+    void line() => canvas.drawLine(
+      Offset(x, 4),
+      Offset(x, floor),
+      Paint()
+        ..color = look.line
+        ..strokeWidth = 1.5,
+    );
+
+    if (look.isSpace) {
+      // Behind the comet's head.
+      line();
+      dots();
+      if (points.isNotEmpty) {
+        final way = (points.length - 1) * flown, whole = way.floor();
+        drawComet(canvas, [
+          ...points.take(whole + 1),
+          if (whole + 1 < points.length)
+            Offset.lerp(points[whole], points[whole + 1], way - whole)!,
+        ]);
+      }
+    } else if (points.isNotEmpty) {
+      final way = Path()..moveTo(points.first.dx, points.first.dy);
       for (final p in points.skip(1)) {
-        line.lineTo(p.dx, p.dy);
+        way.lineTo(p.dx, p.dy);
       }
       canvas
         ..drawPath(
-          Path.from(line)
+          Path.from(way)
             ..lineTo(points.last.dx, floor)
             ..lineTo(points.first.dx, floor)
             ..close(),
           Paint()..color = kLookViolet.withValues(alpha: 0.35),
         )
         ..drawPath(
-          line,
+          way,
           Paint()
             ..color = look.ink
             ..style = PaintingStyle.stroke
@@ -377,42 +447,29 @@ class DayByDayPainter extends CustomPainter {
             ..strokeCap = StrokeCap.round,
         );
     }
-    if (other case final other? when other.isNotEmpty) {
-      dashLine(
-        canvas,
-        [
-          for (var d = 1; d <= days; d++)
-            Offset(_x(d, size.width), y(referenceBy(other, d, days)!)),
-        ],
-        Paint()
-          ..color = look.ink
-          ..strokeCap = StrokeCap.round
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5,
-        on: 0.5,
-        off: 6,
-      );
+    if (!look.isSpace) {
+      dots();
+      line();
     }
-
-    final x = _x(day, size.width);
-    canvas.drawLine(
-      Offset(x, 4),
-      Offset(x, floor),
-      Paint()
-        ..color = look.line
-        ..strokeWidth = 1.5,
-    );
     for (final (v, filled) in [
       (referenceBy(other, day, days), false),
       (day > actual.length ? null : actual[day - 1], true),
     ]) {
-      if (v == null) continue;
+      // The comet's own head marks the day it has come to.
+      if (v == null || (filled && look.isSpace && day == actual.length)) {
+        continue;
+      }
       canvas
         ..drawCircle(Offset(x, y(v)), 6, Paint()..color = look.ink)
         ..drawCircle(
           Offset(x, y(v)),
           filled ? 3.5 : 4.5,
-          Paint()..color = filled ? kLookViolet : look.bg,
+          Paint()
+            ..color = !filled
+                ? look.bg
+                : look.isSpace
+                ? look.star
+                : kLookViolet,
         );
     }
   }
@@ -423,6 +480,7 @@ class DayByDayPainter extends CustomPainter {
       old.days != days ||
       old.look != look ||
       old.text != text ||
+      old.flown != flown ||
       !_same(old.actual, actual) ||
       !_same(old.other, other);
 }

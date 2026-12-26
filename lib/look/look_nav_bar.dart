@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../screens/app_nav.dart';
 import 'look_colors.dart';
+import 'space_paint.dart' show StarPainter;
 
-/// The Add button: a filled square with a plus.
+/// The Add button: a filled square with a plus, in space the blue star.
 class LookAddButton extends StatelessWidget {
   final String label;
   final VoidCallback onTap;
@@ -23,15 +24,22 @@ class LookAddButton extends StatelessWidget {
       excludeSemantics: true,
       child: Tooltip(
         message: label,
-        child: Material(
-          color: look.main,
-          borderRadius: BorderRadius.circular(14),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            child: SizedBox.square(
-              dimension: 64,
-              child: Icon(Icons.add, size: 32, color: look.onMain),
+        child: CustomPaint(
+          painter: look.isSpace ? StarPainter() : null,
+          child: Material(
+            color: look.isSpace ? Colors.transparent : look.main,
+            borderRadius: BorderRadius.circular(look.isSpace ? 32 : 14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onTap,
+              child: SizedBox.square(
+                dimension: 64,
+                child: Icon(
+                  Icons.add,
+                  size: 32,
+                  color: look.isSpace ? Colors.white : look.onMain,
+                ),
+              ),
             ),
           ),
         ),
@@ -120,7 +128,8 @@ class LookNavBar extends StatelessWidget {
     }
 
     return Material(
-      color: look.bg,
+      // Nothing passes under it, so in space the sky goes on behind it.
+      color: look.page,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           8,

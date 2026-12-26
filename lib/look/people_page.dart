@@ -26,10 +26,9 @@ class _Initials extends StatelessWidget {
       width: 38,
       height: 38,
       alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(9),
-      ),
+      decoration: LookColors.of(context).isSpace
+          ? spaceBall(color)
+          : BoxDecoration(color: color, borderRadius: BorderRadius.circular(9)),
       child: Text(
         _initials(name),
         textScaler: TextScaler.noScaling,
@@ -393,6 +392,7 @@ extension on _PersonSheetState {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           LookFigure(
+            art: LookArt.planet(b.name, iOwe ? kYouOwe : kOwesYou),
             figure: fmtMoneyTidy(figure ?? 0),
             bad: iOwe,
             sub: even

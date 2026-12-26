@@ -3,35 +3,22 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/account.dart' show Account;
 import '../models/dashboard_layout.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
-import '../screens/app_nav.dart';
-import '../screens/cockpit_tabs.dart' show openLookBudget;
-import '../screens/dashboard_screen.dart' show showBillsDueSheet;
-import '../services/balance_gap.dart' show BalanceGap;
-import '../services/import_health.dart';
-import '../services/safe_to_spend.dart';
-import '../services/subscriptions.dart' show hiddenListKey;
-import '../services/update_service.dart' show availableUpdate;
 import '../utils/format.dart';
 import '../widgets/balance_breakdown.dart';
-import '../widgets/balance_gap_card.dart';
-import '../widgets/card_limit_card.dart';
-import '../widgets/import_health_banner.dart';
 import '../widgets/motion.dart';
-import '../widgets/update_banner.dart';
-import 'every_bill.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'map_layout.dart';
-import 'month_layout.dart' show MonthPart;
+import 'month_facts.dart';
 import 'month_player.dart';
 import 'new_look_note.dart';
-import 'notices_page.dart';
-import 'recap_page.dart';
+import 'planets_month.dart' show balanceShown;
+import 'space_dress.dart' show spaceCategoryPicture;
+import 'space_paint.dart' show PlanetSpot, SpaceBlockPainter;
 import 'split_page.dart';
 
 // The map and its player are one feature to whoever draws them.
@@ -69,37 +56,21 @@ class MapMonth extends StatefulWidget {
   State<MapMonth> createState() => _MapMonthState();
 }
 
-class _MapMonthState extends State<MapMonth> {
-  /// What the review tile's import warnings are read from.
-  ImportHealthState _health = ImportHealthState.empty;
-  DateTime? _lastScan;
+class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
+  @override
+  DateTime get factsMonth => widget.month;
 
-  /// The ledger they were last read with.
-  Object? _importsRev;
+  @override
+  void openDetails({DashboardSection? section}) =>
+      widget.onOpenDetails(section: section);
 
   late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(
-      onHide: () => widget.player?.settle(),
-      // An import in the background may have written since.
-      onShow: _readImports,
-    );
+    _lifecycle = AppLifecycleListener(onHide: () => widget.player?.settle());
     widget.player?.addListener(_onDay);
-    importHealthChanged.addListener(_readImports);
-    availableUpdate.addListener(_onDay);
-    _readImports();
-  }
-
-  Future<void> _readImports({bool fromStorage = true}) async {
-    final (health, lastScan) = await loadImportHealth(fromStorage: fromStorage);
-    if (!mounted) return;
-    setState(() {
-      _health = health;
-      _lastScan = lastScan;
-    });
   }
 
   void _onDay() => setState(() {});
@@ -132,71 +103,7 @@ class _MapMonthState extends State<MapMonth> {
       ?..removeListener(_onDay)
       ..settle(picked: true);
     _lifecycle.dispose();
-    importHealthChanged.removeListener(_readImports);
-    availableUpdate.removeListener(_onDay);
     super.dispose();
-  }
-
-  bool _isThisMonth(DateTime now) =>
-      widget.month.year == now.year && widget.month.month == now.month;
-
-  /// This month against the cap, null without one, as the dashboard's budget
-  /// card has it, and every bill still due. Worked out once per ledger, cap,
-  /// hidden bills and day: finding the regular payments reads the whole
-  /// ledger, and playing the month rebuilds every day.
-  Object? _billsKey;
-  SafeToSpend? _safe;
-  List<DueBill> _bills = const [];
-
-  void _workOutBills(FinanceProvider finance, DateTime now) {
-    final settings = context.read<SettingsProvider>();
-    final key = (
-      finance.revision,
-      settings.monthlyBudget,
-      hiddenListKey(settings.hiddenUpcoming),
-      DateTime(now.year, now.month, now.day),
-    );
-    // Out of sight the last answer does: coming back rebuilds.
-    final seen = TickerMode.valuesOf(context).enabled;
-    if (_billsKey == key || (!seen && _billsKey != null)) return;
-    _billsKey = key;
-    final cap = settings.monthlyBudget;
-    final safe = computeSafeToSpend(
-      finance,
-      // The bills do not depend on the cap, but without one there is no
-      // answer at all.
-      cap: cap > 0 ? cap : 1,
-      patterns: regularPayments(finance, now),
-      hidden: settings.hiddenUpcoming,
-      now: now,
-    )!;
-    _safe = cap > 0 ? safe : null;
-    _bills = everyBillThisMonth(finance, safe.bills, now);
-  }
-
-  /// The Overview's import warnings, most urgent first, worked out again
-  /// when the ledger, the record or the day moves.
-  Object? _warningsKey;
-  List<ImportWarning> _warnings = const [];
-
-  List<ImportWarning> _importWarnings(FinanceProvider finance, DateTime now) {
-    final key = (
-      finance.revision,
-      _health,
-      _lastScan,
-      DateTime(now.year, now.month, now.day),
-    );
-    if (_warningsKey == key) return _warnings;
-    _warningsKey = key;
-    return _warnings = buildImportWarnings(
-      _health,
-      detectSilentBanks(
-        finance.transactions.followedBy(finance.pendingTransactions),
-        now,
-        scannedUntil: _lastScan,
-      ),
-      now,
-    );
   }
 
   final _bend = Kept<(MapBend, double)>();
@@ -275,10 +182,6 @@ class _MapMonthState extends State<MapMonth> {
     final cap = context.select<SettingsProvider, double>(
       (s) => s.monthlyBudget,
     );
-    // A bill hidden or shown again changes the bills tile.
-    context.select<SettingsProvider, String>(
-      (s) => hiddenListKey(s.hiddenUpcoming),
-    );
     final look = LookColors.of(context);
     final now = finance.figuresNow;
     final month = widget.month;
@@ -291,25 +194,27 @@ class _MapMonthState extends State<MapMonth> {
     final spent = day == null
         ? total
         : finance.expenseInMonthThrough(month, day);
-    final at = {
+    Map<String, double> amountsOn(int? day) => {
       for (final e
           in day == null ? whole : finance.expenseByCategoryThrough(month, day))
         e.key.id: e.value,
     };
-    _workOutBills(finance, now);
-    final (review, due, more) = _tiles(look, finance, now);
+    watchMonthBills(finance, now);
+    final (reviewTile, dueTile, line) = monthTiles(finance, now);
+    final review = _Tile(look, reviewTile), due = _Tile(look, dueTile);
+    final more = line == null ? null : _MoreLine(look, line);
     final note = context.select<SettingsProvider, bool>(
       (s) => s.isNewLook && s.lookNote,
     );
     _LeftBlock leftOn(int? day, double spent) =>
-        _leftBlock(look, cap: cap, spent: spent, day: day, now: now);
+        _LeftBlock(look, leftOf(cap: cap, spent: spent, day: day, now: now));
     final leftBlock = leftOn(day, spent);
     // With no budget the striped block is measured against the whole month,
     // so the blocks still grow in it.
     double leftAt(double spent) => cap > 0 ? cap - spent : total * 0.42;
 
     return ColoredBox(
-      color: look.bg,
+      color: look.page,
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, box) {
@@ -334,14 +239,8 @@ class _MapMonthState extends State<MapMonth> {
               box.maxHeight - tiles - 12 - (more == null ? 0 : moreHeight + 6),
             );
             final names = {
-              for (final r in rows)
-                if (r.kind != MapRowKind.smaller)
-                  for (final (blocks, small) in [
-                    (r.blocks, r.kind == MapRowKind.strip),
-                    (r.side, true),
-                  ])
-                    for (final e in blocks)
-                      e.key.id: _Block.leastWidth(context, e, small: small),
+              for (final (e, small) in _MapBoardState._blocksOf(rows))
+                e.key.id: _Block.leastWidth(context, e, small: small),
             };
             final restLeast = day == null
                 ? leftLeast
@@ -356,6 +255,24 @@ class _MapMonthState extends State<MapMonth> {
               names: names,
             );
             final mapHeight = heightFor(leftLeast) + taller;
+            // What the map shows on a day, null for all of the month.
+            _MapDay dayOf(int? day) {
+              final spent = day == null
+                  ? total
+                  : finance.expenseInMonthThrough(month, day);
+              final least = leftOn(
+                day,
+                spent,
+              ).leastHeight(context, width, text);
+              return (
+                at: amountsOn(day),
+                left: leftAt(spent),
+                leftLeast: least,
+                size: Size(width, heightFor(least) + taller),
+                grown: day == null || total <= 0 ? 1.0 : spent / total,
+              );
+            }
+
             return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(_side, 0, _side, 6),
               child: Column(
@@ -374,16 +291,15 @@ class _MapMonthState extends State<MapMonth> {
                       child: _MapBoard(
                         key: ValueKey(month),
                         rows: rows,
-                        at: at,
-                        size: Size(width, mapHeight),
+                        day: day,
+                        last: last,
+                        dayOf: dayOf,
+                        revision: finance.revision,
                         text: text,
-                        grown: day == null || total <= 0 ? 1.0 : spent / total,
                         playing: widget.player?.playsIn(month) ?? false,
                         names: names,
                         bend: bend,
-                        left: leftAt(spent),
                         leftBlock: leftBlock,
-                        leftLeast: leftLeast,
                         onTap: (id) => widget.onViewCategory(id, month),
                         onSmaller: () => isNewLook(context)
                             ? openLookSplit(
@@ -433,264 +349,50 @@ class _MapMonthState extends State<MapMonth> {
       ),
     );
   }
-
-  /// The striped block: what the budget has left, how far over it the month
-  /// is, or with no budget what the month spent.
-  _LeftBlock _leftBlock(
-    LookColors look, {
-    required double cap,
-    required double spent,
-    required int? day,
-    required DateTime now,
-  }) {
-    final month = widget.month;
-    final thisMonth = _isThisMonth(now);
-    final when = thisMonth ? 'this month' : 'in ${monthFormat.format(month)}';
-    final on = day == null ? null : '$day ${monthFormat.format(month)}';
-    final budget = fmtMoneyWhole(cap);
-    final left = cap - spent;
-    final over = cap > 0 && left < 0;
-    final safe = thisMonth && day == null ? _safe : null;
-    final waiting = (safe?.pendingSpent ?? 0) > 0;
-    final String words;
-    if (cap <= 0) {
-      words = on != null ? 'spent by $on' : 'spent $when. Tap to set a budget.';
-    } else if (over) {
-      words = 'over the $budget budget';
-    } else if (on != null) {
-      words = 'left on $on';
-    } else if (month.isBefore(DateTime(now.year, now.month))) {
-      words = 'was left of $budget';
-    } else if (thisMonth && spent <= 0 && !waiting) {
-      words = 'to spend this month. Nothing used yet.';
-    } else {
-      // A month ahead is reached when a row is dated into it.
-      words = 'left of $budget $when';
-    }
-    return _LeftBlock(
-      look: look,
-      amount: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
-      words: words,
-      // The figure above counts neither what waits for review nor the bills
-      // due; the budget card's verdict counts both.
-      verdict: safe == null ? null : afterBills(safe),
-      verdictOver: safe?.over ?? false,
-      over: over,
-      // Drawn alone, outside the new look, the tile has the dashboard's card
-      // and Cockpit's field.
-      onTap: () => isNewLook(context)
-          ? openLookBudget(context, month: month)
-          : cap > 0
-          ? widget.onOpenDetails(section: DashboardSection.monthlyBudget)
-          : goCockpitBudgets(context),
-    );
-  }
-
-  /// What waits for an answer now, whichever month shows: imports to
-  /// review, or a stopped import or a missing payment, and bills due. In the
-  /// new look [more] is a line under the two for what they leave unsaid.
-  (_Tile review, _Tile due, _MoreLine? more) _tiles(
-    LookColors look,
-    FinanceProvider finance,
-    DateTime now,
-  ) {
-    // Rebuilt when a suggestion is dismissed or restored, as Home's badge.
-    context.select<SettingsProvider, int>(
-      (s) => s.dismissedPairSuggestions.length,
-    );
-    final reviews = finance.reviewCount(
-      context.read<SettingsProvider>().dismissedPairSuggestions,
-    );
-    final gaps = watchBalanceGaps(context);
-    final limits = watchLowLimits(context);
-    if (!identical(_importsRev, finance.revision)) {
-      // Delete all data drops the import record with no signal of its own.
-      if (_importsRev != null) _readImports(fromStorage: false);
-      _importsRev = finance.revision;
-    }
-    final warnings = _importWarnings(finance, now);
-    // A ledger with nothing in it has two ways to start instead.
-    final fresh = !finance.hasTransactions;
-
-    final _Tile review;
-    if (reviews > 0) {
-      review = _Tile(
-        look: look,
-        title: '$reviews to review',
-        words: 'Check what was imported',
-        onTap: () => goReview(context),
-      );
-    } else if (warnings.isNotEmpty) {
-      review = _Tile(
-        look: look,
-        title: 'Not importing',
-        words: importWarningTitle(warnings.first),
-        // Where its card is, with Dismiss and the other answers.
-        onTap: () => isNewLook(context)
-            ? openLookNotices(context)
-            : widget.onOpenDetails(section: DashboardSection.week),
-      );
-    } else if (limits.isNotEmpty) {
-      review = _Tile(
-        look: look,
-        title: 'Check a card',
-        words: 'The limit of ${limits.first.displayName} looks too low',
-        onTap: () => isNewLook(context)
-            ? openLookNotices(context)
-            : widget.onOpenDetails(section: DashboardSection.week),
-      );
-    } else if (gaps.isNotEmpty) {
-      review = _Tile(
-        look: look,
-        title: gaps.length == 1
-            ? 'Missing payment'
-            : '${gaps.length} missing payments',
-        words: balanceGapTitle(gaps.first),
-        onTap: () => showGapsSheet(context),
-      );
-    } else if (fresh && AppNav.instance.canImportSms) {
-      review = _Tile(
-        look: look,
-        title: 'Read bank SMS',
-        words: 'Fills in this month by itself',
-        onTap: () => AppNav.instance.importSms(context),
-      );
-    } else {
-      review = _Tile(
-        look: look,
-        title: 'All reviewed',
-        words: 'Nothing waiting',
-        quiet: true,
-        onTap: () => goReview(context),
-      );
-    }
-
-    final _Tile due;
-    final bills = _bills;
-    if (bills.isNotEmpty) {
-      final next = bills.first;
-      final late = next.due.isBefore(DateTime(now.year, now.month, now.day));
-      due = _Tile(
-        look: look,
-        title: '${bills.length} ${bills.length == 1 ? 'bill' : 'bills'} due',
-        words:
-            '${late ? 'Overdue' : 'Next'}: ${next.label}, '
-            '${fmtDayHeading(next.due, now: now)}',
-        // Bills lists the same ones first. Drawn alone, outside the new
-        // look, the tile opens them as a sheet.
-        onTap: () => isNewLook(context)
-            ? goBills(context)
-            : showBillsDueSheet(context, bills),
-      );
-    } else if (fresh && finance.reminders.isEmpty) {
-      due = _Tile(
-        look: look,
-        title: 'Add a bill',
-        words: 'So it can remind you',
-        onTap: () => goNewReminder(context),
-      );
-    } else {
-      due = _Tile(
-        look: look,
-        title: 'No bills due',
-        words: 'Nothing due in ${monthFormat.format(now)}',
-        quiet: true,
-        onTap: () => isNewLook(context)
-            ? goBills(context)
-            : widget.onOpenDetails(section: DashboardSection.projection),
-      );
-    }
-
-    return (
-      review,
-      due,
-      context.select<SettingsProvider, bool>((s) => s.isNewLook)
-          ? _more(
-              look,
-              finance,
-              // Never what the tile above says already.
-              warning: reviews > 0 ? warnings.firstOrNull : null,
-              limit: reviews > 0 || warnings.isNotEmpty
-                  ? limits.firstOrNull
-                  : null,
-              gap: reviews > 0 || warnings.isNotEmpty || limits.isNotEmpty
-                  ? gaps.firstOrNull
-                  : null,
-            )
-          : null,
-    );
-  }
-
-  /// The most pressing thing the tiles leave unsaid: bank alerts, a card
-  /// limit that looks too low, a missing payment, last month's recap in the first days of this one, an update.
-  _MoreLine? _more(
-    LookColors look,
-    FinanceProvider finance, {
-    required ImportWarning? warning,
-    required Account? limit,
-    required BalanceGap? gap,
-  }) {
-    final settings = context.read<SettingsProvider>();
-    context.select<SettingsProvider, (String?, bool)>(
-      (s) => (s.recapDismissed, s.monthPartHidden(MonthPart.recap)),
-    );
-    void notices() => openLookNotices(context);
-    if (warning != null) {
-      return _MoreLine(look, importWarningTitle(warning), notices);
-    }
-    if (limit != null) return _MoreLine(look, lowLimitTitle(limit), notices);
-    if (gap != null) return _MoreLine(look, balanceGapTitle(gap), notices);
-    final recap = recapOnMap(finance, settings);
-    if (recap != null &&
-        !settings.monthPartHidden(MonthPart.recap) &&
-        widget.month == DateTime(recap.year, recap.month + 1)) {
-      return _MoreLine(
-        look,
-        '${monthFormat.format(recap)} recap',
-        () => openLookRecap(context, recap),
-      );
-    }
-    if (UpdateBanner.showing(context, availableUpdate.value)) {
-      return _MoreLine(
-        look,
-        'Update available: ${availableUpdate.value!.newer.first.tag}',
-        notices,
-      );
-    }
-    return null;
-  }
 }
+
+/// The amounts of a day of the month, what is left on it and how high that
+/// block has to be, the size of the map and how much of the month is spent.
+typedef _MapDay = ({
+  Map<String, double> at,
+  double left,
+  double leftLeast,
+  Size size,
+  double grown,
+});
 
 /// One month's blocks. They ease to each new size from the one they have,
 /// at one even pace while the month plays.
 class _MapBoard extends StatefulWidget {
   final List<MapRow> rows;
-  final Map<String, double> at;
-  final Size size;
+
+  /// The day shown, null for all of the month, and its [last].
+  final int? day;
+  final int last;
+  final _MapDay Function(int? day) dayOf;
+
+  /// Of the payments all this comes from.
+  final Object revision;
   final double text;
-  final double grown;
   final Map<String, double> names;
   final MapBend bend;
-  final double left;
   final bool playing;
   final Widget leftBlock;
-  final double leftLeast;
   final void Function(String categoryId) onTap;
   final VoidCallback onSmaller;
 
   const _MapBoard({
     super.key,
     required this.rows,
-    required this.at,
-    required this.size,
+    required this.day,
+    required this.last,
+    required this.dayOf,
+    required this.revision,
     required this.text,
-    required this.grown,
     required this.names,
     required this.bend,
-    required this.left,
     required this.playing,
     required this.leftBlock,
-    required this.leftLeast,
     required this.onTap,
     required this.onSmaller,
   });
@@ -704,21 +406,89 @@ class _MapBoardState extends State<_MapBoard> {
   /// one that joins later grows from its own middle.
   bool _placed = false;
 
+  /// Where each block's planet stands in space, chosen once: while blocks
+  /// move it only grows, shrinks and fades with its own.
+  final _spots = <String, PlanetSpot>{};
+
+  /// Each planet's radius on each day but the last, and what they are for.
+  /// The planets of a month that plays never shrink or go: each is as large
+  /// as its block lets it be from that day on.
+  final _radii = <String, List<double>>{};
+  Object? _radiiOf;
+
+  MapPlaces _places(_MapDay d) => placeMap(
+    widget.rows,
+    at: d.at,
+    left: d.left,
+    size: d.size,
+    grown: d.grown,
+    text: widget.text,
+    leftLeast: d.leftLeast,
+    names: widget.names,
+    bend: widget.bend,
+  );
+
+  /// [e]'s planet in its block of [size], clear of all it will have cost.
+  (PlanetSpot, double) _planet(MapSpend e, Size size, {required bool small}) {
+    final words = _Block.words(context, e.key, e.value, size, small: small);
+    final spot = _spots[e.key.id] ??= SpaceBlockPainter.best(size, words).$1;
+    return (spot, SpaceBlockPainter.roomAt(spot, size, words));
+  }
+
+  /// [_planet] on the day shown; [size] is the block's on that day.
+  (PlanetSpot, double) _planetNow(
+    MapSpend e,
+    Size size, {
+    required bool small,
+  }) {
+    final w = widget;
+    final day = w.day;
+    if (day == null) return _planet(e, size, small: small);
+    final key = (w.revision, w.last, w.dayOf(null).size, w.text);
+    if (key != _radiiOf) {
+      _radiiOf = key;
+      _radii.clear();
+      final least = <String, double>{};
+      for (int? d = w.last; d != null; d = d > 1 ? d - 1 : null) {
+        final places = _places(w.dayOf(d == w.last ? null : d));
+        for (final (e, small) in _blocksOf(w.rows)) {
+          final id = e.key.id;
+          final room = _planet(e, places.blocks[id]!.size, small: small).$2;
+          least[id] = math.min(least[id] ?? room, room);
+          (_radii[id] ??= []).add(least[id]!);
+        }
+      }
+    }
+    return (_spots[e.key.id]!, _radii[e.key.id]![w.last - day]);
+  }
+
+  /// Every block of [rows] and whether it is one of the small ones.
+  static Iterable<(MapSpend, bool)> _blocksOf(List<MapRow> rows) => [
+    for (final r in rows)
+      if (r.kind != MapRowKind.smaller) ...[
+        for (final e in r.blocks) (e, r.kind == MapRowKind.strip),
+        for (final e in r.side) (e, true),
+      ],
+  ];
+
+  /// At rest a block whose spot has no room any more gets its best one: its
+  /// planet has just faded, so nothing is seen to move.
+  void _afterMoving(MapSpend e, Size size, {required bool small}) {
+    if (widget.day != null || !LookColors.of(context).isSpace) return;
+    if (_planet(e, size, small: small).$2 > SpaceBlockPainter.least) return;
+    final old = _spots.remove(e.key.id);
+    final (spot, room) = _planet(e, size, small: small);
+    if (spot == old || room < SpaceBlockPainter.least + 2) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final w = widget;
     final look = LookColors.of(context);
-    final places = placeMap(
-      w.rows,
-      at: w.at,
-      left: w.left,
-      size: w.size,
-      grown: w.grown,
-      text: w.text,
-      leftLeast: w.leftLeast,
-      names: w.names,
-      bend: w.bend,
-    );
+    final now = w.dayOf(w.day), places = _places(now);
     final joins = _placed;
     _placed = true;
     final time = motionDuration(context, w.playing ? kMapDay : kMapSettle);
@@ -741,16 +511,29 @@ class _MapBoardState extends State<_MapBoard> {
               Positioned.fromRect(rect: r!, child: child!),
         );
 
-    Widget block(MapSpend e, {required bool small}) => placed(
-      'block-${e.key.id}',
-      places.blocks[e.key.id]!,
-      _Block(
-        category: e.key,
-        amount: w.at[e.key.id] ?? 0,
-        small: small,
-        onTap: () => w.onTap(e.key.id),
-      ),
-    );
+    Widget block(MapSpend e, {required bool small}) {
+      final rect = places.blocks[e.key.id]!;
+      final planet = look.isSpace
+          ? _planetNow(e, rect.size, small: small)
+          : null;
+      return placed(
+        'block-${e.key.id}',
+        rect,
+        TweenAnimationBuilder<double>(
+          tween: Tween(begin: joins ? 0 : null, end: planet?.$2 ?? 0),
+          duration: time,
+          curve: curve,
+          onEnd: () => _afterMoving(e, rect.size, small: small),
+          builder: (_, radius, _) => _Block(
+            category: e.key,
+            amount: now.at[e.key.id] ?? 0,
+            small: small,
+            planet: planet == null ? null : (planet.$1, radius),
+            onTap: () => w.onTap(e.key.id),
+          ),
+        ),
+      );
+    }
 
     return Stack(
       clipBehavior: Clip.hardEdge,
@@ -764,15 +547,15 @@ class _MapBoardState extends State<_MapBoard> {
               _Smaller(
                 look: look,
                 categories: r.blocks,
-                amount: r.blocks.fold(0.0, (s, e) => s + (w.at[e.key.id] ?? 0)),
+                amount: r.blocks.fold(
+                  0.0,
+                  (s, e) => s + (now.at[e.key.id] ?? 0),
+                ),
                 onTap: w.onSmaller,
               ),
             )
-          else ...[
-            for (final e in r.blocks)
-              block(e, small: r.kind == MapRowKind.strip),
-            for (final e in r.side) block(e, small: true),
-          ],
+          else
+            for (final (e, small) in _blocksOf([r])) block(e, small: small),
       ],
     );
   }
@@ -785,82 +568,168 @@ class _Block extends StatelessWidget {
   final TxCategory category;
   final double amount;
   final bool small;
+
+  /// In space: where its planet is and its radius now.
+  final (PlanetSpot, double)? planet;
   final VoidCallback onTap;
 
   const _Block({
     required this.category,
     required this.amount,
     required this.small,
+    required this.planet,
     required this.onTap,
   });
 
-  @override
-  Widget build(BuildContext context) {
-    final amountLine =
+  /// What a block of [size] has room for, and the height of its amount.
+  static ({
+    bool amount,
+    bool name,
+    ({double size, int lines}) fit,
+    double amountLine,
+  })
+  _room(
+    BuildContext context,
+    TxCategory category,
+    Size size, {
+    required bool small,
+  }) {
+    final line =
         MediaQuery.textScalerOf(context).scale(_amountStyle(small).fontSize!) *
         kLookLine;
-    final padX = _padX(small);
-    final padY = small ? 8.0 : 10.0;
+    final h = size.height - _padY(small) * 2 - line - 2;
+    final wide = size.width - _padX(small) * 2;
+    final fit = fitLookName(
+      context,
+      category.label,
+      size: _nameSize(small),
+      // 2dp spare: a line's height rounds up.
+      room: Size(math.max(0, wide), h),
+    );
+    return (
+      amount: size.height >= line + 4 && wide >= 24,
+      name: h >= fit.size * kLookLine,
+      fit: fit,
+      amountLine: line,
+    );
+  }
+
+  /// Where the words of a block of [size] stand: what its planet keeps clear
+  /// of.
+  static List<Rect> words(
+    BuildContext context,
+    TxCategory category,
+    double amount,
+    Size size, {
+    required bool small,
+  }) {
+    final room = _room(context, category, size, small: small);
+    if (!room.amount) return const [Rect.largest];
+    final (size: name, :lines) = room.fit;
+    final padX = _padX(small), padY = _padY(small);
+    final wide = size.width - padX * 2;
+    // As it is drawn: a name with room for two lines may take one.
+    final drawn = TextPainter(
+      text: TextSpan(
+        text: category.label,
+        style: DefaultTextStyle.of(
+          context,
+        ).style.merge(_nameStyle(name, kBlockInk)),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: lines,
+      ellipsis: '\u2026',
+      textWidthBasis: TextWidthBasis.longestLine,
+    )..layout(maxWidth: math.max(0, wide));
+    final nameRoom = drawn.size;
+    drawn.dispose();
+    return [
+      if (room.name) Offset(padX, padY) & nameRoom,
+      Rect.fromLTWH(
+        padX,
+        room.name
+            ? size.height - padY - room.amountLine
+            : (size.height - room.amountLine) / 2,
+        math.min(
+          wide,
+          lookTextSize(
+            context,
+            fmtMoneyWhole(amount),
+            _amountStyle(small),
+          ).width,
+        ),
+        room.amountLine,
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context), planet = this.planet;
+    final ink = look.isSpace ? look.ink : kBlockInk;
+    final color = blockColor(category.color);
     final figure = fmtMoneyWhole(amount);
     return LookBlock(
-      color: blockColor(category.color),
+      color: look.isSpace ? look.panel : color,
       label: '${category.label}, $figure',
       onTap: onTap,
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final h = box.maxHeight - padY * 2;
-          final showAmount =
-              box.maxHeight >= amountLine + 4 && box.maxWidth >= padX * 2 + 24;
-          if (!showAmount) return const SizedBox.expand();
-          final name = fitLookName(
-            context,
-            category.label,
-            size: _nameSize(small),
-            // 2dp spare: a line's height rounds up.
-            room: Size(box.maxWidth - padX * 2, h - amountLine - 2),
-          );
-          final showName = h - amountLine - 2 >= name.size * kLookLine;
-          return Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: padX,
-              vertical: showName ? padY : 2,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: showName
-                  ? MainAxisAlignment.spaceBetween
-                  : MainAxisAlignment.center,
-              children: [
-                if (showName)
-                  Text(
-                    category.label,
-                    maxLines: name.lines,
-                    overflow: TextOverflow.ellipsis,
-                    textScaler: TextScaler.noScaling,
-                    style: TextStyle(
-                      fontSize: name.size,
-                      height: kLookLine,
-                      fontWeight: FontWeight.w500,
-                      // None, so a smaller size is narrower in proportion.
-                      letterSpacing: 0,
-                      color: kBlockInk,
+      child: CustomPaint(
+        painter: planet == null
+            ? null
+            : SpaceBlockPainter(id: category.id, color: color, planet: planet),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final room = _room(context, category, box.biggest, small: small);
+            if (!room.amount) return const SizedBox.expand();
+            return Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: _padX(small),
+                vertical: room.name ? _padY(small) : 2,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: room.name
+                    ? MainAxisAlignment.spaceBetween
+                    : MainAxisAlignment.center,
+                children: [
+                  if (room.name)
+                    Text(
+                      category.label,
+                      maxLines: room.fit.lines,
+                      overflow: TextOverflow.ellipsis,
+                      textScaler: TextScaler.noScaling,
+                      style: _nameStyle(room.fit.size, ink),
+                    ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      figure,
+                      maxLines: 1,
+                      style: _amountStyle(small).copyWith(color: ink),
                     ),
                   ),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(figure, maxLines: 1, style: _amountStyle(small)),
-                ),
-              ],
-            ),
-          );
-        },
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
 
+  static double _padY(bool small) => small ? 8 : 10;
   static double _padX(bool small) => small ? 9 : 12;
   static double _nameSize(bool small) => small ? 14 : 15;
+
+  static TextStyle _nameStyle(double size, Color ink) => TextStyle(
+    fontSize: size,
+    height: kLookLine,
+    fontWeight: FontWeight.w500,
+    // None, so a smaller size is narrower in proportion.
+    letterSpacing: 0,
+    color: ink,
+  );
 
   /// The width [e]'s block needs for its name at its smallest and its amount
   /// at 14. The [small] blocks are low: one line there, two in the others.
@@ -957,10 +826,15 @@ class _Smaller extends StatelessWidget {
                           width: 14,
                           height: 14,
                           margin: const EdgeInsets.only(left: 4),
-                          decoration: BoxDecoration(
-                            color: blockColor(e.key.color),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                          decoration: look.isSpace
+                              ? null
+                              : BoxDecoration(
+                                  color: blockColor(e.key.color),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                          child: look.isSpace
+                              ? spaceCategoryPicture(context, e.key, size: 14)
+                              : null,
                         ),
                       const SizedBox(width: 8),
                       ConstrainedBox(
@@ -996,24 +870,9 @@ class _Smaller extends StatelessWidget {
 /// The striped block under the map.
 class _LeftBlock extends StatelessWidget {
   final LookColors look;
-  final String amount;
-  final String words;
+  final MonthLeft left;
 
-  /// The budget card's own verdict; null when the figure above says it all.
-  final String? verdict;
-  final bool verdictOver;
-  final bool over;
-  final VoidCallback onTap;
-
-  const _LeftBlock({
-    required this.look,
-    required this.amount,
-    required this.words,
-    required this.verdict,
-    required this.verdictOver,
-    required this.over,
-    required this.onTap,
-  });
+  const _LeftBlock(this.look, this.left);
 
   static const double _padX = 18;
   static const double _padY = 12;
@@ -1033,10 +892,10 @@ class _LeftBlock extends StatelessWidget {
   double leastHeight(BuildContext context, double width, double text) {
     double lines(String words, TextStyle style) =>
         lookTextSize(context, words, style, width: width - _padX * 2).height;
-    final verdict = this.verdict;
+    final verdict = left.verdict;
     return _padY * 2 +
         40 * text +
-        lines(words, _wordsStyle) +
+        lines(left.words, _wordsStyle) +
         (verdict == null ? 0 : lines(verdict, _verdictStyle));
   }
 
@@ -1071,18 +930,22 @@ class _LeftBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final (
+      :amount,
+      :words,
+      :verdict,
+      :verdictOver,
+      :over,
+      hasBudget: _,
+      :onTap,
+    ) = left;
     final color = over ? look.out : look.ink;
-    final verdict = this.verdict;
     return LookBlock(
       color: Colors.transparent,
       label: verdict == null ? '$amount $words' : '$amount $words. $verdict',
       onTap: onTap,
       child: CustomPaint(
-        painter: HatchPainter(
-          stripe: look.hatch,
-          edge: over ? look.out : look.line,
-          dashed: !over,
-        ),
+        painter: lookYours(look, over: over, dashed: !over),
         child: _whole(
           context,
           Column(
@@ -1126,20 +989,9 @@ class _LeftBlock extends StatelessWidget {
 /// One of the two tiles under the map.
 class _Tile extends StatelessWidget {
   final LookColors look;
-  final String title;
-  final String words;
+  final MonthTile tile;
 
-  /// Nothing to do: the title steps back.
-  final bool quiet;
-  final VoidCallback onTap;
-
-  const _Tile({
-    required this.look,
-    required this.title,
-    required this.words,
-    required this.onTap,
-    this.quiet = false,
-  });
+  const _Tile(this.look, this.tile);
 
   static const double _padX = 14;
   static const double _padY = 9;
@@ -1148,10 +1000,10 @@ class _Tile extends StatelessWidget {
 
   /// The height that shows every word at [width].
   double heightAt(BuildContext context, double width) =>
-      lookTextSize(context, title, _titleStyle).height +
+      lookTextSize(context, tile.title, _titleStyle).height +
       lookTextSize(
         context,
-        words,
+        tile.words,
         _wordsStyle,
         width: width - _padX * 2,
       ).height +
@@ -1161,8 +1013,8 @@ class _Tile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LookBlock(
     color: look.panel,
-    label: '$title. $words',
-    onTap: onTap,
+    label: '${tile.title}. ${tile.words}',
+    onTap: tile.onTap,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: _padY),
       child: Column(
@@ -1172,15 +1024,15 @@ class _Tile extends StatelessWidget {
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              title,
+              tile.title,
               maxLines: 1,
               style: _titleStyle.copyWith(
-                fontWeight: quiet ? FontWeight.w500 : FontWeight.w600,
-                color: quiet ? look.mute : look.ink,
+                fontWeight: tile.quiet ? FontWeight.w500 : FontWeight.w600,
+                color: tile.quiet ? look.mute : look.ink,
               ),
             ),
           ),
-          Text(words, style: _wordsStyle.copyWith(color: look.mute)),
+          Text(tile.words, style: _wordsStyle.copyWith(color: look.mute)),
         ],
       ),
     ),
@@ -1190,10 +1042,9 @@ class _Tile extends StatelessWidget {
 /// One more thing to say, under the two tiles.
 class _MoreLine extends StatelessWidget {
   final LookColors look;
-  final String words;
-  final VoidCallback onTap;
+  final MonthLine line;
 
-  const _MoreLine(this.look, this.words, this.onTap);
+  const _MoreLine(this.look, this.line);
 
   static const double _pad = 14;
   static const _style = TextStyle(
@@ -1204,22 +1055,27 @@ class _MoreLine extends StatelessWidget {
 
   double heightAt(BuildContext context, double width) => math.max(
     48,
-    lookTextSize(context, words, _style, width: width - _pad * 2 - 30).height +
+    lookTextSize(
+          context,
+          line.words,
+          _style,
+          width: width - _pad * 2 - 30,
+        ).height +
         18,
   );
 
   @override
   Widget build(BuildContext context) => LookBlock(
     color: look.panel,
-    label: words,
-    onTap: onTap,
+    label: line.words,
+    onTap: line.onTap,
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: _pad),
       child: Row(
         spacing: 6,
         children: [
           Expanded(
-            child: Text(words, style: _style.copyWith(color: look.ink)),
+            child: Text(line.words, style: _style.copyWith(color: look.ink)),
           ),
           Icon(Icons.chevron_right, color: look.mute),
         ],
@@ -1253,7 +1109,7 @@ class MapTitle extends StatelessWidget {
         month.isBefore(DateTime(now.year, now.month)) ||
         finance.monthsWithData.any((m) => m.isAfter(month));
     // The Overview's own balance, the same rule included.
-    final balance = finance.hasNetAccounts ? finance.netWorth : finance.balance;
+    final balance = balanceShown(finance);
     final name = month.year == now.year
         ? monthFormat.format(month)
         : shortMonthYearFormat.format(month);

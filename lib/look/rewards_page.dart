@@ -42,6 +42,7 @@ extension on _CardRewardsPageState {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             LookFigure(
+              art: LookArt.star(),
               figure: earned == null
                   ? points
                         ? '0'

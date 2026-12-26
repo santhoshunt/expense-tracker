@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show NumberFormat;
@@ -9,6 +10,7 @@ import '../look/day_page.dart';
 import '../look/every_bill.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
+import '../look/space_dress.dart' show lookDayWords, spaceDayPicture;
 import '../look/look_sheets.dart' show LookFold, pickLookAction;
 import '../look/look_theme.dart' show kLookRadius;
 import '../models/account.dart';

@@ -8,6 +8,10 @@ import 'package:flutter/services.dart';
 import '../models/transaction.dart';
 import 'look_colors.dart';
 import 'look_theme.dart';
+import 'space_dress.dart';
+import 'space_paint.dart' show SpaceYoursPainter;
+
+export 'space_dress.dart' show LookArt, LookBeside;
 
 /// A line's height as a multiple of its font size, set on the text itself
 /// so what fits can be worked out.
@@ -401,8 +405,21 @@ class LookBlock extends StatelessWidget {
   );
 }
 
-/// Diagonal stripes behind a 2dp edge, dashed or solid: what is still
-/// yours to spend.
+/// What is still yours to spend, behind its words: striped, blue in space.
+/// [over] is less than nothing, [dashed] a budget's.
+CustomPainter lookYours(
+  LookColors look, {
+  bool over = false,
+  bool dashed = false,
+}) => look.isSpace
+    ? SpaceYoursPainter(bad: over)
+    : HatchPainter(
+        stripe: look.hatch,
+        edge: over ? look.out : look.line,
+        dashed: dashed,
+      );
+
+/// Diagonal stripes behind a 2dp edge, dashed or solid.
 class HatchPainter extends CustomPainter {
   final Color stripe;
   final Color edge;
@@ -464,14 +481,27 @@ class HatchPainter extends CustomPainter {
 }
 
 /// What every page of the new look stands on.
+///
+/// Its colour, in space with the sky over it. The same widgets in every
+/// look, so a page keeps what was typed and where it was scrolled when the
+/// look changes under it.
 class LookBackground extends StatelessWidget {
   final Widget child;
 
   const LookBackground({super.key, required this.child});
 
   @override
-  Widget build(BuildContext context) =>
-      ColoredBox(color: LookColors.of(context).bg, child: child);
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return ColoredBox(
+      color: look.bg,
+      child: CustomPaint(
+        painter: look.isSpace ? spaceSky(context) : null,
+        // Its own layer: what moves on the page never draws the sky again.
+        child: RepaintBoundary(child: child),
+      ),
+    );
+  }
 }
 
 /// A page's top: its name, large, a back arrow when it opened over another,
@@ -727,7 +757,8 @@ class LookDock extends StatelessWidget {
   Widget build(BuildContext context) {
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     return ColoredBox(
-      color: LookColors.of(context).bg,
+      // Nothing passes under it, so in space the sky goes on behind it.
+      color: LookColors.of(context).page,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           12,
@@ -836,6 +867,7 @@ class _LowButton extends StatelessWidget {
   final String? spoken;
   final Color fill;
   final Color ink;
+  final double corner;
   final BorderSide edge;
   final FontWeight weight;
   final VoidCallback? onTap;
@@ -845,6 +877,7 @@ class _LowButton extends StatelessWidget {
     required this.spoken,
     required this.fill,
     required this.ink,
+    this.corner = 10,
     this.edge = BorderSide.none,
     this.weight = FontWeight.w500,
     required this.onTap,
@@ -869,7 +902,7 @@ class _LowButton extends StatelessWidget {
             decoration: ShapeDecoration(
               color: fill,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(corner),
                 side: edge,
               ),
             ),
@@ -918,6 +951,9 @@ class LookChip extends StatelessWidget {
   /// The room at each end of its words.
   static const double side = 13;
 
+  /// Its corner: round ends in space.
+  static double _corner(LookColors look) => look.isSpace ? 24 : 12;
+
   const LookChip(
     this.label, {
     super.key,
@@ -937,6 +973,7 @@ class LookChip extends StatelessWidget {
         spoken: spoken,
         fill: on ? look.main : look.panel,
         ink: on ? look.onMain : look.ink,
+        corner: look.isSpace ? 17 : 10,
         edge: outlined && !on
             ? BorderSide(color: look.ink, width: 1.5)
             : BorderSide.none,
@@ -954,7 +991,7 @@ class LookChip extends StatelessWidget {
       child: Material(
         color: on ? look.main : look.panel,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(_corner(look)),
           side: outlined && !on
               ? BorderSide(color: look.ink, width: 1.5)
               : BorderSide.none,
@@ -1232,7 +1269,8 @@ class LookLine extends StatelessWidget {
 }
 
 /// How much of something is used, in [color]; what is left of it striped with
-/// [rest], as the map draws what is still yours.
+/// [rest], as the map draws what is still yours. In space a thin beam with a
+/// ball of light as far as it is used.
 class LookBar extends StatelessWidget {
   /// 0 to 1.
   final double share;
@@ -1257,8 +1295,9 @@ class LookBar extends StatelessWidget {
           painter: _BarPainter(
             share: share.isFinite ? share.clamp(0.0, 1.0) : 0,
             color: color,
-            track: look.panel,
-            stripe: rest ? look.line : null,
+            track: look.isSpace ? look.thin : look.panel,
+            stripe: rest && !look.isSpace ? look.line : null,
+            ball: look.isSpace,
           ),
         ),
       ),
@@ -1271,16 +1310,44 @@ class _BarPainter extends CustomPainter {
   final Color color;
   final Color track;
   final Color? stripe;
+  final bool ball;
 
   const _BarPainter({
     required this.share,
     required this.color,
     required this.track,
     required this.stripe,
+    required this.ball,
   });
+
+  void _beam(Canvas canvas, Size size) {
+    final y = size.height / 2, end = 5 + (size.width - 10) * share;
+    Paint pen(Color color) => Paint()
+      ..color = color
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(2, y), Offset(size.width - 2, y), pen(track));
+    if (share <= 0) return;
+    canvas
+      ..drawLine(Offset(2, y), Offset(end, y), pen(color))
+      ..drawCircle(
+        Offset(end, y),
+        9,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [color.withValues(alpha: 0.6), color.withValues(alpha: 0)],
+          ).createShader(Rect.fromCircle(center: Offset(end, y), radius: 9)),
+      )
+      ..drawCircle(
+        Offset(end, y),
+        5,
+        Paint()..color = Color.lerp(color, Colors.white, 0.35)!,
+      );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (ball) return _beam(canvas, size);
     final paint = Paint()..color = track;
     canvas
       ..save()
@@ -1314,7 +1381,8 @@ class _BarPainter extends CustomPainter {
       old.share != share ||
       old.color != color ||
       old.track != track ||
-      old.stripe != stripe;
+      old.stripe != stripe ||
+      old.ball != ball;
 }
 
 /// A line of a list with a figure at its end, and a button of its own, both
@@ -1770,16 +1838,35 @@ class LookFigure extends StatelessWidget {
   /// The figure is below zero or over a limit.
   final bool bad;
 
+  /// What the page is about, beside the figure, in space alone.
+  final LookArt? art;
+
   const LookFigure({
     super.key,
     required this.figure,
     required this.sub,
     this.bad = false,
+    this.art,
   });
 
   @override
   Widget build(BuildContext context) {
     final look = LookColors.of(context);
+    if (look.isSpace && art != null) {
+      final room = MediaQuery.sizeOf(context).width;
+      final number = lookTextSize(context, figure, lookFigureStyle(look.ink));
+      final under = lookTextSize(context, sub, _subStyle(look));
+      final wide = math.min(room, kLookSide * 2 + number.width);
+      final beside = kLookSide * 2 + under.width <= room * 0.7;
+      return LookBeside(
+        art: art,
+        // It may stand beside a short line too, never over a long one.
+        wide: beside ? math.max(wide, kLookSide + under.width) : wide,
+        // Over a long line it ends above it, its glow too.
+        tall: number.height + (beside ? under.height : -8),
+        child: LookFigure(figure: figure, sub: sub, bad: bad),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: kLookSide),
       child: Column(
@@ -1804,19 +1891,14 @@ class LookFigure extends StatelessWidget {
             ),
           ),
           if (sub.isNotEmpty)
-            LookWords(
-              sub,
-              maxLines: 12,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-                color: look.mute,
-              ),
-            ),
+            LookWords(sub, maxLines: 12, style: _subStyle(look)),
         ],
       ),
     );
   }
+
+  static TextStyle _subStyle(LookColors look) =>
+      TextStyle(fontSize: 16, fontWeight: FontWeight.w500, color: look.mute);
 }
 
 TextStyle lookFigureStyle(Color color) => TextStyle(
@@ -1828,8 +1910,9 @@ TextStyle lookFigureStyle(Color color) => TextStyle(
   fontFeatures: const [FontFeature.tabularFigures()],
 );
 
-/// A category's mark on a row: its icon on its colour. While [checked] is
-/// set the row is being chosen: a tick on ink, or an empty panel.
+/// A category's mark on a row: its icon on its colour, in space its planet
+/// with the icon beside it. While [checked] is set the row is being chosen: a
+/// tick on ink, or an empty panel.
 class CategoryMark extends StatelessWidget {
   final TxCategory category;
   final double size;
@@ -1849,6 +1932,16 @@ class CategoryMark extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final look = LookColors.of(context);
+    if (look.isSpace && checked == null && icon == null) {
+      return ExcludeSemantics(
+        child: spaceCategoryPicture(
+          context,
+          category,
+          size: size,
+          withIcon: size > 30,
+        ),
+      );
+    }
     return Container(
       width: size,
       height: size,
@@ -1859,7 +1952,9 @@ class CategoryMark extends StatelessWidget {
           null => blockColor(category.color),
         },
         border: checked == false ? Border.all(color: look.line) : null,
-        borderRadius: BorderRadius.circular(kLookRadius),
+        borderRadius: BorderRadius.circular(
+          look.isSpace ? size / 2 : kLookRadius,
+        ),
       ),
       child: switch (checked) {
         true => Icon(Icons.check, size: size * 0.6, color: look.onMain),
@@ -1875,7 +1970,8 @@ class CategoryMark extends StatelessWidget {
 }
 
 /// Categories as tiles in their own colours, four to a row, fewer for large
-/// text; a tap answers with one. [selected] is ringed.
+/// text; a tap answers with one. [selected] is ringed. In space a tile is
+/// dark, with the planet.
 class CategoryTiles extends StatelessWidget {
   final List<TxCategory> categories;
   final String? selected;
@@ -1932,6 +2028,7 @@ class CategoryTiles extends StatelessWidget {
         required String name,
         required String label,
         required VoidCallback onTap,
+        TxCategory? planet,
         String? under,
         bool ringed = false,
       }) => SizedBox(
@@ -1953,7 +2050,28 @@ class CategoryTiles extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(icon, size: 22, color: ink),
+                  if (planet == null)
+                    Icon(icon, size: 22, color: ink)
+                  else
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        SizedBox(
+                          width: 28,
+                          height: 22,
+                          child: OverflowBox(
+                            maxHeight: 28,
+                            maxWidth: 28,
+                            child: spaceCategoryPicture(
+                              context,
+                              planet,
+                              size: 28,
+                            ),
+                          ),
+                        ),
+                        Icon(icon, size: 18, color: look.mute),
+                      ],
+                    ),
                   const Spacer(),
                   for (final (words, size, weight, room) in [
                     (name, 14.0, FontWeight.w600, height - 39 - way),
@@ -1999,8 +2117,9 @@ class CategoryTiles extends StatelessWidget {
         children: [
           for (final c in shown)
             tile(
-              color: blockColor(c.color),
-              ink: kBlockInk,
+              color: look.isSpace ? look.panel : blockColor(c.color),
+              ink: look.isSpace ? look.ink : kBlockInk,
+              planet: look.isSpace ? c : null,
               icon: c.icon,
               name: shortCategoryName(c),
               under: moneyWay(c),

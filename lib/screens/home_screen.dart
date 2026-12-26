@@ -16,11 +16,14 @@ import '../look/look_sheets.dart' show LookNotice, payWords;
 import '../look/map_month.dart';
 import '../look/month_layout.dart' show MonthPart;
 import '../look/month_page.dart';
+import '../look/planets_month.dart' show balanceShown;
+import '../look/planets_page.dart';
 import '../look/recap_page.dart';
 import '../look/week_page.dart';
 import '../models/account.dart' show AccountType;
 import '../models/dashboard_layout.dart';
 import '../models/transaction.dart';
+import '../planets/planets_view.dart' show PlanetsQuality;
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/background_import.dart';
@@ -327,7 +330,102 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late DateTime _mapMonth;
   MapMonth? _mapTab;
 
-  bool get _onMap => _look == AppLook.map && _index == kHomeTabDashboard;
+  bool get _onMap => _look != AppLook.classic && _index == kHomeTabDashboard;
+
+  /// The month's other face: the planets in the map's place, never both.
+  /// [SettingsProvider.planetsOpen] as Home last saw it; not stored, so the
+  /// app always starts on the map.
+  bool _planets = false;
+  MonthPlanets? _planetsTab;
+  final _planetsHand = PlanetsPageController();
+
+  /// Whether the star bursts, decided when the planets open.
+  bool _burst = false;
+
+  bool get _onPlanets => _planets && _onMap;
+
+  /// The planets under their own clear top bar.
+  Widget _planetsTabWidget(Widget bar) {
+    final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
+    if (_planetsTab?.month != _mapMonth || _planetsTab?.top != top) {
+      _planetsTab = MonthPlanets(
+        month: _mapMonth,
+        player: _player,
+        controller: _planetsHand,
+        top: top,
+        onViewCategory: _openCategory,
+        playBurst: _burst,
+        onBurst: _burstPlayed,
+        onFailed: _planetsFailed,
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _planetsTab!,
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          height: top,
+          child: IconTheme.merge(
+            data: const IconThemeData(shadows: kPlanetsShade),
+            child: bar,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// The 3D and Map button, and Back on the planets.
+  void _showPlanets(bool open) {
+    // The two buttons share a place: a double tap would go there and back.
+    holdTaps(Navigator.of(context));
+    context.read<SettingsProvider>().setPlanetsOpen(open);
+  }
+
+  /// The planets came or went, by the button, by Back, by picking a look in
+  /// Settings or because they cannot be drawn.
+  void _onFace() {
+    if (!mounted) return;
+    final settings = context.read<SettingsProvider>();
+    final open = settings.planetsOpen;
+    if (open == _planets) return;
+    _player.close();
+    _burst = open && _burstDue(settings);
+    setState(() {
+      _planets = open;
+      _planetsTab = null;
+    });
+  }
+
+  static String _burstMonth(DateTime month) =>
+      '${month.year}-${month.month.toString().padLeft(2, '0')}';
+
+  /// Below zero, the star bursts when the planets open on this month, once a
+  /// month.
+  bool _burstDue(SettingsProvider settings) {
+    final now = _thisMonth();
+    return settings.planetsBurst &&
+        _mapMonth == now &&
+        settings.planetsBurstMonth != _burstMonth(now) &&
+        balanceShown(context.read<FinanceProvider>()) < 0 &&
+        PlanetsKeeper.instance.quality != PlanetsQuality.still &&
+        !MediaQuery.disableAnimationsOf(context);
+  }
+
+  void _burstPlayed() => unawaited(
+    context.read<SettingsProvider>().setPlanetsBurstMonth(
+      _burstMonth(_thisMonth()),
+    ),
+  );
+
+  void _planetsFailed() {
+    if (!mounted) return;
+    final messenger = _visibleMessenger(ScaffoldMessenger.of(context));
+    context.read<SettingsProvider>().setPlanetsOpen(false);
+    showAppToastOn(messenger, kPlanetsFailed);
+  }
 
   /// One instance per month, for the reason the other tabs are stable.
   Widget get _mapTabWidget {
@@ -389,11 +487,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     },
   );
 
-  /// The map's own entries in the ⋮ menu.
+  /// The month's own entries, on either face, in the ⋮ menu.
   List<PageMenuAction> _mapMenu() {
     final finance = context.read<FinanceProvider>();
     final recap = recapMonths(finance.monthsWithData, recapClock()).firstOrNull;
     return [
+      if (_onPlanets && _planetsHand.canReplay)
+        PageMenuAction(
+          icon: Icons.replay,
+          label: 'Play the burst again',
+          onTap: _planetsHand.replay,
+        ),
       PageMenuAction(
         icon: Icons.calendar_view_week,
         label: 'This week',
@@ -429,9 +533,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final look = context.read<SettingsProvider>().look;
     if (look == _look) return;
+    if (look != AppLook.classic && _look != AppLook.classic) {
+      // The same pages in other colours: nothing moves.
+      setState(() => _look = look);
+      return;
+    }
     _player.close();
     // The Dashboard registers itself as it comes, and drops only its own.
-    look == AppLook.map
+    look != AppLook.classic
         ? _attachLinks()
         : AppNav.instance.detachDashboard(this);
     setState(() {
@@ -619,8 +728,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settings!.addListener(_onUnusualSwitch);
     _look = _settings!.look;
     _mapMonth = _thisMonth();
-    if (_look == AppLook.map) _attachLinks();
+    if (_look != AppLook.classic) _attachLinks();
     _settings!.addListener(_onLook);
+    _settings!.addListener(_onFace);
     _player.addListener(_onPlayer);
   }
 
@@ -1150,6 +1260,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _settings?.removeListener(_scheduleWeeklyDigest);
     _settings?.removeListener(_onUnusualSwitch);
     _settings?.removeListener(_onLook);
+    _settings?.removeListener(_onFace);
     _player.dispose();
     _paymentsBack.dispose();
     if (BackgroundImportScheduler.runImportHandler == _runBackgroundImport) {
@@ -1704,6 +1815,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// What Back does on this page before it retraces a tab or leaves.
   VoidCallback? get _backStep => _onMap && _playerOpen
       ? _player.close
+      // First out of a close-up, then to the map.
+      : _onPlanets
+      ? () => _planetsHand.back() ? null : _showPlanets(false)
       : _index == kHomeTabTransactions
       ? _paymentsBack.value
       : null;
@@ -1746,10 +1860,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       (f) => f.reviewCount(dismissed),
     );
     final newLook = _look != AppLook.classic;
+    // The month, on either face.
     final onMap = _onMap;
-    final mapBackground = onMap ? LookColors.of(context).bg : null;
-    // The new look's Payments and Accounts draw their own top.
-    final ownTop = newLook && _index != kHomeTabDashboard;
+    final mapBackground = onMap ? LookColors.of(context).page : null;
+    // The new look's Payments, Accounts and planets draw their own top.
+    final ownTop = newLook && (_index != kHomeTabDashboard || _planets);
     final canPlay =
         onMap &&
         context.select<FinanceProvider, bool>(
@@ -1800,6 +1915,106 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ],
     );
 
+    AppBar bar(int tab) {
+      final month = newLook && tab == kHomeTabDashboard;
+      Widget shaded(Widget title) => month && _planets
+          ? DefaultTextStyle.merge(
+              style: const TextStyle(shadows: kPlanetsShade),
+              child: title,
+            )
+          : title;
+      return AppBar(
+        backgroundColor: !month
+            ? null
+            : _planets
+            ? Colors.transparent
+            : LookColors.of(context).page,
+        // Deliberately NOT animated. Two rounds of AnimatedSwitcher tuning
+        // (sequential fade-through, then a start-anchored layoutBuilder)
+        // still left short titles visibly entering offset and sliding into
+        // place on-device — the switcher sizes its box to the widest of the
+        // outgoing/incoming titles for the whole transition. A static title
+        // cannot shift; the tab body's own fade-through carries the motion.
+        // The Dashboard's title is its month selector instead.
+        title: shaded(
+          playing
+              ? MonthPlayerBar(
+                  player: _player,
+                  month: _mapMonth,
+                  onClose: _player.close,
+                )
+              : month && _planets
+              ? PlanetsTitle(
+                  month: _mapMonth,
+                  onMonth: _showMapMonth,
+                  onOpenDetails: () => openLookMonth(context, _mapMonth),
+                )
+              : month
+              ? MapTitle(
+                  month: _mapMonth,
+                  onMonth: _showMapMonth,
+                  onOpenDetails: () => openLookMonth(context, _mapMonth),
+                )
+              : tab == kHomeTabDashboard
+              ? const DashboardMonthTitle()
+              : Text(_titles[tab]),
+        ),
+        titleSpacing: playing
+            ? 12
+            : tab == kHomeTabDashboard
+            ? 4
+            : null,
+        actions: playing
+            ? null
+            : [
+                // Opens the review sheet. Same IconButton in both states
+                // (disabled + spinner icon while importing) so the action row
+                // doesn't shift and the badge doesn't blink out for the
+                // duration. Transactions only: imported rows land there.
+                if (_smsImport.isSupported && tab == kHomeTabTransactions)
+                  IconButton(
+                    tooltip: _importing ? 'Importing…' : 'Review imports',
+                    icon: Badge(
+                      isLabelVisible: reviewCount > 0,
+                      label: Text('$reviewCount'),
+                      child: _importing
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sms_outlined),
+                    ),
+                    onPressed: _importing
+                        ? null
+                        : () => showReviewSheet(context),
+                  ),
+                // Global search; the Transactions tab keeps its own field.
+                // The new look has it in the bar below.
+                if (tab != kHomeTabTransactions && !newLook)
+                  const SearchButton(),
+                // The new look has Settings in the menu.
+                if (month)
+                  FaceButton(
+                    planets: _planets,
+                    onTap: () {
+                      Haptics.tick();
+                      _showPlanets(!_planets);
+                    },
+                  )
+                else
+                  const SettingsButton(),
+                // The shown tab's own entries, then Cockpit and Who owes who.
+                HomeMenu(
+                  tab: tab,
+                  page: month ? _mapMenu : null,
+                  onPlay: canPlay ? _playMonth : null,
+                  withSettings: month,
+                ),
+              ],
+      );
+    }
+
     return ValueListenableBuilder(
       valueListenable: _paymentsBack,
       builder: (context, _, page) => PopScope(
@@ -1819,81 +2034,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           // The map has no field: a sheet's keyboard over it must not squeeze
           // the blocks behind.
           resizeToAvoidBottomInset: onMap ? false : null,
-          appBar: ownTop
-              ? null
-              : AppBar(
-                  backgroundColor: mapBackground,
-                  // Deliberately NOT animated. Two rounds of AnimatedSwitcher tuning
-                  // (sequential fade-through, then a start-anchored layoutBuilder)
-                  // still left short titles visibly entering offset and sliding into
-                  // place on-device — the switcher sizes its box to the widest of the
-                  // outgoing/incoming titles for the whole transition. A static title
-                  // cannot shift; the tab body's own fade-through carries the motion.
-                  // The Dashboard's title is its month selector instead.
-                  title: playing
-                      ? MonthPlayerBar(
-                          player: _player,
-                          month: _mapMonth,
-                          onClose: _player.close,
-                        )
-                      : onMap
-                      ? MapTitle(
-                          month: _mapMonth,
-                          onMonth: _showMapMonth,
-                          onOpenDetails: () =>
-                              openLookMonth(context, _mapMonth),
-                        )
-                      : _index == kHomeTabDashboard
-                      ? const DashboardMonthTitle()
-                      : Text(_titles[_index]),
-                  titleSpacing: playing
-                      ? 12
-                      : _index == kHomeTabDashboard
-                      ? 4
-                      : null,
-                  actions: playing
-                      ? null
-                      : [
-                          // Opens the review sheet. Same IconButton in both states
-                          // (disabled + spinner icon while importing) so the action row
-                          // doesn't shift and the badge doesn't blink out for the
-                          // duration. Transactions only: imported rows land there.
-                          if (_smsImport.isSupported &&
-                              _index == kHomeTabTransactions)
-                            IconButton(
-                              tooltip: _importing
-                                  ? 'Importing…'
-                                  : 'Review imports',
-                              icon: Badge(
-                                isLabelVisible: reviewCount > 0,
-                                label: Text('$reviewCount'),
-                                child: _importing
-                                    ? const SizedBox(
-                                        width: 20,
-                                        height: 20,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(Icons.sms_outlined),
-                              ),
-                              onPressed: _importing
-                                  ? null
-                                  : () => showReviewSheet(context),
-                            ),
-                          // Global search; the Transactions tab keeps its own field.
-                          // The new look has it in the bar below.
-                          if (_index != kHomeTabTransactions && !newLook)
-                            const SearchButton(),
-                          const SettingsButton(),
-                          // The shown tab's own entries, then Cockpit and Who owes who.
-                          HomeMenu(
-                            tab: _index,
-                            page: onMap ? _mapMenu : null,
-                            onPlay: canPlay ? _playMonth : null,
-                          ),
-                        ],
-                ),
+          appBar: ownTop ? null : bar(_index),
           body: Column(
             // A page with its own top has the banners under it: above, they
             // would sit behind the status bar.
@@ -1908,7 +2049,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: _FadeThroughIndexedStack(
                     index: _index,
                     children: [
-                      newLook ? _mapTabWidget : _dashboardTab,
+                      !newLook
+                          ? _dashboardTab
+                          : _planets
+                          ? _planetsTabWidget(bar(kHomeTabDashboard))
+                          : _mapTabWidget,
                       _transactionsTabWidget,
                       _accountsTab,
                     ],

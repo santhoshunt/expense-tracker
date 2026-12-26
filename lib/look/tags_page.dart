@@ -48,6 +48,7 @@ extension on TagsTab {
                   sub: '',
                   weight: s.spent,
                   color: colour(s.tag),
+                  planet: s.tag,
                   striped: false,
                   spoken: '${s.tag}, ${fmtMoneyTidy(s.spent)} spent',
                   onTap: () => open(s.tag),

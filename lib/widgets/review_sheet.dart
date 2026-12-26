@@ -1059,7 +1059,7 @@ class _SpamFold extends StatelessWidget {
     // The warning lives on the outline and icon, not a pink fill under text.
     return Card(
       // The new look's buttons inside are in a card's own colour.
-      color: isNewLook(context) ? LookColors.of(context).bg : null,
+      color: isNewLook(context) ? LookColors.of(context).page : null,
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.card),

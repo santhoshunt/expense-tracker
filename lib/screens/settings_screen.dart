@@ -13,6 +13,7 @@ import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/look_sheets.dart';
 import '../look/look_theme.dart' show kLookRadius;
+import '../look/space_paint.dart' show PlanetPainter, StarPainter;
 import '../models/account.dart';
 import '../models/transaction.dart' show categoryById;
 import '../providers/finance_provider.dart';
@@ -162,11 +163,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // Rows show what is set now rather than what the page holds. Watched:
     // the root stays mounted under a group page and follows its changes.
     final settings = context.watch<SettingsProvider>();
-    final mode = switch (settings.mode) {
-      ThemeMode.system => 'System',
-      ThemeMode.light => 'Light',
-      ThemeMode.dark => 'Dark',
-    };
+    final mode = settings.look == AppLook.space
+        ? 'Space'
+        : switch (settings.mode) {
+            ThemeMode.system => 'System',
+            ThemeMode.light => 'Light',
+            ThemeMode.dark => 'Dark',
+          };
     // The accent by the dark theme it came from, or by its colour once
     // picked by hand.
     final accent = settings.accent == settings.palette.colors.accent

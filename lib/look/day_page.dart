@@ -87,6 +87,7 @@ class LookDayPage extends StatelessWidget {
         children: [
           if (!ahead || total > 0)
             LookFigure(
+              art: LookArt.system,
               figure: fmtMoneyWhole(total),
               sub: choice == null
                   ? 'spent on this day'

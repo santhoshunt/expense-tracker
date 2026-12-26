@@ -113,7 +113,9 @@ extension _PaymentsPage on _TransactionsScreenState {
     final all =
         picked.length == page.filtered.length && page.filtered.isNotEmpty;
     final byDate = _sort == _Sort.dateDesc || _sort == _Sort.dateAsc;
-    return LookBackground(
+    return ColoredBox(
+      // The page round it has the sky.
+      color: look.page,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -424,7 +426,7 @@ extension _PaymentsPage on _TransactionsScreenState {
       height: 12,
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(3),
+        borderRadius: BorderRadius.circular(look.isSpace ? 6 : 3),
       ),
     );
     // Both sides have an Other and a To sort: those say which they are.
@@ -439,7 +441,10 @@ extension _PaymentsPage on _TransactionsScreenState {
       mainAxisSize: MainAxisSize.min,
       spacing: 5,
       children: [
-        dot(blockColor(c.color)),
+        if (look.isSpace)
+          spaceCategoryPicture(context, c, size: 17)
+        else
+          dot(blockColor(c.color)),
         if (c.isTransfer)
           Icon(Icons.sync_alt, size: 14, color: on ? look.onMain : look.mute),
       ],

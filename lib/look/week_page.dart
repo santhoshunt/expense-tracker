@@ -104,6 +104,7 @@ class _LookWeekPageState extends State<LookWeekPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             LookFigure(
+              art: LookArt.system,
               figure: fmtMoneyWhole(d.spent),
               sub:
                   'spent${running ? ' so far' : ''}, '

@@ -11,7 +11,8 @@ const double kLookRadius = 10;
 
 /// The app's theme for [start] in [brightness]: the look picks which one.
 /// Everything that themes the app goes through here, so a start-up screen
-/// and the app can never wear different looks.
+/// and the app can never wear different looks. Space is dark in either
+/// [brightness], so it is dark with Light and System chosen too.
 ThemeData appThemeFor(StartTheme start, Brightness brightness) =>
     start.look == AppLook.classic
     ? buildAppTheme(
@@ -23,32 +24,38 @@ ThemeData appThemeFor(StartTheme start, Brightness brightness) =>
         brightness: brightness,
         accent: start.accent,
         palette: start.palette,
+        space: start.look == AppLook.space,
       );
 
-final Map<(int, Brightness, AppPalette?), ThemeData> _cache = {};
+final Map<(int, Brightness, AppPalette?, bool), ThemeData> _cache = {};
 
 /// The new look's theme: flat, black and white from [LookColors], so pages
 /// not redrawn yet wear its colours too. The dark theme picked in Settings
 /// lends its background, panels and text. The accent colour fills the main
 /// buttons, chosen chips and switches once the user picks one; the dark
 /// theme's own accent (what "Theme" means in Settings) leaves them in ink.
+/// In [space] neither the brightness nor the dark theme counts.
 /// Built once per input, as [buildAppTheme].
 ThemeData buildLookTheme({
   required Brightness brightness,
   required Color accent,
   AppPalette palette = AppPalette.standard,
+  bool space = false,
 }) {
+  if (space) brightness = Brightness.dark;
   final dark = brightness == Brightness.dark;
   return _cache[(
     accent.toARGB32(),
     brightness,
-    dark ? palette : null,
+    dark && !space ? palette : null,
+    space,
   )] ??= _build(
     brightness,
     LookColors.resolve(
       brightness,
       palette: palette,
       accent: accent == palette.colors.accent ? null : accent,
+      space: space,
     ),
   );
 }
@@ -60,6 +67,13 @@ ThemeData _build(Brightness brightness, LookColors look) {
   final onBright = dark ? kBlockInk : Colors.white;
   // A step above a panel, for a fill that sits on one.
   final raised = Color.lerp(look.panel, look.ink, 0.07)!;
+  // What opens over the sky is a deep blue with an edge, not another sky; a
+  // chosen thing is round, and lit by the star where no accent is picked.
+  final space = look.isSpace;
+  final over = space ? look.hatch : look.bg;
+  final rim = space ? const Color(0xFF39436E) : look.thin;
+  final lit = space && look.main == look.ink ? look.star : look.main;
+  final chip = space ? 24.0 : AppRadius.control;
   Color wash(Color c) => Color.alphaBlend(c.withValues(alpha: 0.18), look.bg);
 
   final scheme = ColorScheme(
@@ -137,7 +151,7 @@ ThemeData _build(Brightness brightness, LookColors look) {
       },
     ),
     appBarTheme: AppBarTheme(
-      backgroundColor: look.bg,
+      backgroundColor: look.page,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       titleTextStyle: TextStyle(
@@ -178,14 +192,14 @@ ThemeData _build(Brightness brightness, LookColors look) {
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        shape: WidgetStatePropertyAll(round(AppRadius.control)),
+        shape: WidgetStatePropertyAll(round(chip)),
         side: const WidgetStatePropertyAll(BorderSide.none),
         backgroundColor: chosen(look.main, look.panel),
         foregroundColor: chosen(look.onMain, look.ink),
       ),
     ),
     chipTheme: ChipThemeData(
-      shape: round(AppRadius.control),
+      shape: round(chip),
       side: BorderSide.none,
       color: chosen(look.main, raised),
       checkmarkColor: look.onMain,
@@ -220,27 +234,57 @@ ThemeData _build(Brightness brightness, LookColors look) {
     ),
     switchTheme: SwitchThemeData(
       thumbColor: chosen(look.onMain, look.mute),
-      trackColor: chosen(look.main, look.panel),
+      trackColor: chosen(lit, look.panel),
       trackOutlineColor: chosen(Colors.transparent, look.mute),
     ),
+    // Left as it was elsewhere, where Flutter's own colours are the map's.
+    sliderTheme: space
+        ? SliderThemeData(
+            activeTrackColor: lit,
+            inactiveTrackColor: look.line,
+            thumbColor: Colors.white,
+            overlayColor: look.star.withValues(alpha: 0.24),
+          )
+        : null,
     dialogTheme: DialogThemeData(
-      backgroundColor: look.bg,
+      backgroundColor: over,
       surfaceTintColor: Colors.transparent,
       // The page behind has the same colour, dimmed.
-      shape: round(18, BorderSide(color: look.thin)),
+      shape: round(18, BorderSide(color: rim)),
     ),
+    datePickerTheme: space
+        ? DatePickerThemeData(
+            backgroundColor: over,
+            headerBackgroundColor: look.panel,
+            rangePickerBackgroundColor: over,
+            rangePickerHeaderBackgroundColor: look.panel,
+            rangeSelectionBackgroundColor: const Color(0xFF2B3560),
+            shape: round(18, BorderSide(color: rim)),
+          )
+        : null,
+    timePickerTheme: space
+        ? TimePickerThemeData(
+            backgroundColor: over,
+            dialBackgroundColor: look.panel,
+            shape: round(18, BorderSide(color: rim)),
+          )
+        : null,
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: look.bg,
+      backgroundColor: over,
       surfaceTintColor: Colors.transparent,
       dragHandleColor: look.line,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      shape: RoundedRectangleBorder(
+        side: space ? BorderSide(color: rim) : BorderSide.none,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: raised,
       surfaceTintColor: Colors.transparent,
-      shape: round(AppRadius.control),
+      shape: round(
+        AppRadius.control,
+        space ? BorderSide(color: rim) : BorderSide.none,
+      ),
     ),
     menuTheme: MenuThemeData(
       style: MenuStyle(
@@ -252,7 +296,7 @@ ThemeData _build(Brightness brightness, LookColors look) {
     // Flutter's own track is secondaryContainer, here the bar's own colour: a
     // bar at a tenth looked full.
     progressIndicatorTheme: ProgressIndicatorThemeData(
-      color: look.main,
+      color: lit,
       linearTrackColor: look.thin,
     ),
     dividerTheme: DividerThemeData(color: look.thin),

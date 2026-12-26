@@ -95,6 +95,7 @@ LookTile _blockOf(
     // Last, after a counted one with nothing on it.
     weight: notCounted == null ? (owed ?? 0).abs() : -1,
     color: owes ? _owedColor : null,
+    planet: null,
     striped: striped,
     spoken: [
       a.displayName,
@@ -130,7 +131,9 @@ extension _AccountsPage on _AccountsScreenState {
     Widget keyed(AccountType type, Widget child) =>
         KeyedSubtree(key: _sections[type] ??= GlobalKey(), child: child);
 
-    return LookBackground(
+    return ColoredBox(
+      // The page round it has the sky.
+      color: LookColors.of(context).page,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -156,6 +159,7 @@ extension _AccountsPage on _AccountsScreenState {
                   else ...[
                     if (finance.hasNetAccounts)
                       LookFigure(
+                        art: LookArt.star(finance.netWorth),
                         figure: fmtMoneyTidy(finance.netWorth),
                         bad: finance.netWorth < 0,
                         sub: 'in banks and cash, less cards',
@@ -297,10 +301,11 @@ extension _AccountsPage on _AccountsScreenState {
                       ],
                     ),
                   if (open.isNotEmpty)
-                    const LookSection(
+                    LookSection(
                       children: [
                         LookNote(
-                          'Striped is yours to spend. Solid is money you owe.',
+                          '${look.isSpace ? 'Blue' : 'Striped'} is yours to '
+                          'spend. Solid is money you owe.',
                         ),
                       ],
                     ),
@@ -518,6 +523,7 @@ class _LookAccountPageState extends State<LookAccountPage> {
     if (bank != null) {
       return [
         LookFigure(
+          art: LookArt.star(),
           figure: fmtMoneyTidy(finance.accountSpentThisMonth(a)),
           sub: 'spent this month, from ${bank.displayName}',
         ),
@@ -550,6 +556,7 @@ class _LookAccountPageState extends State<LookAccountPage> {
       final credit = owed < -0.005;
       return [
         LookFigure(
+          art: LookArt.star(),
           figure: fmtMoneyTidy(owed.abs()),
           sub: [
             credit
@@ -597,6 +604,7 @@ class _LookAccountPageState extends State<LookAccountPage> {
     final points = a.pointsOf(balance);
     return [
       LookFigure(
+        art: LookArt.star(balance),
         figure: fmtMoneyTidy(balance),
         bad: balance < 0,
         sub: [
@@ -969,37 +977,55 @@ class _AccountKinds extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Two beside each other, one in text too large for half a page.
+    final across = MediaQuery.textScalerOf(context).scale(10) > 15 ? 1 : 2;
+    final look = LookColors.of(context);
+    final ink = look.isSpace ? look.ink : kBlockInk;
+    final name = TextStyle(
+      fontSize: 18,
+      fontWeight: FontWeight.w600,
+      color: ink,
+    );
+    final under = TextStyle(fontSize: 14, color: ink);
+    // The words of a block, for its planet to keep clear of.
+    List<Rect> words((AccountType, String, String, Color) kind) {
+      final width =
+          (MediaQuery.sizeOf(context).width - 24 - kMapGap * (across - 1)) /
+              across -
+          26;
+      final a = lookTextSize(context, kind.$2, name, width: width);
+      final b = lookTextSize(context, kind.$3, under, width: width);
+      return [const Offset(13, 13) & a, Offset(13, 13 + a.height) & b];
+    }
+
     Widget block((AccountType, String, String, Color) kind) => LookBlock(
       key: ValueKey('account-type-${kind.$1.name}'),
-      color: kind.$4,
+      color: look.isSpace ? look.panel : kind.$4,
       label: '${kind.$2}, ${kind.$3}',
       onTap: () => onPick(kind.$1),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 112),
-        child: Padding(
-          padding: const EdgeInsets.all(13),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                kind.$2,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                  color: kBlockInk,
-                ),
-              ),
-              Text(
-                kind.$3,
-                style: const TextStyle(fontSize: 14, color: kBlockInk),
-              ),
-            ],
+      child: CustomPaint(
+        painter: look.isSpace
+            ? SpaceBlockPainter(
+                id: kind.$1.name,
+                color: kind.$4,
+                words: words(kind),
+              )
+            : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 112),
+          child: Padding(
+            padding: const EdgeInsets.all(13),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(kind.$2, style: name),
+                Text(kind.$3, style: under),
+              ],
+            ),
           ),
         ),
       ),
     );
-    // Two beside each other, one in text too large for half a page.
-    final across = MediaQuery.textScalerOf(context).scale(10) > 15 ? 1 : 2;
     return LookPage(
       title: 'New account',
       body: ListView(

@@ -121,6 +121,7 @@ class LookBudgetsPage extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           LookFigure(
+            art: LookArt.star(cap > 0 ? left : 0),
             figure: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
             bad: cap > 0 && left < 0,
             sub: cap <= 0
@@ -190,7 +191,8 @@ class LookBudgetsPage extends StatelessWidget {
                 onTap: () => goNotificationSettings(context),
               ),
               if (cap > 0 || finance.budgets.isNotEmpty)
-                const LookNote('Striped is what you still have.'),
+                if (!LookColors.of(context).isSpace)
+                  const LookNote('Striped is what you still have.'),
             ],
           ),
         ],
@@ -392,6 +394,11 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
           };
 
     final name = b?.name ?? 'Monthly';
+    // The planet of the first category it counts; for all but some, the star.
+    final art =
+        b == null || b.mode != BudgetMode.include || b.categoryIds.isEmpty
+        ? LookArt.star(limit > 0 ? limit - spent : 0)
+        : LookArt.planet(b.categoryIds.first, _budgetBlock(b));
     return LookPage(
       title: past
           ? '$name, ${fmtMonth(month)}'
@@ -412,6 +419,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
         children: [
           if (past)
             LookFigure(
+              art: art,
               figure: fmtMoneyWhole(spent),
               bad: over,
               sub: limit <= 0
@@ -423,6 +431,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
             )
           else
             LookFigure(
+              art: art,
               figure: limit > 0 ? fmtMoneyTidy(limit) : 'None',
               sub: limit <= 0
                   ? 'Tap an amount to set one'

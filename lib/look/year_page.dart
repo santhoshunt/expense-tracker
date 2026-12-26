@@ -40,6 +40,7 @@ extension _Year on _LookMonthPageState {
     bool shows(MonthPart part) => !settings.monthPartHidden(part);
     return [
       LookFigure(
+        art: LookArt.system,
         figure: fmtMoneyWhole(finance.expenseInYear(year, startMonth: sm)),
         sub: 'spent$since',
       ),

@@ -521,6 +521,7 @@ void main() {
                 sub: 'Due Mon 28 Dec',
                 weight: 1000.0 - i * 900,
                 color: null,
+                planet: null,
                 striped: false,
                 spoken: figure,
                 onTap: () {},

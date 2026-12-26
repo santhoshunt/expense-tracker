@@ -7,10 +7,12 @@ import '../services/comparison_series.dart';
 import '../services/spend_comparison.dart';
 import '../utils/format.dart';
 import '../utils/haptics.dart';
+import '../widgets/motion.dart';
 import 'look_charts.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'month_page.dart' show ordinalDay, signedMoney;
+import 'space_paint.dart' show drawComet;
 
 /// What a month is set against.
 enum LookAgainst { lastMonth, usual, lastYear }
@@ -26,10 +28,7 @@ void openLookCompare(
   (_) => LookComparePage(month: month, against: against),
 );
 
-/// A month's spending day by day beside last month's, a usual month's or last
-/// year's, on the day a drag on the chart or the slider picks. Confirmed
-/// payments only, as Trends counts; what waits for review is named.
-class LookComparePage extends StatefulWidget {
+class LookComparePage extends StatelessWidget {
   final DateTime month;
   final LookAgainst against;
 
@@ -40,10 +39,36 @@ class LookComparePage extends StatefulWidget {
   });
 
   @override
-  State<LookComparePage> createState() => _LookComparePageState();
+  Widget build(BuildContext context) => LookPage(
+    title: 'Day by day',
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: LookDayByDay(month: month, against: against, withFigure: true),
+    ),
+  );
 }
 
-class _LookComparePageState extends State<LookComparePage> {
+/// A month's spending day by day beside last month's, a usual month's or last
+/// year's, on the day a drag on the chart or the slider picks. Confirmed
+/// payments only, as Trends counts; what waits for review is named. The day's
+/// change stands over it, large, where [withFigure].
+class LookDayByDay extends StatefulWidget {
+  final DateTime month;
+  final LookAgainst against;
+  final bool withFigure;
+
+  const LookDayByDay({
+    super.key,
+    required this.month,
+    this.against = LookAgainst.lastMonth,
+    required this.withFigure,
+  });
+
+  @override
+  State<LookDayByDay> createState() => _LookDayByDayState();
+}
+
+class _LookDayByDayState extends State<LookDayByDay> {
   late LookAgainst _against = widget.against;
 
   /// The picked day; null is the last one with figures.
@@ -117,135 +142,139 @@ class _LookComparePageState extends State<LookComparePage> {
     String capital(String text) => text[0].toUpperCase() + text.substring(1);
 
     final text = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.3);
-    final painter = DayByDayPainter(
+    DayByDayPainter painterAt(double flown) => DayByDayPainter(
       actual: s.confirmed,
       other: reference,
       days: s.days,
       day: day,
       look: look,
       text: text,
+      flown: flown,
     );
-    return LookPage(
-      title: 'Day by day',
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (spent != null && then != null)
-              LookFigure(
-                figure: negligibleDelta(spent - then)
-                    ? 'The same'
-                    : signedMoney(spent - then),
-                sub: 'in $month, against $otherBy',
-              )
-            else
-              LookFigure(
-                figure: fmtMoneyWhole(spent ?? then ?? 0),
-                sub: spent == null && then != null
-                    ? otherBy
-                    : 'spent in ${by(month)}',
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(kLookSide, 14, kLookSide, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  LookChoices([
-                    for (final MapEntry(:key, value: (name, values, _))
-                        in choices.entries)
-                      LookChip(
-                        name,
-                        on: key == against,
-                        onTap: values == null
-                            ? null
-                            : () => setState(() => _against = key),
-                      ),
-                  ]),
-                  for (final (_, values, why) in choices.values)
-                    if (values == null) LookNote(why),
-                  const SizedBox(height: 14),
-                  LayoutBuilder(
-                    builder: (context, box) => Semantics(
-                      label: [
-                        '$month, ${fmtMoneyWhole(s.confirmed.lastOrNull ?? 0)} '
-                            'by the ${ordinalDay(s.today)}',
-                        if (reference != null)
-                          '$other, ${fmtMoneyWhole(reference.last)} in all',
-                      ].join(', '),
-                      excludeSemantics: true,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapUp: (d) => _pick(
-                          painter.dayAt(d.localPosition.dx, box.maxWidth),
+    final painter = painterAt(1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!widget.withFigure)
+          const SizedBox.shrink()
+        else if (spent != null && then != null)
+          LookFigure(
+            figure: negligibleDelta(spent - then)
+                ? 'The same'
+                : signedMoney(spent - then),
+            sub: 'in $month, against $otherBy',
+          )
+        else
+          LookFigure(
+            figure: fmtMoneyWhole(spent ?? then ?? 0),
+            sub: spent == null && then != null
+                ? otherBy
+                : 'spent in ${by(month)}',
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(kLookSide, 14, kLookSide, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LookChoices([
+                for (final MapEntry(:key, value: (name, values, _))
+                    in choices.entries)
+                  LookChip(
+                    name,
+                    on: key == against,
+                    onTap: values == null
+                        ? null
+                        : () => setState(() => _against = key),
+                  ),
+              ]),
+              for (final (_, values, why) in choices.values)
+                if (values == null) LookNote(why),
+              const SizedBox(height: 14),
+              LayoutBuilder(
+                builder: (context, box) => Semantics(
+                  label: [
+                    '$month, ${fmtMoneyWhole(s.confirmed.lastOrNull ?? 0)} '
+                        'by the ${ordinalDay(s.today)}',
+                    if (reference != null)
+                      '$other, ${fmtMoneyWhole(reference.last)} in all',
+                  ].join(', '),
+                  excludeSemantics: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: (d) =>
+                        _pick(painter.dayAt(d.localPosition.dx, box.maxWidth)),
+                    onHorizontalDragStart: (d) =>
+                        _pick(painter.dayAt(d.localPosition.dx, box.maxWidth)),
+                    onHorizontalDragUpdate: (d) =>
+                        _pick(painter.dayAt(d.localPosition.dx, box.maxWidth)),
+                    child: RepaintBoundary(
+                      // In space the comet flies in, once.
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(begin: look.isSpace ? 0 : 1, end: 1),
+                        duration: motionDuration(
+                          context,
+                          const Duration(milliseconds: 1400),
                         ),
-                        onHorizontalDragStart: (d) => _pick(
-                          painter.dayAt(d.localPosition.dx, box.maxWidth),
-                        ),
-                        onHorizontalDragUpdate: (d) => _pick(
-                          painter.dayAt(d.localPosition.dx, box.maxWidth),
-                        ),
-                        child: RepaintBoundary(
-                          child: CustomPaint(
-                            size: Size(box.maxWidth, 220),
-                            painter: painter,
-                          ),
+                        curve: Curves.easeInOutCubic,
+                        builder: (_, flown, _) => CustomPaint(
+                          size: Size(box.maxWidth, 220),
+                          painter: painterAt(flown),
                         ),
                       ),
                     ),
                   ),
-                  SizedBox(
-                    height: 48,
-                    child: Slider(
-                      // The day under its place on the chart.
-                      padding: EdgeInsets.only(
-                        left: painter.left,
-                        right: DayByDayPainter.right,
-                      ),
-                      value: day.toDouble(),
-                      min: 1,
-                      max: s.days.toDouble(),
-                      semanticFormatterCallback: (v) => fmtDayHeading(
-                        DateTime(s.month.year, s.month.month, v.round()),
-                      ),
-                      onChanged: (v) => _pick(v.round()),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            LookSection(
-              children: [
-                LookMoneyLine(
-                  leading: const _Key(kLookViolet),
-                  title: capital(by(month)),
-                  sub: spent == null ? 'No figures after today' : '',
-                  figure: spent == null ? '' : fmtMoneyWhole(spent),
                 ),
-                if (then != null)
-                  LookMoneyLine(
-                    leading: const _Key(null),
-                    title: capital(otherBy),
-                    figure: fmtMoneyWhole(then),
+              ),
+              SizedBox(
+                height: 48,
+                child: Slider(
+                  // The day under its place on the chart.
+                  padding: EdgeInsets.only(
+                    left: painter.left,
+                    right: DayByDayPainter.right,
                   ),
-                if (reference != null && day < s.days)
-                  LookNote(
-                    against == LookAgainst.usual
-                        ? 'A usual month ${fmtMoneyWhole(reference.last)}'
-                        : 'All of $other ${fmtMoneyWhole(reference.last)}',
+                  value: day.toDouble(),
+                  min: 1,
+                  max: s.days.toDouble(),
+                  semanticFormatterCallback: (v) => fmtDayHeading(
+                    DateTime(s.month.year, s.month.month, v.round()),
                   ),
-                if (s.waiting > 0)
-                  LookLine(
-                    title: '${fmtMoneyWhole(s.waiting)} more waits for review',
-                    sub: 'It counts once you confirm it',
-                    opens: true,
-                    onTap: () => goReview(context),
-                  ),
-              ],
+                  onChanged: (v) => _pick(v.round()),
+                ),
+              ),
+            ],
+          ),
+        ),
+        LookSection(
+          children: [
+            LookMoneyLine(
+              leading: const _Key(kLookViolet),
+              title: capital(by(month)),
+              sub: spent == null ? 'No figures after today' : '',
+              figure: spent == null ? '' : fmtMoneyWhole(spent),
             ),
+            if (then != null)
+              LookMoneyLine(
+                leading: const _Key(null),
+                title: capital(otherBy),
+                figure: fmtMoneyWhole(then),
+              ),
+            if (reference != null && day < s.days)
+              LookNote(
+                against == LookAgainst.usual
+                    ? 'A usual month ${fmtMoneyWhole(reference.last)}'
+                    : 'All of $other ${fmtMoneyWhole(reference.last)}',
+              ),
+            if (s.waiting > 0)
+              LookLine(
+                title: '${fmtMoneyWhole(s.waiting)} more waits for review',
+                sub: 'It counts once you confirm it',
+                opens: true,
+                onTap: () => goReview(context),
+              ),
           ],
         ),
-      ),
+      ],
     );
   }
 }
@@ -258,7 +287,8 @@ class _Key extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = LookColors.of(context).ink;
+    final look = LookColors.of(context);
+    final ink = look.isSpace && color == null ? kSpaceDots : look.ink;
     return ExcludeSemantics(
       child: SizedBox(
         width: 26,
@@ -270,6 +300,8 @@ class _Key extends StatelessWidget {
                     CircleAvatar(radius: 1.6, backgroundColor: ink),
                 ],
               )
+            : look.isSpace
+            ? CustomPaint(size: const Size(26, 14), painter: _CometKey())
             : Container(
                 height: 14,
                 decoration: BoxDecoration(
@@ -280,4 +312,19 @@ class _Key extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CometKey extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    // The chart's own comet, half its size.
+    canvas.scale(0.5);
+    drawComet(canvas, [
+      Offset(4, size.height * 1.5),
+      Offset(size.width * 2 - 12, size.height * 0.7),
+    ]);
+  }
+
+  @override
+  bool shouldRepaint(_CometKey old) => false;
 }

@@ -446,7 +446,26 @@ extension _EntryPage on _AddTransactionFormState {
               ..._pairedBanners(context),
               ..._refundBanners(context),
             ],
-            _amountField(context, start: true),
+            // Its planet, clear of the amount as it is typed.
+            ListenableBuilder(
+              listenable: _amountCtrl,
+              builder: (context, field) {
+                final amount = lookTextSize(
+                  context,
+                  '−₹ ${_amountCtrl.text}',
+                  lookFigureStyle(look.ink),
+                );
+                return LookBeside(
+                  art: isToSortCategory(_categoryId)
+                      ? null
+                      : LookArt.category(categoryById(_categoryId)),
+                  wide: amount.width,
+                  tall: amount.height + 12,
+                  child: field!,
+                );
+              },
+              child: _amountField(context, start: true),
+            ),
             if (tx != null)
               Text(
                 _whenText(),

@@ -70,8 +70,43 @@ class _PageHeading extends StatelessWidget {
   );
 }
 
+/// What the three looks are, under the choice of them.
+const String _looksNote =
+    'Map opens on this month as blocks, one for each category, sized by what '
+    'it cost. Space has the same pages under a night sky, each category a '
+    'planet, always dark. Classic opens on its dashboard.';
+
+/// In place of the two theme choices while they change nothing.
+const String _spaceIsDark =
+    'Space is always dark. Your theme is kept for the other looks.';
+
+/// The three switches of the planets in 3D: their words, what they stand at
+/// and what turns them.
+List<(String, String, bool, ValueChanged<bool>)> _planetSwitches(
+  SettingsProvider s,
+) => [
+  (
+    'Star bursts below zero',
+    'Once a month, when the planets open with your balance below zero',
+    s.planetsBurst,
+    s.setPlanetsBurst,
+  ),
+  (
+    'Save battery',
+    'The planets stop turning after 20 seconds without a touch',
+    s.planetsRest,
+    s.setPlanetsRest,
+  ),
+  (
+    'Turn with the phone',
+    'The planets turn a little as you tilt it',
+    s.planetsTilt,
+    s.setPlanetsTilt,
+  ),
+];
+
 /// One look to pick, over a small drawing of the first tab in it: a card
-/// and rows for Classic, blocks for New.
+/// and rows for Classic, blocks for Map, a star with planets for Space.
 class _LookTile extends StatelessWidget {
   final AppLook look;
   final bool selected;
@@ -155,6 +190,26 @@ class _LookTile extends StatelessWidget {
           ),
         ],
       ),
+      AppLook.space => Stack(
+        children: [
+          for (final (x, y, size, id) in const [
+            (0.0, 0.0, 30.0, null),
+            (-0.95, -0.7, 22.0, 'shopping'),
+            (0.95, -0.55, 16.0, 'food'),
+            (-0.7, 0.9, 15.0, 'health'),
+            (0.8, 0.85, 20.0, 'bills'),
+          ])
+            Align(
+              alignment: Alignment(x, y),
+              child: CustomPaint(
+                size: Size.square(size),
+                painter: id == null
+                    ? StarPainter()
+                    : PlanetPainter(id, blockColor(categoryById(id).color)),
+              ),
+            ),
+        ],
+      ),
     };
     return Semantics(
       button: true,
@@ -173,9 +228,11 @@ class _LookTile extends StatelessWidget {
               height: 84,
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: look == AppLook.map
-                    ? colors.bg
-                    : theme.scaffoldBackgroundColor,
+                color: switch (look) {
+                  AppLook.classic => theme.scaffoldBackgroundColor,
+                  AppLook.map => colors.bg,
+                  AppLook.space => LookColors.space.bg,
+                },
                 borderRadius: BorderRadius.circular(AppRadius.card),
                 border: Border.all(
                   color: selected ? scheme.primary : scheme.outlineVariant,
@@ -242,12 +299,7 @@ class _AppearancePage extends StatelessWidget {
       children: [
         _PageHeading(
           label: Text('Look', style: Theme.of(context).textTheme.titleMedium),
-          tip: const InfoTip(
-            title: 'Look',
-            message:
-                'New opens on this month as blocks, one per category, sized '
-                'by what it spent. Classic opens on the dashboard.',
-          ),
+          tip: const InfoTip(title: 'Look', message: _looksNote),
         ),
         const SizedBox(height: 8),
         Wrap(

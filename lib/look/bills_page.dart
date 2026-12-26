@@ -532,6 +532,7 @@ class _ComingBills extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookFigure(
+          art: LookArt.comet,
           figure: fmtMoneyWhole(lowest.balance),
           bad: lowest.balance < 0,
           sub:
@@ -679,17 +680,30 @@ class _LookBillsCalendar extends StatelessWidget {
       final color = bills == null
           ? inside
                 ? look.panel
-                : look.bg
+                : look.page
           : _shades[most <= 0
                 ? 0
                 : (amount / most * _shades.length).ceil().clamp(1, 3) - 1];
-      final ink = bills == null
+      final picture = look.isSpace && inside
+          ? spaceDayPicture(
+              context,
+              // One with no amount is still a bill.
+              share: bills == null
+                  ? 0
+                  : most <= 0
+                  ? 0.1
+                  : math.max(0.1, amount / most),
+            )
+          : null;
+      final ink = picture != null
+          ? look.ink
+          : bills == null
           ? inside
                 ? look.ink
                 : look.mute
           : kBlockInk;
       return LookBlock(
-        color: color,
+        color: picture == null ? color : Colors.transparent,
         label: [
           _billDay(d, now: ahead.now),
           if (bills == null)
@@ -718,35 +732,40 @@ class _LookBillsCalendar extends StatelessWidget {
             border: d == ahead.today
                 ? Border.all(color: look.ink, width: 2)
                 : null,
-            borderRadius: BorderRadius.circular(kLookRadius),
+            borderRadius: BorderRadius.circular(
+              look.isSpace ? 16 : kLookRadius,
+            ),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Flexible(
-                  child: FittedBox(
-                    child: Text(
-                      '${d.day}',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: ink,
-                      ),
-                    ),
-                  ),
-                ),
-                if (amount > 0)
+          child: lookDayWords(
+            picture,
+            Padding(
+              padding: const EdgeInsets.all(4),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
                   Flexible(
                     child: FittedBox(
                       child: Text(
-                        fmtMoneyCompact(amount),
-                        style: TextStyle(fontSize: 12, color: ink),
+                        '${d.day}',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: ink,
+                        ),
                       ),
                     ),
                   ),
-              ],
+                  if (amount > 0)
+                    Flexible(
+                      child: FittedBox(
+                        child: Text(
+                          fmtMoneyCompact(amount),
+                          style: TextStyle(fontSize: 12, color: ink),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -813,8 +832,13 @@ class _LookBillsCalendar extends StatelessWidget {
             m = DateTime(m.year, m.month + 1)
           )
             month(m),
-          const LookSection(
-            children: [LookNote('Darker is more. Tap a day to see its bills.')],
+          LookSection(
+            children: [
+              LookNote(
+                '${look.isSpace ? 'Larger and warmer' : 'Darker'} is more. Tap '
+                'a day to see its bills.',
+              ),
+            ],
           ),
           _MonthBills(ahead),
         ],
@@ -921,6 +945,7 @@ class _LookBigBills extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           LookFigure(
+            art: LookArt.comet,
             figure: fmtMoneyWhole(plan.monthly),
             sub: 'a month to set aside. ${fmtMoneyWhole(plan.yearly)} a year.',
           ),
@@ -1015,6 +1040,7 @@ class _LookSubscriptions extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookFigure(
+          art: LookArt.comet,
           figure: fmtMoneyTidy(summary.monthlyTotal),
           sub: [
             'a month',
@@ -1038,6 +1064,7 @@ class _LookSubscriptions extends StatelessWidget {
                   '${cycle(i) == 'monthly' ? '' : ', ${cycle(i)}'}',
               weight: i.monthly,
               color: blockColor(category(i).color),
+              planet: category(i).id,
               striped: false,
               spoken:
                   '${i.hit.label}, ${fmtMoneyTidy(i.hit.expectedAmount)} '
@@ -1125,6 +1152,7 @@ class _LookEmis extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookFigure(
+          art: LookArt.comet,
           figure: fmtMoneyWhole(notBilled),
           sub:
               'not billed yet, on ${plans.length} '

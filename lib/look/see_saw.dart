@@ -6,6 +6,7 @@ import '../utils/format.dart';
 import '../widgets/motion.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
+import 'space_paint.dart' show PlanetPainter;
 
 /// Someone on the see-saw and what is open between you, above zero.
 typedef SeeSawPerson = ({String name, double amount});
@@ -24,7 +25,9 @@ double seeSawTilt(double left, double right) => left + right <= 0
 /// you owe on the right, the heavier side down. One row of square blocks
 /// sized by amount; with more people, two rows of blocks as wide as their
 /// amounts, the smallest ones gathered in "N more". The beam always leans
-/// by everyone's money. It settles once from level and never swings.
+/// by everyone's money. It settles once from level and never swings. In space
+/// everyone is a planet with the name and amount over it, its size by the
+/// money on one measure for all of them, in one row or two.
 class SeeSaw extends StatelessWidget {
   /// Largest first.
   final List<SeeSawPerson> left;
@@ -56,25 +59,47 @@ class SeeSaw extends StatelessWidget {
 
   /// The side of a square for an amount, its area by the money: one measure
   /// for both sides of the beam, the largest at which each fits its [room].
-  double Function(double amount) _sizes(double room) {
-    final heaviest = [
-      ...left,
-      ...right,
-    ].fold(1.0, (m, p) => math.max(m, p.amount));
+  /// Of [planets] each row has to fit; of blocks, those not in two rows.
+  double Function(double amount) _sizes(double room, {required bool planets}) {
+    final sides = [
+      for (final side in [left, right])
+        if (side.isNotEmpty) _rows(side, room),
+    ];
+    final rows = [
+      for (final side in sides)
+        if (planets || side.length == 1) ...side,
+    ];
+    final heaviest = (planets ? rows.expand((r) => r) : [...left, ...right])
+        .fold(1.0, (m, p) => math.max(m, p.amount));
     double at(double most, double v) =>
         math.max(_least, most * math.sqrt(v / heaviest));
-    bool fits(List<SeeSawPerson> side, double most) =>
-        side.fold(-_gap, (s, p) => s + at(most, p.amount) + _gap) <= room;
-    final singles = [
-      for (final side in [left, right])
-        if (side.length <= _across(room)) side,
-    ];
+    bool fits(List<SeeSawPerson> row, double most) =>
+        row.fold(-_gap, (s, p) => s + at(most, p.amount) + _gap) <= room;
     // Beside two rows of low blocks a tall square would look like more.
-    var most = singles.length < 2 ? 80.0 : _most;
-    while (most > _least && !singles.every((s) => fits(s, most))) {
+    var most = sides.every((s) => s.length == 1) ? _most : 80.0;
+    while (most > _least && !rows.every((r) => fits(r, most))) {
       most -= 2;
     }
     return (v) => at(most, v);
+  }
+
+  /// Who stands on one side, the lowest row first: one row while they fit in
+  /// [room] side by side, else two, with the smallest amounts as one nameless
+  /// "more" where even those are too few.
+  static List<List<SeeSawPerson>> _rows(
+    List<SeeSawPerson> people,
+    double room,
+  ) {
+    final across = _across(room);
+    if (people.length <= across) return [people];
+    final shown = people.length <= across * 2 ? people.length : across * 2 - 1;
+    final all = [
+      ...people.take(shown),
+      if (shown < people.length)
+        (name: '', amount: _sum(people.sublist(shown))),
+    ];
+    final below = (all.length / 2).ceil();
+    return [all.sublist(0, below), all.sublist(below)];
   }
 
   /// One side's blocks, standing on the beam between [from] and
@@ -86,48 +111,27 @@ class SeeSaw extends StatelessWidget {
     required double from,
     required double room,
     required double Function(double amount) sizeOf,
+    required double label,
   }) {
     if (people.isEmpty) return (blocks: const [], height: 0);
     final color = owesYou ? kOwesYou : kYouOwe;
-    final across = _across(room);
-    // One square each while they fit side by side.
-    final single = people.length <= across;
-    final rows = <List<({String label, String spoken, double amount})>>[];
-    ({String label, String spoken, double amount}) of(SeeSawPerson p) => (
-      label: p.name,
-      spoken: owesYou
-          ? '${p.name} owes you ${fmtMoneyTidy(p.amount)}'
-          : 'You owe ${p.name} ${fmtMoneyTidy(p.amount)}',
-      amount: p.amount,
-    );
-    if (single) {
-      rows.add([for (final p in people) of(p)]);
-    } else {
-      final shown = people.length <= across * 2
-          ? people.length
-          : across * 2 - 1;
-      final all = [
-        for (final p in people.take(shown)) of(p),
-        if (shown < people.length)
-          (
-            label: '',
-            spoken: '${people.length - shown} more people, in the list below',
-            amount: _sum(people.sublist(shown)),
-          ),
-      ];
-      final below = (all.length / 2).ceil();
-      rows
-        ..add(all.sublist(0, below))
-        ..add(all.sublist(below));
-    }
+    final rows = _rows(people, room), planets = label > 0;
+    // One square each while they fit side by side; planets always are.
+    final single = rows.length == 1, squares = single || planets;
+    final named = rows.expand((r) => r).where((p) => p.name.isNotEmpty).length;
+    String spoken(SeeSawPerson p) => p.name.isEmpty
+        ? '${people.length - named} more people, in the list below'
+        : owesYou
+        ? '${p.name} owes you ${fmtMoneyTidy(p.amount)}'
+        : 'You owe ${p.name} ${fmtMoneyTidy(p.amount)}';
 
     final blocks = <Widget>[];
     var up = 0.0;
     for (final row in rows) {
       final gaps = _gap * (row.length - 1);
       final List<double> widths;
-      if (single) {
-        widths = [for (final p in people) sizeOf(p.amount)];
+      if (squares) {
+        widths = [for (final p in row) sizeOf(p.amount)];
       } else {
         final total = row.fold(0.0, (s, p) => s + p.amount);
         final spare = room - gaps - _least * row.length;
@@ -135,13 +139,22 @@ class SeeSaw extends StatelessWidget {
           for (final p in row) _least + spare * p.amount / math.max(1, total),
         ];
       }
-      final height = single ? widths.reduce(math.max) : _least;
+      // A planet is a little less than its place on the beam, under its words.
+      double tall(double w) => planets
+          ? label + w * 0.88
+          : single
+          ? w
+          : _least;
+      final height = widths.map(tall).reduce(math.max);
       // The left side stands from its outer end inwards, the right side from
-      // its own.
-      var x = owesYou ? from : from + room;
+      // its own. Planets in a second row lean out further: they start as much
+      // further in as there is room for.
+      final wide = widths.fold(gaps, (s, w) => s + w);
+      final in_ = planets ? math.min(up * 0.2, room - wide) : 0.0;
+      var x = owesYou ? from + in_ : from + room - in_;
       for (final (i, p) in row.indexed) {
         final w = widths[i];
-        final h = single ? w : _least;
+        final h = tall(w);
         blocks.add(
           Positioned(
             left: owesYou ? x : x - w,
@@ -150,10 +163,11 @@ class SeeSaw extends StatelessWidget {
             height: h,
             child: _PersonBlock(
               color: color,
-              name: p.label,
+              name: p.name,
               amount: p.amount,
-              spoken: p.spoken,
-              onTap: p.label.isEmpty ? onMore : () => onPerson(p.label),
+              spoken: spoken(p),
+              planetUnder: label,
+              onTap: p.name.isEmpty ? onMore : () => onPerson(p.name),
             ),
           ),
         );
@@ -176,7 +190,15 @@ class SeeSaw extends StatelessWidget {
         // their height: they start that far in.
         const lean = 18.0;
         final room = width / 2 - edge - lean - 8;
-        final sizeOf = _sizes(room);
+        // Two lines over a planet.
+        final label = look.isSpace
+            ? 34.0 *
+                  (MediaQuery.textScalerOf(context).scale(13) / 13).clamp(
+                    1,
+                    1.5,
+                  )
+            : 0.0;
+        final sizeOf = _sizes(room, planets: look.isSpace);
         final l = _side(
           context,
           left,
@@ -184,6 +206,7 @@ class SeeSaw extends StatelessWidget {
           from: edge + lean,
           room: room,
           sizeOf: sizeOf,
+          label: label,
         );
         final r = _side(
           context,
@@ -192,6 +215,7 @@ class SeeSaw extends StatelessWidget {
           from: width - edge - lean - room,
           room: room,
           sizeOf: sizeOf,
+          label: label,
         );
         final high = math.max(60.0, math.max(l.height, r.height));
         // What an end of the beam rises or drops by.
@@ -215,7 +239,11 @@ class SeeSaw extends StatelessWidget {
                   top: above + _beam - 2,
                   width: 40,
                   height: stand,
-                  child: CustomPaint(painter: _StandPainter(look.ink)),
+                  child: CustomPaint(
+                    painter: _StandPainter(
+                      look.isSpace ? const Color(0xFF8FA8FF) : look.ink,
+                    ),
+                  ),
                 ),
                 Positioned(
                   left: 0,
@@ -245,8 +273,19 @@ class SeeSaw extends StatelessWidget {
                           height: _beam,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              color: look.ink,
+                              color: look.isSpace
+                                  ? const Color(0xFFCFDCFF)
+                                  : look.ink,
                               borderRadius: BorderRadius.circular(4),
+                              boxShadow: look.isSpace
+                                  ? const [
+                                      BoxShadow(
+                                        color: Color(0xB37896FF),
+                                        blurRadius: 14,
+                                        spreadRadius: 1,
+                                      ),
+                                    ]
+                                  : null,
                             ),
                           ),
                         ),
@@ -300,6 +339,9 @@ class _PersonBlock extends StatelessWidget {
   final String name;
   final double amount;
   final String spoken;
+
+  /// How high the words over the planet are, in space; 0 for a block.
+  final double planetUnder;
   final VoidCallback onTap;
 
   const _PersonBlock({
@@ -307,8 +349,11 @@ class _PersonBlock extends StatelessWidget {
     required this.name,
     required this.amount,
     required this.spoken,
+    required this.planetUnder,
     required this.onTap,
   });
+
+  bool get _planet => planetUnder > 0;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -318,7 +363,7 @@ class _PersonBlock extends StatelessWidget {
     onTap: onTap,
     excludeSemantics: true,
     child: Material(
-      color: color,
+      color: _planet ? Colors.transparent : color,
       borderRadius: const BorderRadius.vertical(
         top: Radius.circular(9),
         bottom: Radius.circular(3),
@@ -326,63 +371,71 @@ class _PersonBlock extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: LayoutBuilder(
-            builder: (context, box) {
-              const least = 11.5;
-              final scaler = MediaQuery.textScalerOf(context);
-              double sized(double asked, String text, FontWeight weight) {
-                final at = scaler.scale(asked);
-                final wide = lookNameWidth(
-                  context,
-                  text,
-                  asked,
-                  weight: weight,
-                );
-                return math.min(
-                  // A line's height is rounded up to a whole pixel.
-                  math.min(at, (box.maxHeight / 2 - 1) / kLookLine),
-                  at * box.maxWidth / wide * kLookHair,
-                );
-              }
-
-              const bold = FontWeight.w600;
-              final words = name.isEmpty
-                  ? ['More']
-                  : [name, name.trim().split(RegExp(r'\s+')).first];
-              final asked = box.maxWidth > 90 ? 16.0 : 13.0;
-              final shown = words
-                  .where((w) => sized(asked, w, FontWeight.w500) >= least)
-                  .firstOrNull;
-              final label = shown ?? initialsOf(name);
-              final figure = [fmtMoneyTidy(amount), fmtMoneyCompact(amount)];
-              final money =
-                  figure
-                      .where((f) => sized(asked, f, bold) >= least)
-                      .firstOrNull ??
-                  figure.last;
-              Widget line(String text, FontWeight weight) => Text(
-                text,
-                maxLines: 1,
-                softWrap: false,
-                textScaler: TextScaler.noScaling,
-                style: TextStyle(
-                  fontSize: sized(asked, text, weight),
-                  height: kLookLine,
-                  fontWeight: weight,
-                  letterSpacing: 0,
-                  color: kBlockInk,
-                ),
-              );
-              return Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [line(label, FontWeight.w500), line(money, bold)],
-              );
-            },
-          ),
-        ),
+        child: _planet
+            ? Column(
+                children: [
+                  SizedBox(
+                    height: planetUnder,
+                    width: double.infinity,
+                    child: _words(context),
+                  ),
+                  Expanded(
+                    child: CustomPaint(
+                      size: Size.infinite,
+                      painter: PlanetPainter(name, color),
+                    ),
+                  ),
+                ],
+              )
+            : Padding(padding: const EdgeInsets.all(4), child: _words(context)),
       ),
     ),
+  );
+
+  Widget _words(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const least = 11.5;
+      final scaler = MediaQuery.textScalerOf(context);
+      double sized(double asked, String text, FontWeight weight) {
+        final at = scaler.scale(asked);
+        final wide = lookNameWidth(context, text, asked, weight: weight);
+        return math.min(
+          // A line's height is rounded up to a whole pixel.
+          math.min(at, (box.maxHeight / 2 - 1) / kLookLine),
+          at * box.maxWidth / wide * kLookHair,
+        );
+      }
+
+      const bold = FontWeight.w600;
+      final words = name.isEmpty
+          ? ['More']
+          : [name, name.trim().split(RegExp(r'\s+')).first];
+      final asked = box.maxWidth > 90 ? 16.0 : 13.0;
+      final shown = words
+          .where((w) => sized(asked, w, FontWeight.w500) >= least)
+          .firstOrNull;
+      final label = shown ?? initialsOf(name);
+      final figure = [fmtMoneyTidy(amount), fmtMoneyCompact(amount)];
+      final money =
+          figure.where((f) => sized(asked, f, bold) >= least).firstOrNull ??
+          figure.last;
+      Widget line(String text, FontWeight weight) => Text(
+        text,
+        maxLines: 1,
+        softWrap: false,
+        textScaler: TextScaler.noScaling,
+        style: TextStyle(
+          fontSize: sized(asked, text, weight),
+          height: kLookLine,
+          fontWeight: weight,
+          letterSpacing: 0,
+          color: _planet ? LookColors.of(context).ink : kBlockInk,
+        ),
+      );
+      return Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [line(label, FontWeight.w500), line(money, bold)],
+      );
+    },
   );
 }

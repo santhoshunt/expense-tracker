@@ -178,7 +178,7 @@ void main() {
     expect(dashboard, findsOneWidget);
     expect(find.byType(MapMonth, skipOffstage: false), findsNothing);
     expect(
-      find.text('Classic is back. New is in Settings, Appearance, Look.'),
+      find.text('Classic is back. Map is in Settings, Appearance, Look.'),
       findsOneWidget,
     );
     expect(

@@ -58,7 +58,7 @@ class NewLookNote extends StatelessWidget {
                 holdTaps(Navigator.of(context));
                 showAppToast(
                   context,
-                  'Classic is back. New is in Settings, Appearance, Look.',
+                  'Classic is back. Map is in Settings, Appearance, Look.',
                 );
                 settings.setLook(AppLook.classic);
               },

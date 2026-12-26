@@ -9,6 +9,7 @@ import 'look_charts.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'map_layout.dart';
+import 'space_paint.dart' show SpaceBlockPainter;
 
 /// One category on the Trends map: what the month spent, its months up to it
 /// (oldest first, this one last) and how far it is from its usual, null with
@@ -296,6 +297,9 @@ class TrendMap extends StatelessWidget {
   );
 
   Widget _block(BuildContext context, TrendBlock b, double width) {
+    final look = LookColors.of(context);
+    final color = blockColor(b.category.color);
+    final ink = look.isSpace ? look.ink : kBlockInk;
     final small = width < 130;
     final figure = fmtMoneyWhole(b.amount);
     final change = b.change;
@@ -308,18 +312,18 @@ class TrendMap extends StatelessWidget {
     Widget line(String text, TextStyle style) => FittedBox(
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
-      child: Text(text, maxLines: 1, style: style),
+      child: Text(text, maxLines: 1, style: style.copyWith(color: ink)),
     );
     return LookBlock(
       key: ValueKey('trend-${b.category.id}'),
-      color: blockColor(b.category.color),
+      color: look.isSpace ? look.panel : color,
       label: [b.category.label, figure, ?words].join(', '),
       onTap: () => onTap(b.category),
-      child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: _pad(small),
-          vertical: small ? 8 : 10,
-        ),
+      child: _Lit(
+        block: b,
+        pad: _pad(small),
+        top: small ? 8 : 10,
+        name: _name(small),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -337,7 +341,7 @@ class TrendMap extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textScaler: TextScaler.noScaling,
-                  style: style.copyWith(fontSize: name.size),
+                  style: style.copyWith(fontSize: name.size, color: ink),
                 );
               },
             ),
@@ -346,7 +350,11 @@ class TrendMap extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(1, 6, 1, 6),
                 child: CustomPaint(
                   size: Size.infinite,
-                  painter: SparkPainter(b.months, running: running),
+                  painter: SparkPainter(
+                    b.months,
+                    running: running,
+                    ink: look.isSpace ? color : ink,
+                  ),
                 ),
               ),
             ),
@@ -355,6 +363,55 @@ class TrendMap extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// A block's words and line [pad] in from its sides, over its light and its
+/// planet in space: that stands beside the name, clear of the line under it.
+class _Lit extends StatelessWidget {
+  final TrendBlock block;
+  final double pad;
+  final double top;
+  final TextStyle name;
+  final Widget child;
+
+  const _Lit({
+    required this.block,
+    required this.pad,
+    required this.top,
+    required this.name,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final words = Padding(
+      padding: EdgeInsets.symmetric(horizontal: pad, vertical: top),
+      child: child,
+    );
+    if (!LookColors.of(context).isSpace) return CustomPaint(child: words);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final size = lookTextSize(context, block.category.label, name);
+        final width = math.min(size.width, box.maxWidth - pad * 2);
+        return CustomPaint(
+          painter: SpaceBlockPainter(
+            id: block.category.id,
+            color: blockColor(block.category.color),
+            words: [
+              Rect.fromLTWH(pad, top, width, size.height),
+              Rect.fromLTRB(
+                pad,
+                top + size.height + 6,
+                box.maxWidth - pad,
+                box.maxHeight,
+              ),
+            ],
+          ),
+          child: words,
+        );
+      },
     );
   }
 }

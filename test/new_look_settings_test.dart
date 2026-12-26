@@ -1825,7 +1825,7 @@ void main() {
       expect(settings.look, AppLook.classic);
       expect(find.text('Appearance'), findsWidgets);
       expect(find.byType(LookPage), findsNothing);
-      await tapText(tester, 'New');
+      await tapText(tester, 'Map');
       expect(find.byType(LookPage), findsWidgets);
       expect(tester.takeException(), isNull);
     });

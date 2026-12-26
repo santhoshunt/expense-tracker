@@ -116,6 +116,7 @@ class _LookRecapPageState extends State<LookRecapPage> {
               )
             else ...[
               LookFigure(
+                art: LookArt.system,
                 figure: fmtMoneyWhole(recap.spent),
                 sub: 'spent in ${fmtMonth(_month)}',
               ),
@@ -134,6 +135,7 @@ class _LookRecapPageState extends State<LookRecapPage> {
                     sub: '',
                     weight: v,
                     color: blockColor(c.color),
+                    planet: c.id,
                     striped: false,
                     spoken: '${c.label}, ${fmtMoneyWhole(v)}',
                     onTap: () => openLookHistory(
@@ -152,6 +154,7 @@ class _LookRecapPageState extends State<LookRecapPage> {
                         '${others.length == 1 ? 'category' : 'categories'}',
                     weight: rest,
                     color: null,
+                    planet: null,
                     striped: false,
                     spoken:
                         'The rest, ${fmtMoneyWhole(rest)} in ${others.length} '

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/see_saw.dart';
+import '../look/space_paint.dart' show spaceBall;
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../utils/app_theme.dart';

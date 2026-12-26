@@ -27,6 +27,10 @@ typedef TiltSource = Stream<AccelerometerEvent> Function();
 /// reads about 15). Listens only while the setting is on, animations are
 /// allowed, the app is in front and not locked (the lock gate turns tickers
 /// off beneath it); otherwise the glow eases back and the sensor stops.
+///
+/// The new look has no glow. There the planets turn with the phone, and the
+/// sensor runs only while something listens to [of]: the scene, as long as
+/// it moves in front.
 class GlowTilt extends StatefulWidget {
   final Widget child;
 
@@ -45,14 +49,14 @@ class GlowTilt extends StatefulWidget {
 
 class _GlowTiltState extends State<GlowTilt>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  final _offset = ValueNotifier(Offset.zero);
+  late final _offset = _Tilt(_sync);
   late final Ticker _ticker;
   StreamSubscription<AccelerometerEvent>? _sub;
   Duration _lastTick = Duration.zero;
   bool _resumed = true;
 
   // Read in didChangeDependencies: lifecycle callbacks may not look them up.
-  bool _settingOn = false;
+  bool _glows = false, _settingOn = false;
   bool _animationsOff = false;
   bool _tickersOn = true;
   bool _landscape = false;
@@ -74,7 +78,9 @@ class _GlowTiltState extends State<GlowTilt>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _settingOn = Provider.of<SettingsProvider>(context).tiltGlow;
+    final settings = Provider.of<SettingsProvider>(context);
+    _glows = !settings.isNewLook;
+    _settingOn = settings.tiltGlow;
     _animationsOff = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     _tickersOn = TickerMode.valuesOf(context).enabled;
     _landscape =
@@ -88,7 +94,11 @@ class _GlowTiltState extends State<GlowTilt>
     _sync();
   }
 
-  bool get _wanted => _resumed && _settingOn && !_animationsOff && _tickersOn;
+  bool get _wanted =>
+      _resumed &&
+      (_glows ? _settingOn : _offset.heard) &&
+      !_animationsOff &&
+      _tickersOn;
 
   void _sync() {
     final wanted = _wanted;
@@ -185,6 +195,26 @@ class _GlowTiltState extends State<GlowTilt>
   @override
   Widget build(BuildContext context) =>
       _GlowTiltScope(offset: _offset, child: widget.child);
+}
+
+/// The offset, and whether anyone listens to it.
+class _Tilt extends ValueNotifier<Offset> {
+  final VoidCallback onHeard;
+  _Tilt(this.onHeard) : super(Offset.zero);
+
+  bool get heard => hasListeners;
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    onHeard();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    onHeard();
+  }
 }
 
 class _GlowTiltScope extends InheritedWidget {

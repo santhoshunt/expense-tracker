@@ -93,6 +93,7 @@ extension _Trends on _LookMonthPageState {
     ];
     return [
       LookFigure(
+        art: LookArt.system,
         figure: changed ? signedMoney(prev.delta) : fmtMoneyWhole(prev.actual),
         sub: changed ? 'against $before$by' : 'spent$by',
       ),
@@ -102,6 +103,15 @@ extension _Trends on _LookMonthPageState {
           child: LookNote(words.note!),
         ),
       const SizedBox(height: 14),
+      // In space the month as a comet against another one, over the map.
+      if (LookColors.of(context).isSpace && spent.isNotEmpty) ...[
+        LookDayByDay(
+          key: ValueKey(('day by day', _month)),
+          month: _month,
+          withFigure: false,
+        ),
+        const SizedBox(height: 18),
+      ],
       if (spent.isEmpty)
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: kLookSide),

@@ -10,6 +10,7 @@ import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/look_sheets.dart' show payWords;
 import '../look/payment_row.dart';
+import '../look/space_dress.dart' show spaceCategoryPicture;
 import '../models/account.dart';
 import '../models/saved_filter.dart';
 import '../models/spend_budget.dart';

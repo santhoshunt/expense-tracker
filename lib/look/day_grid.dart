@@ -12,6 +12,7 @@ import 'day_page.dart';
 import 'look_charts.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
+import 'space_dress.dart';
 
 const _weekdays = [
   'Monday',
@@ -80,10 +81,15 @@ class LookDayGrid extends StatelessWidget {
               ahead: ahead,
               choice: choice,
             );
-      final fill = spent == 0
-          ? look.panel
-          : shade(most <= 0 ? 0 : (spent / most).clamp(0, 1));
-      final ink = spent == 0
+      final share = most <= 0 ? 0.0 : (spent / most).clamp(0.0, 1.0);
+      // A day still to come has no star and no ring yet.
+      final picture = look.isSpace && (spent != 0 || !ahead)
+          ? spaceDayPicture(context, share: share)
+          : null;
+      final fill = spent == 0 ? look.panel : shade(share);
+      final ink = picture != null
+          ? look.ink
+          : spent == 0
           ? look.mute
           : contrastRatio(fill, kBlockInk) >= contrastRatio(fill, look.ink)
           ? kBlockInk
@@ -106,51 +112,54 @@ class LookDayGrid extends StatelessWidget {
             padding: const EdgeInsets.all(2),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: ahead && spent == 0 ? null : fill,
-                borderRadius: BorderRadius.circular(8),
+                color: picture != null || (ahead && spent == 0) ? null : fill,
+                borderRadius: BorderRadius.circular(look.isSpace ? 16 : 8),
                 border: date == today
                     ? Border.all(color: look.ink, width: 2)
-                    : ahead && spent == 0
+                    : ahead && spent == 0 && !look.isSpace
                     ? Border.all(color: look.thin)
                     : null,
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(3),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '$day',
-                        style: TextStyle(
-                          fontSize: 14,
-                          height: kLookLine,
-                          fontWeight: FontWeight.w600,
-                          color: ink,
-                        ),
-                      ),
-                      if (spent != 0)
+              child: lookDayWords(
+                picture,
+                Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          fmtMoneyCompact(spent),
-                          maxLines: 1,
+                          '$day',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 14,
                             height: kLookLine,
+                            fontWeight: FontWeight.w600,
                             color: ink,
                           ),
                         ),
-                      if (due.isNotEmpty)
-                        Container(
-                          width: 6,
-                          height: 6,
-                          margin: const EdgeInsets.only(top: 2),
-                          decoration: BoxDecoration(
-                            color: spent == 0 ? look.ink : ink,
-                            shape: BoxShape.circle,
+                        if (spent != 0)
+                          Text(
+                            fmtMoneyCompact(spent),
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: kLookLine,
+                              color: ink,
+                            ),
                           ),
-                        ),
-                    ],
+                        if (due.isNotEmpty)
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(top: 2),
+                            decoration: BoxDecoration(
+                              color: spent == 0 ? look.ink : ink,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -240,10 +249,15 @@ class LookDayGrid extends StatelessWidget {
                         Container(
                           width: 14,
                           height: 14,
-                          decoration: BoxDecoration(
-                            color: shade(share),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
+                          decoration: look.isSpace
+                              ? null
+                              : BoxDecoration(
+                                  color: shade(share),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                          child: look.isSpace
+                              ? spaceDayPicture(context, share: share)
+                              : null,
                         ),
                       Text('More', style: small),
                       const SizedBox(width: 4),

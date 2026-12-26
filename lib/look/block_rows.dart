@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
 import 'map_layout.dart' show kMapGap, shareOut;
+import 'space_paint.dart' show SpaceBlockPainter;
 
 /// One block of [LookBlocks]: a name, its figure and a line under it.
 /// Striped on the page's own colour, or filled with [color], a light one.
@@ -17,6 +18,10 @@ typedef LookTile = ({
 
   /// Null: a plain panel.
   Color? color,
+
+  /// The category or tag whose planet it has in space, on a dark block. Null
+  /// keeps [color] there too: money you owe.
+  String? planet,
   bool striped,
   String spoken,
   VoidCallback onTap,
@@ -200,7 +205,9 @@ class LookBlocks extends StatelessWidget {
 
   Widget _tile(BuildContext context, LookTile t) {
     final look = LookColors.of(context);
-    final ink = t.color == null ? look.ink : kBlockInk;
+    final color = t.color;
+    final planet = look.isSpace && color != null ? t.planet : null;
+    final ink = color == null || planet != null ? look.ink : kBlockInk;
     final words = Padding(
       padding: const EdgeInsets.all(_pad),
       child: Column(
@@ -225,19 +232,51 @@ class LookBlocks extends StatelessWidget {
     );
     return LookBlock(
       key: t.key,
-      color: t.striped ? look.bg : t.color ?? look.panel,
+      color: t.striped
+          ? look.page
+          : planet != null
+          ? look.panel
+          : color ?? look.panel,
       label: t.spoken,
       onTap: t.onTap,
       child: t.striped
-          ? CustomPaint(
-              painter: HatchPainter(
-                stripe: look.hatch,
-                edge: look.line,
-                dashed: false,
+          ? CustomPaint(painter: lookYours(look), child: words)
+          : planet != null
+          ? LayoutBuilder(
+              builder: (context, box) => CustomPaint(
+                painter: SpaceBlockPainter(
+                  id: planet,
+                  color: color!,
+                  words: _places(context, t, box.maxWidth - _pad * 2),
+                ),
+                child: words,
               ),
-              child: words,
             )
           : words,
     );
+  }
+
+  /// Where [t]'s words stand on its block, in lines [width] wide.
+  List<Rect> _places(BuildContext context, LookTile t, double width) {
+    var y = _pad;
+    return [
+      for (final (text, style) in _words(t))
+        () {
+          final size = lookTextSize(
+            context,
+            text,
+            style,
+            width: identical(style, _money) ? double.infinity : width,
+          );
+          final at = Rect.fromLTWH(
+            _pad,
+            y,
+            math.min(width, size.width),
+            size.height,
+          );
+          y += size.height;
+          return at;
+        }(),
+    ];
   }
 }

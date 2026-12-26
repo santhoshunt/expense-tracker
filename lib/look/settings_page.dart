@@ -137,6 +137,9 @@ extension _LookSettings on _SettingsScreenState {
 
 extension on _AppearancePage {
   Widget _look(BuildContext context, SettingsProvider settings) {
+    // Space has colours of its own: the theme choices would do nothing. The
+    // planets in 3D are the Month page's in either look.
+    final space = settings.look == AppLook.space;
     return SettingsGroupPage(
       title: 'Appearance',
       children: [
@@ -155,92 +158,110 @@ extension on _AppearancePage {
                   ),
               ],
             ),
+            const LookNote(_looksNote),
+          ],
+        ),
+        LookSection(
+          title: 'Planets in 3D',
+          children: [
             const LookNote(
-              'New opens on this month as blocks, one for each category, '
-              'sized by what it cost. Classic opens on its dashboard.',
+              'The 3D button on the Month page shows the month as planets '
+              'round a star. These three are about that view.',
             ),
+            for (final (title, sub, on, turn) in _planetSwitches(settings))
+              LookSwitchLine(title: title, sub: sub, on: on, onChanged: turn),
           ],
         ),
-        LookSection(
-          title: 'Theme',
-          children: [
-            LookChoices([
-              for (final (mode, label) in _themeModes)
-                LookChip(
-                  label,
-                  on: mode == settings.mode,
-                  onTap: () => context.read<SettingsProvider>().setMode(mode),
-                ),
-            ]),
-            LookNote(
-              '${_themeModeLine(settings.mode)}. A new install starts in Dark.',
-            ),
-          ],
-        ),
-        LookSection(
-          title: 'Dark theme',
-          trailing: settings.palette.label,
-          children: [
-            LookPicks(
-              least: 104,
-              picks: [
-                for (final p in AppPalette.values)
-                  LookPick(
-                    color: p.colors.bg,
-                    label: '${p.label} theme',
-                    on: p == settings.palette,
-                    edged: true,
-                    height: 64,
-                    onTap: () => context.read<SettingsProvider>().setPalette(p),
-                    child: Padding(
-                      padding: const EdgeInsets.all(9),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 6,
-                        children: [
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              p.label,
-                              maxLines: 1,
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: p.colors.textPrimary,
+        if (space)
+          const LookSection(title: 'Theme', children: [LookNote(_spaceIsDark)])
+        else ...[
+          LookSection(
+            title: 'Theme',
+            children: [
+              LookChoices([
+                for (final (mode, label) in _themeModes)
+                  LookChip(
+                    label,
+                    on: mode == settings.mode,
+                    onTap: () => context.read<SettingsProvider>().setMode(mode),
+                  ),
+              ]),
+              LookNote(
+                '${_themeModeLine(settings.mode)}. A new install starts in Dark.',
+              ),
+            ],
+          ),
+          LookSection(
+            title: 'Dark theme',
+            trailing: settings.palette.label,
+            children: [
+              LookPicks(
+                least: 104,
+                picks: [
+                  for (final p in AppPalette.values)
+                    LookPick(
+                      color: p.colors.bg,
+                      label: '${p.label} theme',
+                      on: p == settings.palette,
+                      edged: true,
+                      height: 64,
+                      onTap: () =>
+                          context.read<SettingsProvider>().setPalette(p),
+                      child: Padding(
+                        padding: const EdgeInsets.all(9),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 6,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                p.label,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.colors.textPrimary,
+                                ),
                               ),
                             ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            spacing: 4,
-                            children: [
-                              for (final c in [
-                                p.colors.surface2,
-                                p.colors.textSecondary,
-                                p.colors.accent,
-                              ])
-                                Container(
-                                  width: 18,
-                                  height: 9,
-                                  decoration: BoxDecoration(
-                                    color: c,
-                                    borderRadius: BorderRadius.circular(3),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 4,
+                              children: [
+                                for (final c in [
+                                  p.colors.surface2,
+                                  p.colors.textSecondary,
+                                  p.colors.accent,
+                                ])
+                                  Container(
+                                    width: 18,
+                                    height: 9,
+                                    decoration: BoxDecoration(
+                                      color: c,
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
                                   ),
-                                ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
+              const LookNote(
+                'Backgrounds and text in dark mode. Picking one also puts the '
+                'accent colour back to Theme.',
+              ),
+            ],
+          ),
+          // The planets dress every page in space for as long as they show.
+          if (settings.planetsOpen)
+            const LookSection(
+              children: [LookNote('Shows once you are back on the map.')],
             ),
-            const LookNote(
-              'Backgrounds and text in dark mode. Picking one also puts the '
-              'accent colour back to Theme.',
-            ),
-          ],
-        ),
+        ],
         LookSection(
           children: [
             HueColorPicker(
@@ -558,6 +579,7 @@ extension on _AboutSectionState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookFigure(
+          art: LookArt.system,
           figure: version == null ? '…' : versionLabel(version),
           sub: 'the version on this phone',
         ),
