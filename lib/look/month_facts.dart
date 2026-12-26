@@ -178,7 +178,7 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     final when = thisMonth ? 'this month' : 'in ${monthFormat.format(month)}';
     final on = day == null ? null : '$day ${monthFormat.format(month)}';
     final budget = fmtMoneyWhole(cap);
-    final left = cap - spent;
+    final left = asShown(cap - spent, fmtMoneyWhole);
     final over = cap > 0 && left < 0;
     final safe = thisMonth && day == null ? _safe : null;
     final waiting = (safe?.pendingSpent ?? 0) > 0;

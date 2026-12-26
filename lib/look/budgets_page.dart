@@ -59,7 +59,7 @@ class LookBudgetsPage extends StatelessWidget {
     final now = finance.figuresNow;
     final month = DateTime(now.year, now.month);
     final spent = finance.budgetSpentInMonth(month);
-    final left = cap - spent;
+    final left = asShown(cap - spent, fmtMoneyWhole);
     final toGo = daysInMonth(now.year, now.month) - now.day;
 
     Widget row({
@@ -71,7 +71,7 @@ class LookBudgetsPage extends StatelessWidget {
       required VoidCallback onTap,
       Key? key,
     }) {
-      final over = spent > limit;
+      final over = asShown(limit - spent, fmtMoneyWhole) < 0;
       return LookMoneyLine(
         key: key,
         title: name,
@@ -323,7 +323,8 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
         ? finance.budgetSpentInMonth(m)
         : finance.budgetSpentFor(b, m);
     final spent = spentIn(month);
-    final over = limit > 0 && spent > limit;
+    final left = asShown(limit - spent, fmtMoneyWhole);
+    final over = limit > 0 && left < 0;
     final color = over
         ? look.out
         : b == null
@@ -386,7 +387,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
     // The planet of the first category it counts; for all but some, the star.
     final art =
         b == null || b.mode != BudgetMode.include || b.categoryIds.isEmpty
-        ? LookArt.star(limit > 0 ? limit - spent : 0)
+        ? LookArt.star(limit > 0 ? left : 0)
         : LookArt.planet(b.categoryIds.first, budgetBlock(b));
     return LookPage(
       title: past

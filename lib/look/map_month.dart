@@ -406,9 +406,13 @@ class _MapBoardState extends State<_MapBoard> {
   /// one that joins later grows from its own middle.
   bool _placed = false;
 
-  /// Where each block's planet stands in space, chosen once: while blocks
-  /// move it only grows, shrinks and fades with its own.
+  /// Where each block's planet stands in space: while blocks move it only
+  /// grows, shrinks and fades with its own. Another corner is for a month at
+  /// rest, and for a planet that does not show ([_planet]).
   final _spots = <String, PlanetSpot>{};
+
+  /// Each planet's radius as it was drawn last.
+  final _drawn = <String, double>{};
 
   /// Each planet's radius on each day but the last, and what they are for.
   /// The planets of a month that plays never shrink or go: each is as large
@@ -428,11 +432,35 @@ class _MapBoardState extends State<_MapBoard> {
     bend: widget.bend,
   );
 
-  /// [e]'s planet in its block of [size], clear of all it will have cost.
-  (PlanetSpot, double) _planet(MapSpend e, Size size, {required bool small}) {
+  /// [e]'s planet in its block of [size], clear of all it will have cost. At
+  /// [rest], where another corner has room for one at least twice as large, it
+  /// fades out and comes back there: never seen to jump, and never for a
+  /// little more room.
+  (PlanetSpot, double) _planet(
+    MapSpend e,
+    Size size, {
+    required bool small,
+    bool rest = false,
+  }) {
+    const least = SpaceBlockPainter.least;
+    final id = e.key.id, spot = _spots[id];
     final words = _Block.words(context, e.key, e.value, size, small: small);
-    final spot = _spots[e.key.id] ??= SpaceBlockPainter.best(size, words).$1;
-    return (spot, SpaceBlockPainter.roomAt(spot, size, words));
+    final room = spot == null
+        ? 0.0
+        : SpaceBlockPainter.roomAt(spot, size, words);
+    if (spot != null && !rest) return (spot, room);
+    final best = SpaceBlockPainter.best(size, words);
+    if (spot != null) {
+      if (best.$2 < math.max(least + 2, room * 2)) return (spot, room);
+      if ((_drawn[id] ?? 0) > least &&
+          motionDuration(context, kMapSettle) > Duration.zero) {
+        return (spot, 0);
+      }
+      // What [_radii] has is for the corner it leaves.
+      _radiiOf = null;
+    }
+    _spots[id] = best.$1;
+    return best;
   }
 
   /// [_planet] on the day shown; [size] is the block's on that day.
@@ -443,7 +471,7 @@ class _MapBoardState extends State<_MapBoard> {
   }) {
     final w = widget;
     final day = w.day;
-    if (day == null) return _planet(e, size, small: small);
+    if (day == null) return _planet(e, size, small: small, rest: !w.playing);
     final key = (w.revision, w.last, w.dayOf(null).size, w.text);
     if (key != _radiiOf) {
       _radiiOf = key;
@@ -471,14 +499,9 @@ class _MapBoardState extends State<_MapBoard> {
       ],
   ];
 
-  /// At rest a block whose spot has no room any more gets its best one: its
-  /// planet has just faded, so nothing is seen to move.
-  void _afterMoving(MapSpend e, Size size, {required bool small}) {
+  /// A planet that has just gone may have a corner to come back in.
+  void _gone() {
     if (widget.day != null || !LookColors.of(context).isSpace) return;
-    if (_planet(e, size, small: small).$2 > SpaceBlockPainter.least) return;
-    final old = _spots.remove(e.key.id);
-    final (spot, room) = _planet(e, size, small: small);
-    if (spot == old || room < SpaceBlockPainter.least + 2) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) setState(() {});
     });
@@ -491,6 +514,10 @@ class _MapBoardState extends State<_MapBoard> {
     final now = w.dayOf(w.day), places = _places(now);
     final joins = _placed;
     _placed = true;
+    // A category that comes back stands where it is best then.
+    final here = {for (final (e, _) in _blocksOf(w.rows)) e.key.id};
+    _spots.removeWhere((id, _) => !here.contains(id));
+    _drawn.removeWhere((id, _) => !here.contains(id));
     final time = motionDuration(context, w.playing ? kMapDay : kMapSettle);
     // The mockup's ease: quick off the mark, a long settle, no overshoot.
     final curve = w.playing ? Curves.linear : const Cubic(0.2, 0.8, 0.2, 1);
@@ -523,14 +550,17 @@ class _MapBoardState extends State<_MapBoard> {
           tween: Tween(begin: joins ? 0 : null, end: planet?.$2 ?? 0),
           duration: time,
           curve: curve,
-          onEnd: () => _afterMoving(e, rect.size, small: small),
-          builder: (_, radius, _) => _Block(
-            category: e.key,
-            amount: now.at[e.key.id] ?? 0,
-            small: small,
-            planet: planet == null ? null : (planet.$1, radius),
-            onTap: () => w.onTap(e.key.id),
-          ),
+          onEnd: planet?.$2 == 0 ? _gone : null,
+          builder: (_, radius, _) {
+            _drawn[e.key.id] = radius;
+            return _Block(
+              category: e.key,
+              amount: now.at[e.key.id] ?? 0,
+              small: small,
+              planet: planet == null ? null : (planet.$1, radius),
+              onTap: () => w.onTap(e.key.id),
+            );
+          },
         ),
       );
     }
@@ -607,7 +637,8 @@ class _Block extends StatelessWidget {
       room: Size(math.max(0, wide), h),
     );
     return (
-      amount: size.height >= line + 4 && wide >= 24,
+      // A line as it is drawn is a whole number of pixels high.
+      amount: size.height >= line.ceil() + 4 && wide >= 24,
       name: h >= fit.size * kLookLine,
       fit: fit,
       amountLine: line,

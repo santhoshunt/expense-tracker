@@ -98,39 +98,69 @@ Future<void> moveToCategory(BuildContext context, Tx t, String name) async {
   );
 }
 
-/// The category on a payment's row: a tap opens the tiles. Outlined while
-/// the category is a guess or still to pick.
+/// The category on a payment's row: a tap opens the tiles. An outlined button
+/// while it is a guess or still to pick, quiet words with an arrow after.
 class CategoryButton extends StatelessWidget {
   final Tx tx;
   final String name;
 
-  const CategoryButton({super.key, required this.tx, required this.name});
+  /// False while rows are being chosen: a tap there chooses the row.
+  final bool active;
+
+  const CategoryButton({
+    super.key,
+    required this.tx,
+    required this.name,
+    this.active = true,
+  });
+
+  static bool asks(Tx tx) =>
+      tx.categoryGuessed || isToSortCategory(tx.categoryId);
 
   @override
-  Widget build(BuildContext context) => LookChip(
-    shortCategoryName(tx.category),
-    outlined: tx.categoryGuessed || isToSortCategory(tx.categoryId),
-    spoken: 'Category ${tx.category.label}, change for $name',
-    onTap: () => moveToCategory(context, tx, name),
-  );
+  Widget build(BuildContext context) {
+    final label = tx.category.label;
+    void move() => moveToCategory(context, tx, name);
+    final spoken = 'Category $label, change for $name';
+    final button = asks(tx)
+        ? LookChip(
+            shortCategoryName(tx.category),
+            outlined: true,
+            spoken: spoken,
+            onTap: move,
+          )
+        : LookArrowWords(
+            label,
+            spoken: active ? spoken : null,
+            onTap: active ? move : null,
+          );
+    return active
+        ? button
+        : Semantics(
+            label: label,
+            excludeSemantics: true,
+            child: IgnorePointer(child: button),
+          );
+  }
 }
 
-/// One payment in the new look: its category's mark, who it went to and the
-/// amount; when and from where, and the category as a button; then everything
-/// else a row can say.
+/// One payment in the new look: its category's mark, who it went to, the
+/// category and everything else a row can say, and at the right the amount
+/// alone. When it was and from which account is on the payment's own page; a
+/// row to review says both, beside its answers.
 class LookPaymentRow extends StatelessWidget {
   final Tx tx;
   final bool selectionMode;
   final bool selected;
   final VoidCallback? onToggleSelect;
 
-  /// The date with the time, where no day stands above the row.
+  /// The day, where none stands above the row.
   final bool showDate;
 
   /// Why a search found it.
   final String? matchNote;
 
-  /// In place of the category button: a review row's own answers.
+  /// A review row's own answers, in place of the category.
   final Widget? trailing;
   final bool withCategory;
 
@@ -157,19 +187,10 @@ class LookPaymentRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final look = LookColors.of(context);
     final facts = TxRowFacts.of(context, tx);
-    final account = context.select<FinanceProvider, String?>(
-      (f) => f.accountForKey(tx.acctKey)?.displayName,
-    );
-    final midnight = tx.date.hour == 0 && tx.date.minute == 0;
-    final sub = [
-      if (showDate)
-        fmtDateCompact(tx.date)
-      else if (!midnight)
-        fmtTime(tx.date),
-      ?account,
-    ].join(', ');
+    final trailing = this.trailing;
     final share = facts.share;
     final more = [
+      if (showDate && trailing == null) fmtDayHeading(tx.date),
       ?matchNote,
       if (tx.unseen) 'New',
       if (tx.categoryGuessed) 'Category guessed',
@@ -195,12 +216,56 @@ class LookPaymentRow extends StatelessWidget {
             counted: facts.counted,
           );
     final small = TextStyle(fontSize: 14, height: 1.3, color: look.mute);
-    // A linked refund stands for its purchase, whose category counts.
-    final button =
-        trailing ??
-        (withCategory && facts.refundFor == null
-            ? CategoryButton(tx: tx, name: facts.title)
-            : null);
+    final mark = CategoryMark(
+      tx.category,
+      checked: selectionMode ? selected : null,
+      icon: facts.refundFor != null ? Icons.undo : null,
+    );
+    final name = Row(
+      spacing: 6,
+      children: [
+        if (tx.unseen) StatusDot(color: look.ink, size: 8),
+        Flexible(
+          child: LookWords(
+            facts.title,
+            maxLines: 2,
+            style: TextStyle(
+              fontSize: 17,
+              height: kLookLine,
+              fontWeight: FontWeight.w500,
+              color: look.ink,
+            ),
+          ),
+        ),
+      ],
+    );
+    final figure = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        '${tx.type == TxType.income ? '+' : '−'}'
+        '${fmtMoneyTidy(tx.amount)}',
+        maxLines: 1,
+        style: TextStyle(
+          fontSize: 17,
+          height: kLookLine,
+          fontWeight: FontWeight.w600,
+          color: color,
+          decoration: facts.struck ? TextDecoration.lineThrough : null,
+          decorationColor: color,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+    final said = more.isEmpty
+        ? null
+        : LookWords(
+            more,
+            maxLines: 12,
+            style: small,
+            keep: [for (final t in tx.tags) '# $t'],
+            // TalkBack would read each "#" as "number".
+            spoken: more.replaceAll('# ', 'tag '),
+          );
     return Semantics(
       selected: selectionMode ? selected : null,
       onLongPressHint: onToggleSelect == null ? null : 'select',
@@ -217,78 +282,57 @@ class LookPaymentRow extends StatelessWidget {
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: look.thin)),
             ),
-            child: LookTwoLines(
-              mark: CategoryMark(
-                tx.category,
-                checked: selectionMode ? selected : null,
-                icon: facts.refundFor != null ? Icons.undo : null,
-              ),
-              name: Row(
-                spacing: 6,
-                children: [
-                  if (tx.unseen) StatusDot(color: look.ink, size: 8),
-                  Flexible(
-                    child: LookWords(
-                      facts.title,
-                      maxLines: 2,
-                      style: TextStyle(
-                        fontSize: 17,
-                        height: kLookLine,
-                        fontWeight: FontWeight.w500,
-                        color: look.ink,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              figure: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '${tx.type == TxType.income ? '+' : '−'}'
-                  '${fmtMoneyTidy(tx.amount)}',
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 17,
-                    height: kLookLine,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                    decoration: facts.struck
-                        ? TextDecoration.lineThrough
+            child: trailing == null
+                ? LookFigureRow(
+                    mark: mark,
+                    name: name,
+                    figure: figure,
+                    // A linked refund stands for its purchase, whose category
+                    // counts.
+                    button: withCategory && facts.refundFor == null
+                        ? CategoryButton(
+                            tx: tx,
+                            name: facts.title,
+                            active: !selectionMode,
+                          )
                         : null,
-                    decorationColor: color,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              sub: sub.isEmpty
-                  ? null
-                  : LookWords(sub, maxLines: 12, style: small),
-              // Out of sight while rows are being chosen, its place kept: no
-              // row moves under the finger that holds one. A tap there
-              // chooses the row.
-              button: button == null
-                  ? null
-                  : Visibility(
+                    chip: CategoryButton.asks(tx),
+                    more: said,
+                    moreWide: said == null
+                        ? 0
+                        : lookTextSize(context, more, small).width + 1,
+                    large: MediaQuery.textScalerOf(context).scale(16) > 21,
+                  )
+                : LookTwoLines(
+                    mark: mark,
+                    name: name,
+                    figure: figure,
+                    sub: LookWords(_when(context), maxLines: 12, style: small),
+                    // Its place is kept while rows are being chosen: no row
+                    // moves under the finger that holds one.
+                    button: Visibility(
                       visible: !selectionMode,
                       maintainState: true,
                       maintainAnimation: true,
                       maintainSize: true,
-                      child: button,
+                      child: trailing,
                     ),
-              more: more.isEmpty
-                  ? null
-                  : LookWords(
-                      more,
-                      maxLines: 12,
-                      style: small,
-                      keep: [for (final t in tx.tags) '# $t'],
-                      // TalkBack would read each "#" as "number".
-                      spoken: more.replaceAll('# ', 'tag '),
-                    ),
-            ),
+                    more: said,
+                  ),
           ),
         ),
       ),
     );
   }
+
+  /// When it was and from which account.
+  String _when(BuildContext context) => [
+    if (showDate)
+      fmtDateCompact(tx.date)
+    else if (tx.date.hour != 0 || tx.date.minute != 0)
+      fmtTime(tx.date),
+    ?context.select<FinanceProvider, String?>(
+      (f) => f.accountForKey(tx.acctKey)?.displayName,
+    ),
+  ].join(', ');
 }

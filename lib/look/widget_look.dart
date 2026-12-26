@@ -11,7 +11,7 @@ import '../utils/format.dart';
 import 'look_colors.dart';
 import 'look_theme.dart' show lookColorsFor;
 import 'map_layout.dart' show kMapBlocks;
-import 'planets_month.dart' show worldOf;
+import 'planets_month.dart' show balanceShown, worldOf;
 
 /// How the home screen widgets draw. Kotlin knows these three words
 /// (WidgetLook.kt) and nothing else of the look.
@@ -99,8 +99,7 @@ String widgetLookJson(FinanceProvider finance, SettingsProvider settings) =>
     jsonEncode(buildWidgetLook(finance, settings));
 
 /// The balance at the top of the month map.
-double widgetBalance(FinanceProvider finance) =>
-    finance.hasNetAccounts ? finance.netWorth : finance.balance;
+double widgetBalance(FinanceProvider finance) => balanceShown(finance);
 
 /// The figures the New widgets draw and Classic does not, as the snapshot's
 /// `look` block: the month map's blocks and its striped block, last month's

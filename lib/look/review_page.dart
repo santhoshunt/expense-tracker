@@ -56,7 +56,9 @@ extension _LookReviewRow on _ReviewRow {
                   spoken: 'Discard $name',
                   onTap: () => answer(() => _discard(context)),
                 )
-              : null,
+              // Its answers stand under it; the row still says when it was
+              // and from which account.
+              : const SizedBox.shrink(),
           // Undo offers made as the payment's page closes go through this
           // page's routing too.
           onTap: () => showAddTransactionSheet(

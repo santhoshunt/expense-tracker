@@ -534,7 +534,7 @@ class _ComingBills extends StatelessWidget {
         LookFigure(
           art: LookArt.comet,
           figure: fmtMoneyWhole(lowest.balance),
-          bad: lowest.balance < 0,
+          bad: asShown(lowest.balance, fmtMoneyWhole) < 0,
           sub:
               'is the lowest your balance gets, ${on(lowest.date)}. It is '
               '${fmtMoneyWhole(last.balance)} ${on(last.date)}.',

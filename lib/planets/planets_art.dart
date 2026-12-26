@@ -94,7 +94,8 @@ class PlanetArt {
   ) => debugKeep?.call(name, paint) ?? paint();
 
   /// Loads the shaders and paints the pictures. [onShaders] gets it as soon as
-  /// [warm] can be used, long before the pictures are there.
+  /// [warm] can be used, long before the pictures are there. When one cannot
+  /// be painted, those already there are let go of.
   static Future<PlanetArt> load(
     Iterable<WorldLook> worlds, {
     void Function(PlanetArt art)? onShaders,
@@ -103,30 +104,33 @@ class PlanetArt {
       for (final (n, _, _) in _all)
         n: await ui.FragmentProgram.fromAsset('$folder/planets_$n.frag'),
     });
-    art._blank = await _draw(
-      4,
-      4,
-      (c) => c.drawColor(const Color(0xFF808080), BlendMode.src),
-    );
-    // each program is drawn once, very small, and waited for: the graphics
-    // chip gets it ready now and not in the middle of a burst or a new month
-    for (var i = 0; i < _all.length; i++) {
-      (await _draw(8, 8, (c) => art.warm(c, i))).dispose();
-    }
-    onShaders?.call(art);
-    art.dots = await _dotSheet();
-    art.sky = await art._paintSky();
-    // A driver that runs the program and draws nothing says so only here: the
-    // sky is opaque everywhere.
-    if (await _empty(art.sky)) {
-      for (final i in [art._blank, art.dots, art.sky]) {
-        i.dispose();
+    final made = <ui.Image>[];
+    try {
+      made.add(
+        art._blank = await _draw(
+          4,
+          4,
+          (c) => c.drawColor(const Color(0xFF808080), BlendMode.src),
+        ),
+      );
+      // each program is drawn once, very small, and waited for: the graphics
+      // chip gets it ready now and not in the middle of a burst or a new month
+      for (var i = 0; i < _all.length; i++) {
+        (await _draw(8, 8, (c) => art.warm(c, i))).dispose();
       }
-      throw StateError('the painted sky is empty');
+      onShaders?.call(art);
+      made.add(art.dots = await _dotSheet());
+      made.add(art.sky = await art._paintSky());
+      // A driver that runs the program and draws nothing says so only here: the
+      // sky is opaque everywhere.
+      if (await _empty(art.sky)) throw StateError('the painted sky is empty');
+      made.add(art.clouds = await art._paintClouds());
+      await art.want([WorldLook.moon, ...worlds]);
+      return art;
+    } catch (_) {
+      art._letGo(made);
+      rethrow;
     }
-    art.clouds = await art._paintClouds();
-    await art.want([WorldLook.moon, ...worlds]);
-    return art;
   }
 
   Future<ui.Image> _paintSky() => _kept(
@@ -148,8 +152,10 @@ class PlanetArt {
     () => _paintWorld(l),
   );
 
-  /// Draws program number [i] in the corner of [canvas].
+  /// Draws program number [i] in the corner of [canvas]; nothing once the
+  /// pictures are gone, which whoever waits for them may not know yet.
   void warm(Canvas canvas, int i) {
+    if (_dead) return;
     final (name, floats, pictures) = _all[i];
     final s = shader(name);
     setFloats(s, List.filled(floats, 1));
@@ -338,9 +344,12 @@ class PlanetArt {
   }
 
   void dispose() {
-    if (_dead) return;
+    if (!_dead) _letGo([_blank, sky, clouds, dots]);
+  }
+
+  void _letGo(List<ui.Image> pictures) {
     _dead = true;
-    for (final i in [_blank, sky, clouds, dots, ..._worlds.values]) {
+    for (final i in [...pictures, ..._worlds.values]) {
       i.dispose();
     }
     _worlds.clear();
@@ -382,50 +391,63 @@ class PlanetArt {
     List<double> more,
   ) async {
     final rows = (262144 / w).floor(), parts = <ui.Image>[];
-    for (var y = 0; y < h; y += rows) {
-      final s = shader(program);
-      setFloats(s, [w.toDouble(), h.toDouble(), ...more]);
-      parts.add(
-        await _draw(w, math.min(rows, h - y), (c) {
-          c.translate(0, -y.toDouble());
-          c.drawRect(
-            Rect.fromLTWH(0, y.toDouble(), w.toDouble(), rows.toDouble()),
-            Paint()..shader = s,
+    try {
+      for (var y = 0; y < h; y += rows) {
+        final s = shader(program);
+        try {
+          setFloats(s, [w.toDouble(), h.toDouble(), ...more]);
+          parts.add(
+            await _draw(w, math.min(rows, h - y), (c) {
+              c.translate(0, -y.toDouble());
+              c.drawRect(
+                Rect.fromLTWH(0, y.toDouble(), w.toDouble(), rows.toDouble()),
+                Paint()..shader = s,
+              );
+            }),
           );
-        }),
-      );
-      s.dispose();
-    }
-    final whole = await _draw(w, h, (c) {
-      for (var i = 0; i < parts.length; i++) {
-        c.drawImage(parts[i], Offset(0, (i * rows).toDouble()), _copy);
+        } finally {
+          s.dispose();
+        }
       }
-    });
-    for (final p in parts) {
-      p.dispose();
+      return await _draw(w, h, (c) {
+        for (var i = 0; i < parts.length; i++) {
+          c.drawImage(parts[i], Offset(0, (i * rows).toDouble()), _copy);
+        }
+      });
+    } finally {
+      for (final p in parts) {
+        p.dispose();
+      }
     }
-    return whole;
   }
 
   Future<ui.Image> _paintWorld(WorldLook l) async {
     final u = [l.color.r, l.color.g, l.color.b, l.seed],
         name = 'world${l.kind}';
-    final heights = await _strips(name, _w, _h, [...u, 1]),
-        colour = await _strips(name, _w, _h, [...u, 0]);
-    final slope = shader('slope')..setImageSampler(0, heights);
-    setFloats(slope, [_w.toDouble(), _h.toDouble(), _steep[l.kind]]);
-    final both = await _draw(_w, _h * 2, (c) {
-      c.drawImage(colour, Offset.zero, _copy);
-      c.translate(0, _h.toDouble());
-      c.drawRect(
-        Rect.fromLTWH(0, 0, _w.toDouble(), _h.toDouble()),
-        Paint()..shader = slope,
-      );
-    });
-    heights.dispose();
-    colour.dispose();
-    slope.dispose();
-    return _sheet(both, 2);
+    final flat = <ui.Image>[];
+    ui.FragmentShader? slope;
+    try {
+      for (final part in const [1.0, 0.0]) {
+        flat.add(await _strips(name, _w, _h, [...u, part]));
+      }
+      final [heights, colour] = flat;
+      final s = slope = shader('slope')..setImageSampler(0, heights);
+      setFloats(s, [_w.toDouble(), _h.toDouble(), _steep[l.kind]]);
+      final both = await _draw(_w, _h * 2, (c) {
+        c.drawImage(colour, Offset.zero, _copy);
+        c.translate(0, _h.toDouble());
+        c.drawRect(
+          Rect.fromLTWH(0, 0, _w.toDouble(), _h.toDouble()),
+          Paint()..shader = s,
+        );
+      });
+      return await _sheet(both, 2);
+    } finally {
+      for (final i in flat) {
+        i.dispose();
+      }
+      slope?.dispose();
+    }
   }
 
   /// Puts a globe laid flat on one sheet with four smaller copies of it, each
@@ -433,47 +455,50 @@ class PlanetArt {
   /// pictures have no smaller copies of their own that a shader could read.
   Future<ui.Image> _sheet(ui.Image from, int layers) async {
     final sizes = [from];
-    for (var l = 1; l < 5; l++) {
-      final a = sizes.last, w = a.width ~/ 2, h = a.height ~/ 2;
-      sizes.add(
-        await _draw(
-          w,
-          h,
-          (c) => c.drawImageRect(
-            a,
-            Offset.zero & Size(a.width.toDouble(), a.height.toDouble()),
-            Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
-            Paint()..filterQuality = FilterQuality.low,
+    try {
+      for (var l = 1; l < 5; l++) {
+        final a = sizes.last, w = a.width ~/ 2, h = a.height ~/ 2;
+        sizes.add(
+          await _draw(
+            w,
+            h,
+            (c) => c.drawImageRect(
+              a,
+              Offset.zero & Size(a.width.toDouble(), a.height.toDouble()),
+              Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
+              Paint()..filterQuality = FilterQuality.low,
+            ),
           ),
-        ),
-      );
-    }
-    final sheet = await _draw(_w + _w ~/ 2 + 4, _h * layers, (c) {
-      for (var l = 0; l < 5; l++) {
-        final k = 1 / (1 << l), w = _w * k, h = _h * k;
-        final x = l == 0 ? 0.0 : _w + 2.0, y = l == 0 ? 0.0 : _h * (1 - 2 * k);
-        for (var p = 0; p < layers; p++) {
-          c.save();
-          c.clipRect(
-            Rect.fromLTWH(x, y + p * _h, w + 2, h),
-            doAntiAlias: false,
-          );
-          for (final turn in const [-1, 0, 1]) {
-            c.drawImageRect(
-              sizes[l],
-              Rect.fromLTWH(0, p * h, w, h),
-              Rect.fromLTWH(x + 1 + turn * w, y + p * _h, w, h),
-              _copy,
-            );
-          }
-          c.restore();
-        }
+        );
       }
-    });
-    for (final s in sizes) {
-      s.dispose();
+      return await _draw(_w + _w ~/ 2 + 4, _h * layers, (c) {
+        for (var l = 0; l < 5; l++) {
+          final k = 1 / (1 << l), w = _w * k, h = _h * k;
+          final x = l == 0 ? 0.0 : _w + 2.0,
+              y = l == 0 ? 0.0 : _h * (1 - 2 * k);
+          for (var p = 0; p < layers; p++) {
+            c.save();
+            c.clipRect(
+              Rect.fromLTWH(x, y + p * _h, w + 2, h),
+              doAntiAlias: false,
+            );
+            for (final turn in const [-1, 0, 1]) {
+              c.drawImageRect(
+                sizes[l],
+                Rect.fromLTWH(0, p * h, w, h),
+                Rect.fromLTWH(x + 1 + turn * w, y + p * _h, w, h),
+                _copy,
+              );
+            }
+            c.restore();
+          }
+        }
+      });
+    } finally {
+      for (final s in sizes) {
+        s.dispose();
+      }
     }
-    return sheet;
   }
 
   /// A soft dot at 4, 8, 16 and 32 pixels, side by side.

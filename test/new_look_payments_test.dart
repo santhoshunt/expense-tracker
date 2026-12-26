@@ -1048,6 +1048,32 @@ void main() {
       expect(finance.pendingTransactions, hasLength(1));
     });
 
+    testWidgets('a possible copy says when it was and the account', (
+      tester,
+    ) async {
+      await pumpHome(
+        tester,
+        rows: [
+          row('a', 'Test cafe', 250, key: 'TESTBK|9900', ref: 'R1'),
+          row('dup', 'Test copy', 250, pending: true, key: 'TESTBK|9900'),
+          row('spam', 'Test win', 5, pending: true, spam: true),
+        ],
+      );
+      await openReview(tester);
+      Finder when(String name) => find.descendant(
+        of: find.ancestor(
+          of: find.text(name),
+          matching: find.byType(LookPaymentRow),
+        ),
+        matching: find.textContaining('12:30'),
+      );
+      expect(when('Test copy'), findsOneWidget);
+      // The next one stands lower on the page.
+      await tap(tester, find.text('Keep both'));
+      await tester.scrollUntilVisible(find.text('Test win'), 120);
+      expect(when('Test win'), findsOneWidget);
+    });
+
     testWidgets('a possible copy is kept or discarded; spam too, one by one', (
       tester,
     ) async {

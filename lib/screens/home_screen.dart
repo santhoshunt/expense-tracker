@@ -2249,6 +2249,8 @@ class _FadeThroughIndexedStack extends StatefulWidget {
 }
 
 class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
+  static const _fade = Duration(milliseconds: 220);
+
   /// Tabs currently fading out — still painted until their fade ends. A set,
   /// not a single index: switching tabs twice within one fade used to evict
   /// the first tab from the slot and pop it offstage mid-fade.
@@ -2257,11 +2259,12 @@ class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
   @override
   void didUpdateWidget(_FadeThroughIndexedStack oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.index != oldWidget.index) {
-      _fadingOut
-        ..add(oldWidget.index)
-        ..remove(widget.index);
+    if (widget.index == oldWidget.index) return;
+    // With no animations a fade ends while this is built: none starts.
+    if (motionDuration(context, _fade) > Duration.zero) {
+      _fadingOut.add(oldWidget.index);
     }
+    _fadingOut.remove(widget.index);
   }
 
   @override
@@ -2288,10 +2291,7 @@ class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
           excluding: !active,
           child: AnimatedOpacity(
             opacity: active ? 1 : 0,
-            duration: motionDuration(
-              context,
-              const Duration(milliseconds: 220),
-            ),
+            duration: motionDuration(context, _fade),
             // True fade-through (Material spec): the outgoing tab is gone in
             // the first ~90ms, the incoming one only starts appearing after
             // that. Simultaneous cross-fading double-exposed both tabs'
@@ -2306,10 +2306,7 @@ class _FadeThroughIndexedStackState extends State<_FadeThroughIndexedStack> {
             },
             child: AnimatedScale(
               scale: active ? 1 : 0.98,
-              duration: motionDuration(
-                context,
-                const Duration(milliseconds: 220),
-              ),
+              duration: motionDuration(context, _fade),
               curve: Curves.easeOut,
               // Inside the fade widgets so a settling tab still animates;
               // only the tab's own tickers freeze while it is hidden.

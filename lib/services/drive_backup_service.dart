@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
@@ -70,6 +71,83 @@ const kDriveOtherPhoneMessage =
     'Backups from another phone are in this Drive folder. Restore one from '
     'Data, Import, From Google Drive, or use Back up now to start backing up '
     'this phone.';
+
+/// What a failed Drive request shows, each with what to do next.
+const kDriveOfflineMessage = 'No internet connection. Connect and try again.';
+const kDriveFullMessage =
+    'Your Google Drive is full. Free up space there, then try again.';
+const kDriveRefusedMessage =
+    'Google Drive did not allow this. Disconnect Google Drive here, then '
+    'connect it again and allow access.';
+const kDriveFolderGoneMessage =
+    'The backup folder is gone from Google Drive. Try again to make a new one.';
+const kDriveBackupGoneMessage =
+    'This backup is no longer in Google Drive. Choose another one.';
+const kDriveBusyMessage = 'Google Drive is busy. Try again in a few minutes.';
+const kDriveUnknownMessage = 'Something went wrong. Try again later.';
+
+/// None of a phone's backups could be read.
+const kDriveBackupsUnreadableMessage =
+    "None of these backups can be read. Choose another phone's, or import a "
+    'backup file.';
+
+const _kDriveCancelled = 'Google Drive access was cancelled.';
+const _kDriveNotSetUp =
+    "Google Drive access isn't set up for this build of the app.";
+const _kDriveNotGranted = "Google Drive access didn't go through. Try again.";
+const _kDriveNoAccountName =
+    "Couldn't read which Google account was connected.";
+
+/// Every reason a backup attempt records. A build before 3.0.0 recorded the
+/// error's own text, which [DriveBackupService.lastError] does not show.
+const _kDriveReasons = {
+  kDriveReconnectMessage,
+  kDriveBackupsPausedMessage,
+  kDriveOtherPhoneMessage,
+  kDriveOfflineMessage,
+  kDriveFullMessage,
+  kDriveRefusedMessage,
+  kDriveFolderGoneMessage,
+  kDriveBusyMessage,
+  kDriveUnknownMessage,
+  _kDriveCancelled,
+  _kDriveNotSetUp,
+  _kDriveNotGranted,
+  _kDriveNoAccountName,
+};
+
+/// Why a Drive request failed and what to do next, in plain words; null for
+/// an error that did not come from Drive or the connection. [gone] is what a
+/// missing file means where it was asked for. The error's own text belongs
+/// in the debug log only.
+String? driveErrorText(
+  Object error, {
+  String gone = kDriveFolderGoneMessage,
+}) => switch (error) {
+  DriveAuthException(:final message) => message,
+  AccessDeniedException() ||
+  drive.DetailedApiRequestError(status: 401) => kDriveReconnectMessage,
+  drive.DetailedApiRequestError(status: 404) => gone,
+  // Google answers 403 for a full Drive, too many requests and a refusal
+  // alike; the reason tells them apart.
+  drive.DetailedApiRequestError(status: 403, :final errors) => switch ({
+    for (final e in errors) ?e.reason?.toLowerCase(),
+  }) {
+    final r when r.any((x) => x.contains('storagequota')) => kDriveFullMessage,
+    final r when r.any((x) => x.contains('limitexceeded')) => kDriveBusyMessage,
+    _ => kDriveRefusedMessage,
+  },
+  drive.DetailedApiRequestError(:final status?)
+      when status == 408 || status == 429 || status >= 500 =>
+    kDriveBusyMessage,
+  drive.ApiRequestError() => kDriveUnknownMessage,
+  http.ClientException() ||
+  SocketException() ||
+  TlsException() ||
+  HttpException() ||
+  TimeoutException() => kDriveOfflineMessage,
+  _ => null,
+};
 
 /// One phone's backups in the Drive folder, newest first: this install's,
 /// another install's, or the earlier ones made before backups carried an
@@ -163,17 +241,14 @@ class GoogleDriveAuth implements DriveAuth {
         throw e;
       });
 
-  static const _cancelled = DriveAuthException(
-    'Google Drive access was cancelled.',
-  );
-  static const _notSetUp = DriveAuthException(
-    "Google Drive access isn't set up for this build of the app.",
-  );
+  static const _cancelled = DriveAuthException(_kDriveCancelled);
+  static const _notSetUp = DriveAuthException(_kDriveNotSetUp);
 
   /// Android's authorize path reports most failures as unknownError with
   /// the Play services status code in the text ("SDK reported an
   /// exception: 16: ..."): 16 is CANCELED, 10 DEVELOPER_ERROR (the OAuth
-  /// client's package or signing SHA-1 doesn't match this build).
+  /// client's package or signing SHA-1 doesn't match this build), 7
+  /// NETWORK_ERROR and 15 TIMEOUT.
   @visibleForTesting
   static DriveAuthException mapped(GoogleSignInException e) {
     switch (e.code) {
@@ -190,9 +265,9 @@ class GoogleDriveAuth implements DriveAuth {
         if (status == '16') return _cancelled;
         if (status == '10') return _notSetUp;
         debugPrint('Google Drive authorization failed: ${e.description}');
-        return const DriveAuthException(
-          "Google Drive access didn't go through. Try again.",
-        );
+        return status == '7' || status == '15'
+            ? const DriveAuthException(kDriveOfflineMessage)
+            : const DriveAuthException(_kDriveNotGranted);
     }
   }
 
@@ -401,9 +476,7 @@ class DriveBackupService {
     );
     final email = about.user?.emailAddress;
     if (email == null || email.isEmpty) {
-      throw const DriveAuthException(
-        "Couldn't read which Google account was connected.",
-      );
+      throw const DriveAuthException(_kDriveNoAccountName);
     }
     return email;
   }
@@ -495,9 +568,14 @@ class DriveBackupService {
   /// Why the most recent backup attempt failed, or null when it succeeded.
   /// Scheduled runs swallow errors to protect startup, so Settings surfaces
   /// this — otherwise expired auth or quota errors go unnoticed forever.
+  /// Always one of [_kDriveReasons]; the raw text an older build stored
+  /// reads as [kDriveUnknownMessage].
   Future<String?> lastError() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_lastErrorKey);
+    final stored = prefs.getString(_lastErrorKey);
+    return stored == null || _kDriveReasons.contains(stored)
+        ? stored
+        : kDriveUnknownMessage;
   }
 
   /// This install's random id, made on first use and kept from then on.
@@ -616,9 +694,13 @@ class DriveBackupService {
         // Persist the failure so Settings shows it even when the caller
         // only toasts — a failed manual "Back up now" used to leave no
         // trace once the snackbar expired.
+        debugPrint('Drive backup failed: $e');
         try {
           final prefs = await SharedPreferences.getInstance();
-          await prefs.setString(_lastErrorKey, '$e');
+          await prefs.setString(
+            _lastErrorKey,
+            driveErrorText(e) ?? kDriveUnknownMessage,
+          );
         } catch (_) {
           // Recording the failure failed too — the rethrow still surfaces.
         }
@@ -671,7 +753,8 @@ class DriveBackupService {
           ..appProperties = {
             'install': installId,
             'name': backupName,
-            'count': '${(payload['transactions'] as List).length}',          },
+            'count': '${(payload['transactions'] as List).length}',
+          },
         uploadMedia: drive.Media(
           Stream.fromIterable([bytes]),
           bytes.length,
@@ -826,12 +909,16 @@ class DriveBackupService {
         );
       } on FormatException catch (e) {
         // Corrupt file — try the next-newest.
-        debugPrint('Skipping corrupt cloud backup ${f.name}: $e');
+        debugPrint('Skipping corrupt cloud backup ${f.name}: ${e.message}');
         lastError = e;
       }
     }
-    if (lastError is FormatException) throw lastError;
-    throw const FormatException('Every cloud backup failed to decode.');
+    // Its own words for a damaged protected backup; a decoder's are not for
+    // the screen.
+    if (lastError case FormatException(message: kDamagedBackupMessage)) {
+      throw lastError;
+    }
+    throw const FormatException(kDriveBackupsUnreadableMessage);
   }
 
   /// After a typed passphrase did not open [newest] (the backup of [group]
@@ -915,7 +1002,7 @@ class DriveBackupService {
       } on WrongPassphraseException {
         continue;
       } on FormatException catch (e) {
-        debugPrint('Skipping unreadable cloud backup ${f.name}: $e');
+        debugPrint('Skipping unreadable cloud backup ${f.name}: ${e.message}');
       }
     }
     return null;
@@ -945,7 +1032,7 @@ class DriveBackupService {
       );
       return isSealedBackup(decoded) ? decoded : <String, dynamic>{};
     } on FormatException catch (e) {
-      debugPrint('Skipping corrupt cloud backup ${f.name}: $e');
+      debugPrint('Skipping corrupt cloud backup ${f.name}: ${e.message}');
       return null;
     }
   }
@@ -1056,9 +1143,13 @@ class DriveBackupService {
       }
       await uploadNow(finance, settings: settings);
     } catch (e) {
+      debugPrint('Scheduled Drive backup failed: $e');
       try {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(_lastErrorKey, '$e');
+        await prefs.setString(
+          _lastErrorKey,
+          driveErrorText(e) ?? kDriveUnknownMessage,
+        );
       } catch (_) {
         // Even recording the failure failed — nothing more to do silently.
       }

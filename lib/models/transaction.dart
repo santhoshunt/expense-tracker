@@ -1340,16 +1340,17 @@ class ClassifierRule {
 
   /// [matches] for a [text] already lower-cased: rule matching runs every
   /// rule over every row, so the row's text is lower-cased once and each
-  /// rule's alternatives once ([_loweredPatterns]).
-  bool matchesLowered(String text) {
-    final ps = _loweredPatterns[this] ??= [
-      for (final p in patterns) p.toLowerCase().trim(),
-    ];
-    return ps.any((p) => patternMatchesLowered(p, text));
-  }
+  /// rule's alternatives once ([loweredPatterns]).
+  bool matchesLowered(String text) =>
+      loweredPatterns.any((p) => patternMatchesLowered(p, text));
 
-  /// Each rule's [patterns], lower-cased and trimmed, kept beside the rule:
-  /// the constructor stays const, and [pattern] never changes on a rule.
+  /// [patterns] as [matchesLowered] looks for them, lower-cased and trimmed.
+  List<String> get loweredPatterns => _loweredPatterns[this] ??= [
+    for (final p in patterns) p.toLowerCase().trim(),
+  ];
+
+  /// Each rule's [loweredPatterns], kept beside the rule: the constructor
+  /// stays const, and [pattern] never changes on a rule.
   static final Expando<List<String>> _loweredPatterns = Expando();
 
   /// An empty [payee] or empty [tags] clears that field; null keeps it.

@@ -220,6 +220,55 @@ class Stretch {
 
   /// 0 in the belt, 1 gathered into a swarm because it is visited.
   double gathered = 0;
+
+  /// Where each of its [Rock]s is in the swarm, by [Rock.nth]. The swarm turns
+  /// as one and no two touch: where they did, one leapt in front of the other.
+  List<V3>? swarm;
+
+  /// How large the close-up takes it to be: its payments circle outside it.
+  double size = .40;
+
+  static const _bob = .008;
+
+  void spread(List<Rock> rocks) {
+    final n = rocks.length;
+    final x = Float64List(n), y = Float64List(n), z = Float64List(n);
+    for (final (i, r) in rocks.indexed) {
+      final side = rnd(r.id + 11) * 2 - 1,
+          a = rnd(r.id + 13) * tau,
+          out = .10 + .46 * math.sqrt(rnd(r.id + 19)),
+          s = math.sqrt(1 - side * side) * out;
+      x[i] = math.cos(a) * s;
+      y[i] = side * out * .8;
+      z[i] = math.sin(a) * s;
+    }
+    final reach = Float64List.fromList([for (final r in rocks) r.reach]);
+    for (var pass = 0, touch = true; touch && pass < 60; pass++) {
+      touch = false;
+      for (var i = 0; i < n; i++) {
+        for (var j = i + 1; j < n; j++) {
+          final need = reach[i] + reach[j] + _bob * 3,
+              dx = x[j] - x[i],
+              dy = y[j] - y[i],
+              dz = z[j] - z[i],
+              d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= need * need) continue;
+          touch = true;
+          final d = math.max(math.sqrt(d2), 1e-6), k = (need - d) * .52 / d;
+          x[i] -= dx * k;
+          y[i] -= dy * k;
+          z[i] -= dz * k;
+          x[j] += dx * k;
+          y[j] += dy * k;
+          z[j] += dz * k;
+        }
+      }
+    }
+    swarm = [for (var i = 0; i < n; i++) V3(x[i], y[i], z[i])];
+    for (final (i, p) in swarm!.indexed) {
+      size = math.max(size, (p.length + reach[i] + _bob) / 1.45);
+    }
+  }
 }
 
 /// One object in the belt, for every so many rupees.
@@ -240,15 +289,14 @@ class Rock {
   final double angle0, radius, height, size, thrown, seed, twinkle, spark;
   double x = 0, y = 0, z = 0, angle = 0, shown = 0;
 
-  // its place in the swarm, and how much larger or smaller it is there
-  late final double _side = rnd(id + 11) * 2 - 1,
-      _start = rnd(id + 13) * tau,
-      _pace = .12 * (.6 + rnd(id + 17));
-  late final double _out = .10 + .46 * math.sqrt(rnd(id + 19)),
-      _swell = .55 + 1.5 * math.pow(rnd(id + 23), 2.5);
+  // how much larger or smaller it is in the swarm
+  late final double _swell = .55 + 1.5 * math.pow(rnd(id + 23), 2.5);
 
   /// Its size now, before the distance.
   double get wide => size * mix(1, _swell, ease(of.gathered));
+
+  /// How far it reaches in the swarm, its corners too: a crystal is long.
+  double get reach => size * _swell * (of.kind == 0 ? 1.7 : 1.2);
 }
 
 class Moon {
@@ -951,6 +999,17 @@ class PlanetsScene extends ChangeNotifier {
         : (b != null ? (b.middle, .16, b.rgb) : null);
   }
 
+  /// [b] with its swarm, made when it is first asked for.
+  Stretch _swarmOf(Stretch b) {
+    if (b.swarm == null) {
+      b.spread([
+        for (final r in rocks)
+          if (r.of == b) r,
+      ]);
+    }
+    return b;
+  }
+
   /// Where something that can be visited is, and how large the close-up takes
   /// it to be.
   (V3, double)? _spot(String? id) {
@@ -958,7 +1017,7 @@ class PlanetsScene extends ChangeNotifier {
     final p = _planet(id);
     if (p != null) return (p.at, p.r);
     final b = _stretch(id);
-    if (b != null) return (b.middle, .40);
+    if (b != null) return (b.middle, _swarmOf(b).size);
     for (final c in comets) {
       if (!below && billKey(c.bill.id) == id) return (c.at, .17);
     }
@@ -1135,8 +1194,11 @@ class PlanetsScene extends ChangeNotifier {
     final e = ease(close),
         thrown = blown ? (1 - math.exp(-since * .6)) * ease(gone) : 0.0;
     for (final r in rocks) {
-      if (r.of.amount <= .5 ||
-          r.nth >= math.max(1, (r.of.amount / _unit).round())) {
+      // the next one grows in while the money for it comes
+      final part = r.nth == 0
+          ? 1.0
+          : (r.of.amount / _unit - r.nth + .5).clamp(0.0, 1.0);
+      if (r.of.amount <= .5 || part == 0) {
         r.shown = 0;
         continue;
       }
@@ -1155,11 +1217,13 @@ class PlanetsScene extends ChangeNotifier {
       if (g > 0) {
         // the stretch you visit gathers into a slowly turning swarm
         final m = r.of.middle,
-            b = r._start + t * r._pace,
-            s = math.sqrt(1 - r._side * r._side) * r._out;
-        r.x = mix(r.x, m.x + math.cos(b) * s, g);
-        r.y = mix(r.y, m.y + r._side * r._out * .8, g);
-        r.z = mix(r.z, m.z + math.sin(b) * s, g);
+            p = _swarmOf(r.of).swarm![r.nth],
+            c = math.cos(t * .12),
+            s = math.sin(t * .12),
+            bob = math.sin(t * .5 + r.twinkle * tau) * Stretch._bob;
+        r.x = mix(r.x, m.x + p.x * c - p.z * s, g);
+        r.y = mix(r.y, m.y + p.y + bob, g);
+        r.z = mix(r.z, m.z + p.x * s + p.z * c, g);
       }
       // close up, what floats between you and what you visit steps aside,
       // unless it is what you visit
@@ -1188,6 +1252,7 @@ class PlanetsScene extends ChangeNotifier {
                 (1 - math.min(1, r.of.gathered * 3));
       }
       r.shown =
+          part *
           lost *
           r.of.grown *
           mix(clear, 1, math.min(1, r.of.gathered * 3)) *

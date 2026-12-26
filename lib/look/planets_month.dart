@@ -8,12 +8,12 @@ import 'look_colors.dart';
 import 'month_player.dart';
 
 /// The banks and cash less the cards, today, by the Overview's rule, as both
-/// faces of the month show it. To the paisa: what adding leaves over
-/// (-0.0000000000001) is no money, and not below zero.
-double balanceShown(FinanceProvider finance) {
-  final exact = finance.hasNetAccounts ? finance.netWorth : finance.balance;
-  return (exact * 100).round() / 100;
-}
+/// faces of the month show it, in whole rupees: what shows as ₹0 is 0, and not
+/// below zero.
+double balanceShown(FinanceProvider finance) => asShown(
+  finance.hasNetAccounts ? finance.netWorth : finance.balance,
+  fmtMoneyWhole,
+);
 
 /// The day [month] shows, null for all of it, as the map reads the player.
 int? dayShown(MonthPlayer? player, DateTime month, DateTime now) {

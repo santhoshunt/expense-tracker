@@ -367,13 +367,16 @@ void main() {
       },
     );
 
-    test('bulk delete Undo brings a leg back unlinked', () async {
+    test('bulk delete Undo links a leg with its partner again', () async {
       final p = await fresh();
       final (out, inn) = await pair(p);
+      final link = row(p, out).pairId;
       final removed = await p.deleteTransactions({out});
       expect(row(p, inn).pairId, isNull);
       await p.restoreTransactions(removed);
-      expect(row(p, out).pairId, isNull);
+      expect(link, isNotNull);
+      expect(row(p, out).pairId, link);
+      expect(row(p, inn).pairId, link);
     });
   });
 

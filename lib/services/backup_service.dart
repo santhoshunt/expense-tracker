@@ -861,6 +861,9 @@ class BackupService {
   /// Saves a PDF statement — the whole ledger, one [month] or [year] of it,
   /// or the rows inside [range]. [startMonth] is the year's first month (1
   /// for a calendar year). Returns the saved path, or null if cancelled.
+  ///
+  /// One report at a time: asked again while one is being made or saved (a
+  /// second tap on the button), it does nothing and answers null.
   static Future<String?> exportPdf(
     FinanceProvider finance, {
     int? year,
@@ -868,6 +871,24 @@ class BackupService {
     DateTimeRange? range,
     int startMonth = 1,
   }) async {
+    if (_pdfRunning) return null;
+    _pdfRunning = true;
+    try {
+      return await _exportPdf(finance, year, month, range, startMonth);
+    } finally {
+      _pdfRunning = false;
+    }
+  }
+
+  static bool _pdfRunning = false;
+
+  static Future<String?> _exportPdf(
+    FinanceProvider finance,
+    int? year,
+    DateTime? month,
+    DateTimeRange? range,
+    int startMonth,
+  ) async {
     final bytes = await buildPdf(
       finance,
       year: year,

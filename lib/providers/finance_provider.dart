@@ -427,6 +427,40 @@ class _Batch {
   bool accountsFirst = false;
 }
 
+/// What went with a row deleted in this session, so its Undo leaves the
+/// ledger as it was.
+class _Taken {
+  /// Its place in the ledger. Rows that share a moment count in this order:
+  /// it decides which stated balance is the latest and which refund is
+  /// taken first.
+  final int place;
+
+  /// The other leg of its transfer pair, which stayed and was unlinked.
+  final String? partner;
+
+  /// The discard records the delete added ([FinanceProvider._discardKeysOf]);
+  /// not one that was there for an alert just like it.
+  final Set<String> discards = {};
+
+  _Taken(this.place, [this.partner]);
+}
+
+/// One sorting of the past payments under a rule list, as a rule save does
+/// it: the [rules], the ones being [saved], and what each purchase had been
+/// [refunded] when the sorting starts.
+class _RuleSort {
+  final _RuleMatcher rules;
+  final Set<ClassifierRule> saved;
+  final Map<String, double> refunded;
+
+  const _RuleSort(this.rules, {required this.saved, required this.refunded});
+
+  /// Whether a rule of [rules] files where a refund can keep a row out
+  /// ([FinanceProvider.refundStopsMove]).
+  static bool asksRefunds(List<ClassifierRule> rules) =>
+      rules.any((r) => r.categoryId == kPaidBackCategoryId);
+}
+
 /// The refund links that hold, from one pass over the confirmed rows.
 class _RefundLinks {
   /// Refund row id to the purchase it validly refunds.
@@ -478,6 +512,75 @@ typedef TagUse = ({String tag, int count, DateTime lastUsed});
 /// What a classifier rule reaches among the rows on the device: how many
 /// alerts it wins and the newest of their dates, null with none.
 typedef RuleUse = ({int count, DateTime? last});
+
+/// The rules of one list, ready to be matched against many alerts.
+class _RuleMatcher {
+  _RuleMatcher(Iterable<ClassifierRule> rules)
+    : rules = List.of(rules, growable: false) {
+    for (final (i, rule) in this.rules.indexed) {
+      for (final p in rule.loweredPatterns) {
+        if (p.length < 3) {
+          _always.add(i);
+          continue;
+        }
+        var start = 0;
+        for (var c = 0; c < 3; c++) {
+          start = _next(start, p.codeUnitAt(c));
+        }
+        (_byStart[start] ??= []).add(i);
+      }
+    }
+  }
+
+  final List<ClassifierRule> rules;
+
+  /// The rules with a pattern that starts with three given characters, by
+  /// [_next] over them. A text that nowhere has a pattern's first three
+  /// characters cannot hold the pattern, so few rules need a search of the
+  /// text.
+  final List<List<int>?> _byStart = List.filled(1 << 15, null);
+
+  /// The rules with a shorter pattern: always searched for.
+  final List<int> _always = [];
+
+  /// The number of the last three characters read, once [unit] follows the
+  /// ones [last] stands for. Two threes can share a number: that costs one
+  /// more search, never a match.
+  static int _next(int last, int unit) =>
+      (last << 5 | unit & 31) & ((1 << 15) - 1);
+
+  /// Whether this was made from [list] as it is now.
+  bool isFor(List<ClassifierRule> list) {
+    if (list.length != rules.length) return false;
+    for (var i = 0; i < rules.length; i++) {
+      if (!identical(list[i], rules[i])) return false;
+    }
+    return true;
+  }
+
+  /// First rule that matches the [lowered] text AND can apply to a row of
+  /// [type]: spam rules always can; a category rule only when its category's
+  /// direction agrees. Type-mismatched matches are skipped rather than
+  /// returned: one mis-targeted rule ("swiggy → Salary") used to shadow
+  /// every later correct rule for the same text, silently.
+  ClassifierRule? first(String lowered, TxType type) {
+    Set<int>? found;
+    var last = 0;
+    for (var i = 0; i < lowered.length; i++) {
+      last = _next(last, lowered.codeUnitAt(i));
+      final at = _byStart[last];
+      if (at != null) (found ??= {}).addAll(at);
+    }
+    if (_always.isNotEmpty) (found ??= {}).addAll(_always);
+    if (found == null) return null;
+    for (final i in found.toList()..sort()) {
+      final r = rules[i];
+      if (!r.matchesLowered(lowered)) continue;
+      if (r.isSpamRule || categoryById(r.categoryId).type == type) return r;
+    }
+    return null;
+  }
+}
 
 /// A tag's all-time figures over confirmed rows: money out as the totals
 /// engine counts it (own share of a split, transfers left out), how many
@@ -664,10 +767,14 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Confirmed transactions with their insertion index, oldest first.
   /// See [_Derived.ordered] for why the index is the tie-break.
-  List<(Tx, int)> get _ordered => _d.ordered ??= () {
+  List<(Tx, int)> get _ordered => _d.ordered ??= _orderedOf(_transactions);
+
+  /// [_ordered] over [rows]: the ledger, or a copy a rule save is tried on
+  /// ([ruleOutcome]).
+  List<(Tx, int)> _orderedOf(List<Tx> rows) {
     final list = <(Tx, int)>[];
-    for (var i = 0; i < _transactions.length; i++) {
-      if (!_transactions[i].pending) list.add((_transactions[i], i));
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i].pending) list.add((rows[i], i));
     }
     list.sort((a, b) {
       final d = a.$1.date.compareTo(b.$1.date);
@@ -707,7 +814,7 @@ class FinanceProvider extends ChangeNotifier {
       start = end;
     }
     return list;
-  }();
+  }
 
   /// Confirmed transactions, newest first. Pending SMS imports are excluded —
   /// they live in [pendingTransactions] until reviewed.
@@ -917,7 +1024,7 @@ class FinanceProvider extends ChangeNotifier {
       if (t.source != TxSource.sms) continue;
       for (final k in _discardKeysOf(t)) {
         // Re-added at the end: a second discard makes it the newest.
-        _discardedImports.remove(k);
+        if (!_discardedImports.remove(k)) _taken[t.id]?.discards.add(k);
         _discardedImports.add(k);
         changed = true;
       }
@@ -926,13 +1033,15 @@ class FinanceProvider extends ChangeNotifier {
     return changed;
   }
 
-  /// Forgets [rows]' discard records: an Undo brought them back.
+  /// Forgets [rows]' discard records: an Undo brought them back. Only the
+  /// ones their delete added, when that is known ([_taken]): an alert just
+  /// like it, deleted before, stays forgotten.
   bool _forgetDiscarded(Iterable<Tx> rows) {
     if (_discardedImports.isEmpty) return false;
     var changed = false;
     for (final t in rows) {
       if (t.source != TxSource.sms) continue;
-      for (final k in _discardKeysOf(t)) {
+      for (final k in _taken[t.id]?.discards ?? _discardKeysOf(t)) {
         changed = _discardedImports.remove(k) || changed;
       }
     }
@@ -3312,6 +3421,7 @@ class FinanceProvider extends ChangeNotifier {
         _transactions[pi] = partner.copyWith(clearPairId: true);
       }
     }
+    _taken[id] = _Taken(i, partner?.id);
     _transactions.removeAt(i);
     // An Add sheet Undo, or a discarded import: its reminder payment goes.
     final reminders = _unmarkRemindersPaidBy([id]);
@@ -3377,12 +3487,78 @@ class FinanceProvider extends ChangeNotifier {
     return changed;
   }
 
+  /// What each row deleted in this session took with it, by row id, for its
+  /// Undo ([_seat], [_linkAgain], [_forgetDiscarded]). An Undo does not
+  /// outlive the session, so neither does this.
+  final Map<String, _Taken> _taken = {};
+
+  /// Removes the rows whose id is in [gone], keeping what their Undo needs
+  /// ([_taken]), and unlinks the legs that stay behind.
+  void _takeOut(Set<String> gone) {
+    final staying = <String, String>{
+      for (final t in _transactions)
+        if (t.pairId != null && !gone.contains(t.id)) t.pairId!: t.id,
+    };
+    for (final (i, t) in _transactions.indexed) {
+      if (gone.contains(t.id)) _taken[t.id] = _Taken(i, staying[t.pairId]);
+    }
+    _transactions.removeWhere((t) => gone.contains(t.id));
+    _clearOrphanPairs();
+  }
+
+  /// Moves the rows an Undo added at the end of the ledger, from [start] on,
+  /// to where their delete took them from. One with no record stays last,
+  /// and so does a row added since.
+  void _seat(int start) {
+    final back = _transactions.sublist(start);
+    final seated = [
+      for (final t in back)
+        if (_taken[t.id] case final taken?) (taken.place, t),
+    ]..sort((a, b) => a.$1.compareTo(b.$1));
+    if (seated.isEmpty) return;
+    final rows = <Tx>[];
+    var k = 0;
+    for (final t in _transactions.take(start)) {
+      while (k < seated.length && seated[k].$1 <= rows.length) {
+        rows.add(seated[k++].$2);
+      }
+      rows.add(t);
+    }
+    rows
+      ..addAll([for (final (_, t) in seated.skip(k)) t])
+      ..addAll([
+        for (final t in back)
+          if (!_taken.containsKey(t.id)) t,
+      ]);
+    _transactions.setAll(0, rows);
+  }
+
+  /// Links each of [back], rows an Undo brought back, with the other leg its
+  /// delete left behind, while that leg could still be paired with it
+  /// ([pairTransactions]). A link that no longer describes a transfer goes
+  /// again in [_clearOrphanPairs].
+  void _linkAgain(List<Tx> back) {
+    for (final t in back) {
+      final partner = _taken[t.id]?.partner;
+      if (t.pairId == null || partner == null) continue;
+      final i = _transactions.indexWhere((x) => x.id == partner);
+      if (i == -1) continue;
+      final other = _transactions[i];
+      if (other.pairId != null ||
+          other.splitId != null ||
+          other.isFriendPaid ||
+          accountForKey(other.acctKey)?.isWallet == true) {
+        continue;
+      }
+      _transactions[i] = other.copyWith(pairId: t.pairId);
+    }
+  }
+
   /// Bulk delete for the selection bar: removes every row whose id is in
   /// [ids] and returns the removed rows so the caller can offer Undo (via
   /// [restoreTransactions]). One notify + persist for the whole batch.
-  /// Surviving halves of pairs are unlinked (bulk Undo restores the rows,
-  /// not the link — one persisted field, accepted). A split part takes
-  /// every part of its payment with it.
+  /// Surviving halves of pairs are unlinked; the Undo links them again. A
+  /// split part takes every part of its payment with it.
   Future<List<Tx>> deleteTransactions(Iterable<String> ids) async {
     final wanted = ids.toSet();
     final splits = {
@@ -3395,8 +3571,7 @@ class FinanceProvider extends ChangeNotifier {
     ];
     if (removed.isEmpty) return removed;
     final gone = {for (final t in removed) t.id};
-    _transactions.removeWhere((t) => gone.contains(t.id));
-    _clearOrphanPairs();
+    _takeOut(gone);
     final reminders = _unmarkRemindersPaidBy(gone);
     final discards = _rememberDiscarded(_atSplitTotals(removed, removed));
     final accounts = _dropManualKeys(removed);
@@ -3823,32 +3998,37 @@ class FinanceProvider extends ChangeNotifier {
   /// rows (left by a delete, a restore or a bad backup). Caller persists
   /// when this returns true.
   bool _clearOrphanPairs() {
+    final changed = _clearOrphanPairsIn(_transactions);
+    // Split groups are read again from the ledger as it now stands.
+    _d.splitGroups = null;
+    return changed;
+  }
+
+  /// [_clearOrphanPairs] over [rows]: the ledger, or a copy a rule save is
+  /// tried on ([ruleOutcome]).
+  static bool _clearOrphanPairsIn(List<Tx> rows) {
     final legs = <String, List<int>>{};
     final splits = <String, List<int>>{};
-    for (var i = 0; i < _transactions.length; i++) {
-      final pid = _transactions[i].pairId;
+    for (var i = 0; i < rows.length; i++) {
+      final pid = rows[i].pairId;
       if (pid != null) (legs[pid] ??= []).add(i);
-      final sid = _transactions[i].splitId;
+      final sid = rows[i].splitId;
       if (sid != null) (splits[sid] ??= []).add(i);
     }
     var changed = false;
     for (final idx in splits.values) {
       if (idx.length > 1) continue;
-      _transactions[idx.single] = _transactions[idx.single].copyWith(
-        clearSplitId: true,
-      );
+      rows[idx.single] = rows[idx.single].copyWith(clearSplitId: true);
       changed = true;
     }
-    // Split groups are read again from the ledger as it now stands.
-    _d.splitGroups = null;
     legs.forEach((pid, idx) {
       final valid =
           idx.length == 2 &&
-          _transactions[idx[0]].type != _transactions[idx[1]].type &&
-          idx.every((i) => isTransferCategory(_transactions[i].categoryId));
+          rows[idx[0]].type != rows[idx[1]].type &&
+          idx.every((i) => isTransferCategory(rows[i].categoryId));
       if (valid) return;
       for (final i in idx) {
-        _transactions[i] = _transactions[i].copyWith(clearPairId: true);
+        rows[i] = rows[i].copyWith(clearPairId: true);
       }
       changed = true;
     });
@@ -3856,15 +4036,16 @@ class FinanceProvider extends ChangeNotifier {
   }
 
   /// The undo half of [deleteTransaction]: reinserts the captured object
-  /// verbatim (same id, flags and account key). Ordering doesn't depend on
-  /// list position — views sort by date — so appending is enough.
+  /// verbatim (same id, flags and account key) where it stood.
   Future<void> restoreTransaction(Tx tx) async {
     if (_transactions.any((t) => t.id == tx.id)) return;
     // Categories may have changed since the snapshot was taken.
     _transactions.add(_sanitizeSplit(tx));
+    _seat(_transactions.length - 1);
     final reminders = _remarkRemindersPaidBy([tx]);
     final discards = _forgetDiscarded(_atSplitTotals([tx], _transactions));
     final accounts = _restoreManualKeys([tx]);
+    _taken.remove(tx.id);
     notifyListeners();
     // The key the row points to again is written first ([_persistOrThrow]).
     await _persist(
@@ -3878,7 +4059,8 @@ class FinanceProvider extends ChangeNotifier {
 
   /// Batch [restoreTransaction]: the undo half of [deleteTransactions] and
   /// [discardAllPending]. Rows whose id meanwhile reappeared are skipped.
-  /// A pair leg whose partner stays deleted comes back unlinked.
+  /// A pair leg is linked again with the partner the delete left behind
+  /// ([_linkAgain]); one whose partner stays deleted comes back unlinked.
   Future<void> restoreTransactions(List<Tx> rows) async {
     final existing = {for (final t in _transactions) t.id};
     final back = <Tx>[];
@@ -3888,10 +4070,15 @@ class FinanceProvider extends ChangeNotifier {
       back.add(tx);
     }
     if (back.isEmpty) return;
+    _seat(_transactions.length - back.length);
+    _linkAgain(back);
     _clearOrphanPairs();
     final reminders = _remarkRemindersPaidBy(back);
     final discards = _forgetDiscarded(_atSplitTotals(back, _transactions));
     final accounts = _restoreManualKeys(back);
+    for (final t in back) {
+      _taken.remove(t.id);
+    }
     notifyListeners();
     await _persist(
       tx: true,
@@ -3942,6 +4129,7 @@ class FinanceProvider extends ChangeNotifier {
       changed++;
     }
     if (changed > 0) {
+      _seat(_transactions.length - readded.length);
       // A pair leg whose partner was deleted after the edit comes back with
       // its old pairId; unlink it rather than point at a missing row.
       _clearOrphanPairs();
@@ -3950,6 +4138,9 @@ class FinanceProvider extends ChangeNotifier {
       // A row the delete or the spam rule took its `manual:` key from gets
       // it back ([_dropManualKeys]).
       final accounts = _restoreManualKeys(readded);
+      for (final t in readded) {
+        _taken.remove(t.id);
+      }
       notifyListeners();
       await _persist(
         tx: true,
@@ -3977,16 +4168,19 @@ class FinanceProvider extends ChangeNotifier {
   /// hold. The refunded part of the pair counts as nothing: the refund
   /// leaves every figure, and the purchase counts only what is left
   /// ([netAmountOf]) in whatever figure its category feeds.
-  _RefundLinks get _refundLinks => _d.refunds ??= () {
+  _RefundLinks get _refundLinks => _d.refunds ??= _refundLinksIn(_ordered);
+
+  /// [_refundLinks] over rows in [_ordered]'s order.
+  _RefundLinks _refundLinksIn(List<(Tx, int)> ordered) {
     final purchaseOf = <String, Tx>{};
     final refunded = <String, double>{};
     final refundsOf = <String, List<Tx>>{};
     Map<String, Tx>? purchases;
-    for (final (t, _) in _ordered) {
+    for (final (t, _) in ordered) {
       final pid = t.refundOf;
       if (pid == null || !_isRefundRow(t)) continue;
       purchases ??= {
-        for (final (p, _) in _ordered)
+        for (final (p, _) in ordered)
           if (_isRefundablePurchase(p)) p.id: p,
       };
       final p = purchases[pid];
@@ -3998,7 +4192,7 @@ class FinanceProvider extends ChangeNotifier {
       (refundsOf[pid] ??= []).add(t);
     }
     return _RefundLinks(purchaseOf, refunded, refundsOf);
-  }();
+  }
 
   /// The refund side of a link: confirmed money in that counts, in any
   /// category, transfers too: a refund pair is money that went out and came
@@ -4554,13 +4748,15 @@ class FinanceProvider extends ChangeNotifier {
         if (w.trim().isNotEmpty) w,
     ];
     if (list.isEmpty) return null;
+    final lowered = [for (final w in list) w.toLowerCase().trim()];
     int indexOf(ClassifierRule r) => _rules.indexWhere((x) => x.id == r.id);
     for (final t in _transactions) {
       if (t.source != TxSource.sms || t.userCategorized) continue;
       final text = t.smsBody;
-      if (text.isEmpty || !list.any((w) => patternMatchesText(w, text))) {
-        continue;
-      }
+      if (text.isEmpty) continue;
+      // Once per row: the page asks on every letter typed.
+      final body = text.toLowerCase();
+      if (!lowered.any((w) => patternMatchesLowered(w, body))) continue;
       final leg =
           target.isSpamRule || categoryById(target.categoryId).type == t.type
           ? target
@@ -4568,7 +4764,7 @@ class FinanceProvider extends ChangeNotifier {
           ? twin
           : null;
       if (leg == null) continue;
-      final first = _matchRule(text, t.type);
+      final first = _matcher.first(body, t.type);
       if (first == null || first.id == target.id || first.id == twin?.id) {
         continue;
       }
@@ -4732,33 +4928,20 @@ class FinanceProvider extends ChangeNotifier {
     return changed;
   }
 
-  /// First rule that matches [text] AND can apply to a row of [type]: spam
-  /// rules always can; a category rule only when its category's direction
-  /// agrees. Type-mismatched matches are skipped rather than returned — one
-  /// mis-targeted rule ("swiggy → Salary") used to shadow every later
-  /// correct rule for the same text, silently.
+  /// The rule that wins an alert of [type] saying [text]
+  /// ([_RuleMatcher.first]).
   ClassifierRule? _matchRule(String text, TxType type) =>
-      _matchRuleIn(_rules, text, type);
+      _matcher.first(text.toLowerCase(), type);
 
-  ClassifierRule? _matchRuleIn(
-    List<ClassifierRule> rules,
-    String text,
-    TxType type,
-  ) => _matchRuleInLowered(rules, text.toLowerCase(), type);
-
-  /// [_matchRuleIn] for a [lowered] text: the row's text is lower-cased
-  /// once, not once per rule.
-  ClassifierRule? _matchRuleInLowered(
-    List<ClassifierRule> rules,
-    String lowered,
-    TxType type,
-  ) {
-    for (final r in rules) {
-      if (!r.matchesLowered(lowered)) continue;
-      if (r.isSpamRule || categoryById(r.categoryId).type == type) return r;
-    }
-    return null;
+  /// [_rules], ready to match; made again once the list has changed.
+  _RuleMatcher get _matcher {
+    final last = _lastMatcher;
+    return last != null && last.isFor(_rules)
+        ? last
+        : _lastMatcher = _RuleMatcher(_rules);
   }
+
+  _RuleMatcher? _lastMatcher;
 
   /// Rule id to what that rule reaches: the Rules tab's health line. One
   /// [_matchRule] per SMS row that still has its alert text, first match
@@ -4837,12 +5020,7 @@ class FinanceProvider extends ChangeNotifier {
       pattern: pattern.trim(),
       categoryId: categoryId,
     );
-    final rules = replacingRuleId == null
-        ? [candidate, ..._rules]
-        : [
-            for (final r in _rules)
-              if (r.id == replacingRuleId) candidate else r,
-          ];
+    final rules = _RuleMatcher(_withRule(_rules, candidate, replacingRuleId));
     var drops = 0;
     for (final t in _transactions) {
       if (t.source != TxSource.sms ||
@@ -4853,11 +5031,24 @@ class FinanceProvider extends ChangeNotifier {
       // As in [_reapplyRulesToHistory]: the alert text only, never a note.
       final text = t.smsBody;
       if (text.isEmpty) continue;
-      final rule = _matchRuleIn(rules, text, t.type);
+      final rule = rules.first(text.toLowerCase(), t.type);
       if (rule != null && rule.isSpamRule) drops++;
     }
     return drops;
   }
+
+  /// [rules] with [rule] in them as a save writes it: in place of the rule
+  /// [replacing], or first when it is new.
+  static List<ClassifierRule> _withRule(
+    List<ClassifierRule> rules,
+    ClassifierRule rule,
+    String? replacing,
+  ) => replacing == null
+      ? [rule, ...rules]
+      : [
+          for (final r in rules)
+            if (r.id == replacing) rule else r,
+        ];
 
   /// Dry run for the rule dialog: how many past rows saving [candidate],
   /// and with it [twin] (the other rule of a pair, saved right after),
@@ -4869,27 +5060,33 @@ class FinanceProvider extends ChangeNotifier {
   /// those rules in place, otherwise the candidate goes first and the twin
   /// above it. Same first match wins and the same row skips as
   /// [_reapplyRulesToHistory]: rows categorised by hand and rows with no
-  /// alert text never count.
+  /// alert text never count. Each row is sorted once, under both rules;
+  /// [ruleOutcome] goes through the save step by step.
   int ruleExtrasChangeCount(
     ClassifierRule candidate, {
     String? replacingRuleId,
     ClassifierRule? twin,
     String? replacingTwinId,
-  }) =>
-      _ruleWalk(
-            candidate,
-            replacingRuleId: replacingRuleId,
-            twin: twin,
-            replacingTwinId: replacingTwinId,
-            // Only a rule that sets more can change these fields.
-            reads: (r) => !r.isSpamRule && r.setsMore,
-          )
-          .where(
-            (c) =>
-                c.now.payee != c.was.payee ||
-                !listEquals(c.now.tags, c.was.tags),
-          )
-          .length;
+  }) {
+    var both = _withRule(_rules, candidate, replacingRuleId);
+    if (twin != null) both = _withRule(both, twin, replacingTwinId);
+    // Only a rule that sets more can change these fields.
+    if (!both.any((r) => !r.isSpamRule && r.setsMore)) return 0;
+    final sort = _RuleSort(
+      _RuleMatcher(both),
+      saved: {candidate, ?twin},
+      refunded: _refundLinks.refunded,
+    );
+    var count = 0;
+    for (final t in _transactions) {
+      final now = _sortedAgain(t, sort)?.now;
+      if (now != null &&
+          (now.payee != t.payee || !listEquals(now.tags, t.tags))) {
+        count++;
+      }
+    }
+    return count;
+  }
 
   /// What saving [candidate], and with it [twin], does to past payments,
   /// exactly: a save sorts every one of them again by all the rules
@@ -4897,6 +5094,12 @@ class FinanceProvider extends ChangeNotifier {
   /// one as spam. `changed` holds those whose category, guess, Paid to or
   /// tags come out different, as they are and as the save leaves them, the
   /// newest first; `byOthers` is how many of them another rule changes.
+  ///
+  /// This is the save itself, on a copy of the ledger. The twin is written
+  /// after the rule, and each write sorts every row, so a row can pass
+  /// through another rule on its way and keep that one's tags; and what the
+  /// first write does to one row (a refund moved or dropped, a transfer pair
+  /// parted) can decide where the second may put another.
   ///
   /// Works through a large ledger a slice at a time, so the page stays
   /// quick, and gives null once [wanted] says the answer is of no use: the
@@ -4909,106 +5112,62 @@ class FinanceProvider extends ChangeNotifier {
     String? replacingTwinId,
     required bool Function() wanted,
   }) async {
-    // Two to five ms of work on a computer, the most with many rules.
-    const slice = 50;
+    const slice = 100;
     final rows = List.of(_transactions);
-    final changed = <({Tx was, Tx now})>[];
-    var byOthers = 0;
+    final first = _withRule(_rules, candidate, replacingRuleId);
+    final writes = [
+      (first, candidate),
+      if (twin != null) (_withRule(first, twin, replacingTwinId), twin),
+    ];
+    // Row id to the row as it is, as sorted so far, and the last rule that
+    // changed it.
+    final moved = <String, ({Tx was, Tx now, ClassifierRule rule})>{};
     var dropped = 0;
-    for (var from = 0; from < rows.length; from += slice) {
-      if (from > 0) await Future<void>.delayed(Duration.zero);
-      if (!wanted()) return null;
-      for (final c in _ruleWalk(
-        candidate,
-        replacingRuleId: replacingRuleId,
-        twin: twin,
-        replacingTwinId: replacingTwinId,
-        rows: rows.skip(from).take(slice),
-      )) {
-        if (c.dropped) {
+    var seen = 0;
+    for (final (n, (rules, rule)) in writes.indexed) {
+      if (n > 0) _clearOrphanPairsIn(rows);
+      final sort = _RuleSort(
+        _RuleMatcher(rules),
+        saved: {rule},
+        refunded: !_RuleSort.asksRefunds(rules)
+            ? const {}
+            : n == 0
+            ? _refundLinks.refunded
+            : _refundLinksIn(_orderedOf(rows)).refunded,
+      );
+      for (var i = rows.length - 1; i >= 0; i--) {
+        if (seen++ % slice == 0) {
+          if (seen > 1) await Future<void>.delayed(Duration.zero);
+          if (!wanted()) return null;
+        }
+        final t = rows[i];
+        final sorted = _sortedAgain(t, sort);
+        if (sorted == null) continue;
+        final (:rule, :now) = sorted;
+        if (now == null) {
+          rows.removeAt(i);
+          moved.remove(t.id);
           dropped++;
-        } else if (c.now.categoryId != c.was.categoryId ||
-            c.now.categoryGuessed != c.was.categoryGuessed ||
-            c.now.payee != c.was.payee ||
-            !listEquals(c.now.tags, c.was.tags)) {
-          changed.add((was: c.was, now: c.now));
-          if (!c.saved) byOthers++;
+        } else {
+          rows[i] = now;
+          moved[t.id] = (was: moved[t.id]?.was ?? t, now: now, rule: rule);
         }
       }
+    }
+    final changed = <({Tx was, Tx now})>[];
+    var byOthers = 0;
+    for (final (:was, :now, :rule) in moved.values) {
+      if (now.categoryId == was.categoryId &&
+          now.categoryGuessed == was.categoryGuessed &&
+          now.payee == was.payee &&
+          listEquals(now.tags, was.tags)) {
+        continue;
+      }
+      changed.add((was: was, now: now));
+      if (!identical(rule, candidate) && !identical(rule, twin)) byOthers++;
     }
     changed.sort((a, b) => b.was.date.compareTo(a.was.date));
     return (changed: changed, byOthers: byOthers, dropped: dropped);
-  }
-
-  /// The past [rows] (all of them when null) a save of [candidate] and
-  /// [twin] could change, each as it is and as [_resorted] leaves it.
-  /// `saved`: one of the two is the last to change it. `dropped`: a spam
-  /// rule takes it out, as in [_reapplyRulesToHistory].
-  ///
-  /// With [reads], only rows a rule it accepts matches, sorted once under
-  /// both rules. Without it the walk is the save itself, step by step: the
-  /// twin is written after the rule, and each write sorts every row, so a
-  /// row can pass through another rule on its way and keep that one's tags.
-  Iterable<({Tx was, Tx now, bool saved, bool dropped})> _ruleWalk(
-    ClassifierRule candidate, {
-    required String? replacingRuleId,
-    required ClassifierRule? twin,
-    required String? replacingTwinId,
-    bool Function(ClassifierRule rule)? reads,
-    Iterable<Tx>? rows,
-  }) sync* {
-    List<ClassifierRule> withRule(
-      List<ClassifierRule> rules,
-      ClassifierRule rule,
-      String? replacing,
-    ) => replacing == null
-        ? [rule, ...rules]
-        : [
-            for (final r in rules)
-              if (r.id == replacing) rule else r,
-          ];
-    final first = withRule(_rules, candidate, replacingRuleId);
-    final both = twin == null ? first : withRule(first, twin, replacingTwinId);
-    final turns = [
-      if (reads == null && twin != null) (first, {candidate}),
-      (both, {if (reads != null || twin == null) candidate, ?twin}),
-    ];
-    final read = reads == null
-        ? null
-        : [
-            for (final r in both)
-              if (reads(r)) r,
-          ];
-    if (read?.isEmpty ?? false) return;
-    for (final t in rows ?? _transactions) {
-      if (t.source != TxSource.sms || t.userCategorized) continue;
-      final text = t.smsBody;
-      if (text.isEmpty) continue;
-      final lowered = text.toLowerCase();
-      // The cheap test first: the dialog asks on every change to a field.
-      if (read != null && !read.any((r) => r.matchesLowered(lowered))) {
-        continue;
-      }
-      var now = t;
-      var saved = false;
-      var dropped = false;
-      for (final (rules, writes) in turns) {
-        final rule = _matchRuleInLowered(rules, lowered, t.type);
-        if (rule == null) continue;
-        if (rule.isSpamRule) {
-          dropped = t.pending || t.unseen;
-          if (dropped) break;
-          continue;
-        }
-        final next = _resorted(now, rule, saved: writes.contains(rule));
-        if (identical(next, now)) continue;
-        now = next;
-        saved = identical(rule, candidate) || identical(rule, twin);
-      }
-      if (dropped || !identical(now, t)) {
-        yield (was: t, now: now, saved: saved, dropped: dropped);
-      }
-    }
   }
 
   // --- Custom categories --------------------------------------------------
@@ -6197,9 +6356,10 @@ class FinanceProvider extends ChangeNotifier {
   /// persists.
   bool _unmarkRemindersPaidBy(Iterable<String> ids) {
     var changed = false;
-    for (final id in ids) {
-      final m = _reminderMarks[id];
-      if (m == null) continue;
+    // The latest mark first: each puts back what the one before it set.
+    final marks = [for (final id in ids) ?_reminderMarks[id]]
+      ..sort((a, b) => b.marked.compareTo(a.marked));
+    for (final m in marks) {
       final i = _reminders.indexWhere((r) => r.id == m.reminderId);
       if (i == -1 || _reminders[i].lastPaidMonth != m.marked) continue;
       final prior = m.prior;
@@ -6218,13 +6378,16 @@ class FinanceProvider extends ChangeNotifier {
   bool _remarkRemindersPaidBy(Iterable<Tx> rows) {
     var changed = false;
     final back = <String>[];
+    // The earliest mark first: each builds on the one before it, whatever
+    // the order of the rows.
+    final marks = [
+      for (final t in rows)
+        if (!t.pending) ?_reminderMarks[t.id],
+    ]..sort((a, b) => a.marked.compareTo(b.marked));
     for (final t in rows) {
-      if (t.pending) {
-        back.add(t.id);
-        continue;
-      }
-      final m = _reminderMarks[t.id];
-      if (m == null) continue;
+      if (t.pending) back.add(t.id);
+    }
+    for (final m in marks) {
       final i = _reminders.indexWhere((r) => r.id == m.reminderId);
       if (i == -1 || _reminders[i].lastPaidMonth != m.prior) continue;
       _reminders[i] = _reminders[i].copyWith(lastPaidMonth: m.marked);
@@ -8778,7 +8941,11 @@ class FinanceProvider extends ChangeNotifier {
   /// so its refund would count as income again ([linkRepayment] leaves such
   /// a row out too).
   bool refundStopsMove(Tx t, String categoryId) =>
-      categoryId == kPaidBackCategoryId && refundedFor(t) > 0;
+      _refundKeeps(refundedFor(t), categoryId);
+
+  /// [refundStopsMove] for a row with [refunded] of it paid back.
+  static bool _refundKeeps(double? refunded, String categoryId) =>
+      categoryId == kPaidBackCategoryId && (refunded ?? 0) > 0;
 
   /// Applies [categoryId] to every transaction in [ids] whose type matches
   /// the category's type — an expense category cannot land on an income row —
@@ -9843,34 +10010,32 @@ class FinanceProvider extends ChangeNotifier {
     final reclassifiedRows = <Tx>[];
     var reclassified = 0;
     final dropped = <Tx>[];
+    final sort = _RuleSort(
+      _matcher,
+      saved: {
+        for (final r in _rules)
+          if (saved.contains(r.id)) r,
+      },
+      // Read before any row changes: worked out half way through, the links
+      // would hang on which rows had moved already.
+      refunded: _RuleSort.asksRefunds(_rules)
+          ? _refundLinks.refunded
+          : const {},
+    );
     for (var i = _transactions.length - 1; i >= 0; i--) {
       final t = _transactions[i];
-      if (t.source != TxSource.sms) continue;
-      // A category the user picked by hand always wins over rules.
-      if (t.userCategorized) continue;
-      // Backups strip SMS bodies, so restored rows have no text to match
-      // against. Skip them rather than fall back to the sender — classifier
-      // patterns running against DLT sender codes ("hdfc" vs "VM-HDFCBK")
-      // would mass-reclassify restored history. Nor the note: on such a row
-      // it is the user's own text, not the alert.
-      final text = t.smsBody;
-      if (text.isEmpty) continue;
-      final rule = _matchRule(text, t.type);
-      if (rule == null) continue;
-      if (rule.isSpamRule) {
-        // A row that counted at once and is still marked new was never
-        // reviewed either.
-        if (t.pending || t.unseen) {
-          _transactions.removeAt(i);
-          dropped.add(t);
-        }
+      final sorted = _sortedAgain(t, sort);
+      if (sorted == null) continue;
+      final (:rule, :now) = sorted;
+      if (now == null) {
+        // From the last row down, so [i] is its place before any went.
+        _taken[t.id] = _Taken(i);
+        _transactions.removeAt(i);
+        dropped.add(t);
       } else {
-        final next = _resorted(t, rule, saved: saved.contains(rule.id));
-        if (!identical(next, t)) {
-          if (_rulePlaces(t, rule)) reclassified++;
-          _transactions[i] = next;
-          reclassifiedRows.add(t);
-        }
+        if (_rulePlaces(t, rule, sort)) reclassified++;
+        _transactions[i] = now;
+        reclassifiedRows.add(t);
       }
     }
     return (
@@ -9881,29 +10046,55 @@ class FinanceProvider extends ChangeNotifier {
     );
   }
 
-  /// Whether a re-sort changes [t]'s category when [rule] wins it: the row
+  /// What [sort] does to the past row [t]: the rule that wins it and the row
+  /// as the save leaves it, `now` null when a spam rule drops it. Null when
+  /// it stays as it is.
+  ({ClassifierRule rule, Tx? now})? _sortedAgain(Tx t, _RuleSort sort) {
+    if (t.source != TxSource.sms) return null;
+    // A category the user picked by hand always wins over rules.
+    if (t.userCategorized) return null;
+    // Backups strip SMS bodies, so restored rows have no text to match
+    // against. Skip them rather than fall back to the sender: classifier
+    // patterns running against DLT sender codes ("hdfc" vs "VM-HDFCBK")
+    // would mass-reclassify restored history. Nor the note: on such a row
+    // it is the user's own text, not the alert.
+    final text = t.smsBody;
+    if (text.isEmpty) return null;
+    final rule = sort.rules.first(text.toLowerCase(), t.type);
+    if (rule == null) return null;
+    if (rule.isSpamRule) {
+      // A row that counted at once and is still marked new was never
+      // reviewed either.
+      return t.pending || t.unseen ? (rule: rule, now: null) : null;
+    }
+    final now = _resorted(t, rule, sort);
+    return identical(now, t) ? null : (rule: rule, now: now);
+  }
+
+  /// Whether [sort] changes [t]'s category when [rule] wins it: the row
   /// sits elsewhere, or where a guess put it, and no refund keeps it there
   /// ([refundStopsMove]).
-  bool _rulePlaces(Tx t, ClassifierRule rule) =>
+  static bool _rulePlaces(Tx t, ClassifierRule rule, _RuleSort sort) =>
       (t.categoryId != rule.categoryId || t.categoryGuessed) &&
-      !refundStopsMove(t, rule.categoryId);
+      !_refundKeeps(sort.refunded[t.id], rule.categoryId);
 
   /// The past row [t] as a rule save leaves it when [rule] wins it: in the
   /// rule's category, and with the rule's Paid to and tags
-  /// ([_withRuleExtras]) when the rule is one being [saved], or when the
+  /// ([_withRuleExtras]) when the rule is one being saved, or when the
   /// category changed, since the row is then newly the rule's. Any other
   /// row keeps its Paid to and tags as they are: a tag the user took off a
   /// row by hand must not come back because some other rule was saved.
-  /// Returns [t] itself when nothing changes. [ruleExtrasChangeCount] counts
-  /// through this too, so its number is what a save does.
-  Tx _resorted(Tx t, ClassifierRule rule, {required bool saved}) {
-    final placed = _rulePlaces(t, rule);
+  /// Returns [t] itself when nothing changes.
+  Tx _resorted(Tx t, ClassifierRule rule, _RuleSort sort) {
+    final placed = _rulePlaces(t, rule, sort);
     final next = placed
         ? _sanitizeSplit(
             t.copyWith(categoryId: rule.categoryId, categoryGuessed: false),
           )
         : t;
-    return placed || saved ? _withRuleExtras(next, rule) : next;
+    return placed || sort.saved.contains(rule)
+        ? _withRuleExtras(next, rule)
+        : next;
   }
 
   // --- SMS import -----------------------------------------------------------
@@ -11413,6 +11604,7 @@ class FinanceProvider extends ChangeNotifier {
     _keyIndex.clear();
     // No account is left for an Undo to put a hand-assignment key back on.
     _manualKeyOwners.clear();
+    _taken.clear();
     // Past refunds waiting for review name rows that are gone.
     _refundReviewIds.clear();
     _reminderMarks.clear();
@@ -12799,8 +12991,7 @@ class FinanceProvider extends ChangeNotifier {
         if (t.pending && !t.suspectedSpam) t,
     ];
     if (removed.isEmpty) return removed;
-    _transactions.removeWhere((t) => t.pending && !t.suspectedSpam);
-    _clearOrphanPairs();
+    _takeOut({for (final t in removed) t.id});
     final reminders = _unmarkRemindersPaidBy(removed.map((t) => t.id));
     final discards = _rememberDiscarded(removed);
     final accounts = _dropManualKeys(removed);

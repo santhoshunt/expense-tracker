@@ -135,6 +135,51 @@ extension _LookSettings on _SettingsScreenState {
 
 // ---- Appearance ----
 
+/// Choices of one size: side by side and as high as the one whose words take
+/// two lines, or under each other where a word has no room in its share.
+class _EvenChoices extends StatelessWidget {
+  final List<LookChip> chips;
+
+  const _EvenChoices(this.chips);
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      const gap = 6.0, bold = FontWeight.w600;
+      final share = (box.maxWidth - gap * (chips.length - 1)) / chips.length;
+      final beside = chips.every((c) {
+        final words = lookNameWidth(
+          context,
+          c.label,
+          15,
+          two: true,
+          weight: bold,
+        );
+        return words / kLookHair + LookChip.side * 2 <= share;
+      });
+      final width = beside ? share : box.maxWidth;
+      // Whichever is chosen: that one is bold.
+      final words = [
+        for (final c in chips)
+          lookTextSize(
+            context,
+            c.label,
+            const TextStyle(fontSize: 15, fontWeight: bold),
+            width: width - LookChip.side * 2,
+          ).height,
+      ].reduce(math.max);
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: [
+          for (final c in chips)
+            SizedBox(width: width, height: math.max(48, words + 16), child: c),
+        ],
+      );
+    },
+  );
+}
+
 extension on _AppearancePage {
   Widget _look(BuildContext context, SettingsProvider settings) {
     // Space has colours of its own: the theme choices would do nothing. The
@@ -164,7 +209,7 @@ extension on _AppearancePage {
         LookSection(
           title: 'Widgets',
           children: [
-            LookChoices([
+            _EvenChoices([
               for (final c in WidgetChoice.values)
                 LookChip(
                   c.label,

@@ -365,13 +365,6 @@ void main() {
     }
   }
 
-  /// The chart of a card's spending, Classic's own, is too wide for text
-  /// twice as large on 320 in every look: below what a phone shows at first.
-  bool tooWide(String name, double height, double text) =>
-      const {'a card', 'an account being edited'}.contains(name) &&
-      text == 2 &&
-      height > 700;
-
   /// Every piece of text on screen with the part of it that shows, icons
   /// left out.
   List<(RenderParagraph, Rect)> words(WidgetTester tester) {
@@ -426,10 +419,6 @@ void main() {
               children: span.children?.map(clear).toList(),
             );
       await onEveryPage(tester, (name) async {
-        if (tooWide(name, height, text)) {
-          tester.takeException();
-          return;
-        }
         final all = words(tester);
         final was = [for (final (o, _) in all) o.text];
         for (final (o, _) in all) {
@@ -492,10 +481,7 @@ void main() {
     ) async {
       await start(tester, width: width, height: height, text: text);
       await onEveryPage(tester, (name) async {
-        final wrong = tester.takeException();
-        if (!tooWide(name, height, text)) {
-          expect(wrong, isNull, reason: name);
-        }
+        expect(tester.takeException(), isNull, reason: name);
       });
       await stop(tester);
     }, timeout: const Timeout(Duration(minutes: 5)));

@@ -162,6 +162,8 @@ class LookWords extends StatelessWidget {
       var shown = text;
       if (!fits(text)) {
         for (final phrase in keep) {
+          // One too long for a line wraps; as one word it would be cut.
+          if (!fits(phrase)) continue;
           shown = shown.replaceAll(phrase, phrase.replaceAll(' ', '\u{00A0}'));
         }
         // The dot between two things goes with the word before it, never
@@ -365,6 +367,272 @@ class _RenderTwoLines extends RenderBox
       if (hit) return true;
     }
     return false;
+  }
+}
+
+enum _Part { mark, name, figure, button, more }
+
+/// A payment's row: the name with a [button] under it and [more] beside or
+/// under that, and nothing but the amount at the right, in the row's middle.
+/// With large text the amount keeps to the name's line.
+class LookFigureRow extends StatelessWidget {
+  final Widget mark;
+  final Widget name;
+  final Widget figure;
+
+  /// Its tap area reaches past what is drawn by [LookArrowWords.over] and
+  /// [LookArrowWords.under], or as a [LookChip]'s does while [chip].
+  final Widget? button;
+  final bool chip;
+  final Widget? more;
+
+  /// How wide [more] is on one line.
+  final double moreWide;
+  final bool large;
+
+  const LookFigureRow({
+    super.key,
+    required this.mark,
+    required this.name,
+    required this.figure,
+    this.button,
+    this.chip = false,
+    this.more,
+    this.moreWide = 0,
+    required this.large,
+  });
+
+  @override
+  Widget build(BuildContext context) => _FigureRow(
+    chip: chip,
+    large: large,
+    moreWide: moreWide,
+    parts: {
+      _Part.mark: mark,
+      _Part.name: name,
+      _Part.figure: figure,
+      if (button case final button?)
+        _Part.button: chip ? _LowButtons(child: button) : button,
+      _Part.more: ?more,
+    },
+  );
+}
+
+class _FigureRow extends SlottedMultiChildRenderObjectWidget<_Part, RenderBox> {
+  final Map<_Part, Widget> parts;
+  final bool chip, large;
+  final double moreWide;
+
+  const _FigureRow({
+    required this.parts,
+    required this.chip,
+    required this.large,
+    required this.moreWide,
+  });
+
+  @override
+  Iterable<_Part> get slots => _Part.values;
+
+  @override
+  Widget? childForSlot(_Part slot) => parts[slot];
+
+  @override
+  _RenderFigureRow createRenderObject(BuildContext context) =>
+      _RenderFigureRow(chip, large, moreWide);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFigureRow renderObject,
+  ) => renderObject.set(chip, large, moreWide);
+}
+
+class _RenderFigureRow extends RenderBox
+    with SlottedContainerRenderObjectMixin<_Part, RenderBox> {
+  _RenderFigureRow(this._chip, this._large, this._moreWide);
+
+  bool _chip, _large;
+  double _moreWide;
+  void set(bool chip, bool large, double moreWide) {
+    if (chip == _chip && large == _large && moreWide == _moreWide) return;
+    _chip = chip;
+    _large = large;
+    _moreWide = moreWide;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    Size lay(_Part slot, double width) {
+      final child = childForSlot(slot);
+      child?.layout(
+        BoxConstraints(maxWidth: math.max(0, width)),
+        parentUsesSize: true,
+      );
+      return child?.size ?? Size.zero;
+    }
+
+    const gap = 8.0, edge = 7.0;
+    final mark = lay(_Part.mark, constraints.maxWidth);
+    final left = mark.width + 10, wide = constraints.maxWidth - left;
+    final figure = lay(_Part.figure, wide * 0.5);
+    final beside = wide - figure.width - gap;
+    final name = lay(_Part.name, beside);
+    final at = {_Part.name: Offset(left, edge)};
+
+    // Under the name nothing runs below the amount, but in large text.
+    final room = _large ? wide : beside;
+    var end =
+        edge + (_large ? math.max(name.height, figure.height) : name.height);
+    var low = 0.0;
+    final button = lay(_Part.button, room);
+    final (over, under) = _chip
+        ? (_LowButtons.reach, _LowButtons.reach)
+        : (LookArrowWords.over, LookArrowWords.under);
+    final line = end + (_chip ? 2 : 1), drawn = button.height - over - under;
+    if (button.width > 0) {
+      at[_Part.button] = Offset(left, line - over);
+      end = line + drawn;
+      low = end + under;
+    }
+    if (childForSlot(_Part.more) != null) {
+      final rest = room - button.width - gap;
+      if (button.width > 0 && _moreWide <= rest) {
+        final more = lay(_Part.more, rest);
+        at[_Part.more] = Offset(
+          left + button.width + gap,
+          line + (drawn - more.height) / 2,
+        );
+      } else {
+        at[_Part.more] = Offset(left, end + (_chip ? 2 : 1));
+        end += (_chip ? 2 : 1) + lay(_Part.more, room).height;
+      }
+    }
+
+    // Tall enough for the tap area too, once the words stand in the middle.
+    final height = math.max(
+      math.max(end, edge + mark.height) + edge,
+      low * 2 - (end + edge),
+    );
+    size = constraints.constrain(Size(constraints.maxWidth, height));
+    // The words stand in the middle of a row that is taller than they are.
+    final down = math.max(0.0, size.height - (end + edge)) / 2;
+    for (final slot in at.keys.toList()) {
+      at[slot] = at[slot]! + Offset(0, down);
+    }
+    at[_Part.mark] = Offset(0, (size.height - mark.height) / 2);
+    at[_Part.figure] = Offset(
+      constraints.maxWidth - figure.width,
+      _large ? edge + down : (size.height - figure.height) / 2,
+    );
+    for (final MapEntry(key: slot, value: offset) in at.entries) {
+      if (childForSlot(slot) case final child?) {
+        (child.parentData! as BoxParentData).offset = offset;
+      }
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    for (final child in children) {
+      context.paintChild(
+        child,
+        offset + (child.parentData! as BoxParentData).offset,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    // The button first: its tap area reaches over the lines round it.
+    for (final slot in const [
+      _Part.button,
+      _Part.more,
+      _Part.figure,
+      _Part.name,
+      _Part.mark,
+    ]) {
+      final child = childForSlot(slot);
+      if (child == null) continue;
+      final hit = result.addWithPaintOffset(
+        offset: (child.parentData! as BoxParentData).offset,
+        position: position,
+        hitTest: (result, at) => child.hitTest(result, position: at),
+      );
+      if (hit) return true;
+    }
+    return false;
+  }
+}
+
+/// Words with a small arrow, a tap on which lets another be picked: quieter
+/// than a button in a row that has a whole list of them.
+class LookArrowWords extends StatelessWidget {
+  final String label;
+  final String? spoken;
+
+  /// Null: the words alone.
+  final VoidCallback? onTap;
+
+  /// How far the tap area reaches past the words, above and below: not to the
+  /// middle of the name above, which opens the row.
+  static const double over = 10, under = 12;
+
+  const LookArrowWords(
+    this.label, {
+    super.key,
+    this.spoken,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return Semantics(
+      container: true,
+      button: onTap != null,
+      label: spoken ?? label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48),
+            child: Padding(
+              padding: const EdgeInsets.only(top: over, bottom: under),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: LookWords(
+                      label,
+                      maxLines: 3,
+                      style: TextStyle(
+                        fontSize: 14,
+                        height: 1.3,
+                        color: look.ink,
+                      ),
+                    ),
+                  ),
+                  // Its place is kept: no word moves when rows are chosen.
+                  Opacity(
+                    opacity: onTap == null ? 0 : 1,
+                    child: Icon(
+                      Icons.expand_more,
+                      size: MediaQuery.textScalerOf(context).scale(17),
+                      color: look.mute,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -578,7 +846,20 @@ class LookHeader extends StatelessWidget {
                         spacing: 6,
                         children: [
                           for (final a in actions)
-                            a is LookButton ? Flexible(child: a) : a,
+                            if (a is LookButton)
+                              // By its word, so all shrink alike.
+                              Flexible(
+                                flex:
+                                    26 +
+                                    lookTextSize(
+                                      context,
+                                      a.label,
+                                      const TextStyle(fontSize: 16),
+                                    ).width.round(),
+                                child: a,
+                              )
+                            else
+                              a,
                         ],
                       ),
                     ),
@@ -1077,12 +1358,16 @@ class LookChoices extends StatelessWidget {
       final share =
           (box.maxWidth - after - gap * (chips.length - 1)) / chips.length;
       return chips.every((c) => wide(c) <= share)
-          ? Row(
-              spacing: gap,
-              children: [
-                for (final c in chips) Expanded(child: c),
-                ?end,
-              ],
+          // As high as the one whose words take two lines.
+          ? IntrinsicHeight(
+              child: Row(
+                spacing: gap,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final c in chips) Expanded(child: c),
+                  ?end,
+                ],
+              ),
             )
           : Wrap(
               spacing: gap,

@@ -130,7 +130,20 @@ void main() {
       final spoken = text.replaceAll('\u{00A0}', ' ');
       for (final phrase in whole) {
         final from = spoken.indexOf(phrase);
+        // Never cut; on one line where a line has the room.
+        final first = phrase.split(' ').take(2).join(' ');
+        if (spoken.contains(first)) {
+          expect(from, greaterThanOrEqualTo(0), reason: '$phrase in $spoken');
+        }
         if (from < 0) continue;
+        final alone = TextPainter(
+          text: TextSpan(text: phrase, style: p.text.style),
+          textDirection: TextDirection.ltr,
+          textScaler: p.textScaler,
+        )..layout();
+        final fits = alone.width < p.constraints.maxWidth - 0.5;
+        alone.dispose();
+        if (!fits) continue;
         expect(
           {
             for (final b in p.getBoxesForSelection(
@@ -200,31 +213,38 @@ void main() {
 
           final name = tester.getRect(part(payee));
           final sum = tester.getRect(find.text('−${fmtMoneyTidy(amount)}'));
-          final account = tester.getRect(part('6:55'));
-          final button = tester.getRect(
-            find.byType(CategoryButton, skipOffstage: false),
-          );
-          // The name and the amount on a line, then when and from where.
-          expect(sum.center.dy, inInclusiveRange(name.top, name.bottom));
+          final row = tester.getRect(find.byType(LookFigureRow));
+          final button = tester.getRect(find.byType(CategoryButton));
+          // When it was and the account are on the payment's own page.
+          expect(find.textContaining('6:55'), findsNothing);
+          expect(find.textContaining('Quill Bank'), findsNothing);
+          // The category stands under the name; at the right is the amount
+          // alone, in the middle of its row.
+          expect(find.text('Shopping'), findsOneWidget);
+          final category = tester.getRect(find.text('Shopping'));
+          expect(category.top, greaterThanOrEqualTo(name.bottom));
+          expect(category.left, name.left);
           expect(name.right, lessThanOrEqualTo(sum.left));
-          expect(account.top, greaterThanOrEqualTo(name.bottom));
-          expect(button.height, greaterThanOrEqualTo(48));
+          expect(sum.right, closeTo(width - kLookSide, 0.5));
           if (text <= 1.3) {
-            expect(button.right, closeTo(width - kLookSide, 0.5));
-            expect(account.right, lessThanOrEqualTo(button.left));
-            expect(button.center.dy, greaterThan(sum.bottom));
+            expect(sum.center.dy, closeTo(row.center.dy, 0.6));
           } else {
-            expect(button.top, greaterThan(account.bottom - 10));
+            expect(sum.center.dy, inInclusiveRange(name.top, name.bottom));
           }
+          // Its tap area ends before the middle of the name, which opens the
+          // row.
+          expect(button.height, greaterThanOrEqualTo(40));
+          expect(button.width, greaterThanOrEqualTo(48));
+          expect(button.top, greaterThan(name.top + name.height / 2 - 1));
+          expect(button.bottom, lessThanOrEqualTo(row.bottom + 0.5));
           if (note.isNotEmpty) {
             final more = tester.getRect(part(note));
-            expect(more.top, greaterThanOrEqualTo(account.bottom));
-            expect(more.left, account.left);
-            // The whole width is its own.
-            final box = tester.renderObject<RenderBox>(part(note)).constraints;
-            expect(box.maxWidth, closeTo(width - kLookSide * 2 - 48, 0.5));
-          } else if (text == 1 && width > 320) {
-            expect(rows[0].height, lessThanOrEqualTo(72));
+            expect(more.top, greaterThanOrEqualTo(category.bottom - 1));
+            expect(more.left, category.left);
+            // Nothing but the amount at the right.
+            if (text <= 1.3) expect(more.right, lessThanOrEqualTo(sum.left));
+          } else if (text == 1) {
+            expect(rows[0].height, lessThanOrEqualTo(65));
           }
         }
       });
@@ -298,6 +318,66 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect((rows, buttons), (2, 2));
+  });
+
+  testWidgets('a tap on the category asks for another, one on the name or the '
+      'amount opens the payment', (tester) async {
+    var rows = 0;
+    final tx = await tester.runAsync(() => payment('Metro', 60));
+    await pump(
+      tester,
+      LookPaymentRow(tx: tx!, showDate: false, onTap: () => rows++),
+      width: 360,
+    );
+    await tester.tap(find.text('Metro'));
+    await tester.tap(find.text('−₹60'));
+    await tester.tap(find.byType(CategoryMark));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(rows, 3);
+    // The words, the arrow and the edges of the tap area.
+    final button = tester.getRect(find.byType(CategoryButton));
+    for (final at in [
+      tester.getCenter(find.text('Shopping')),
+      tester.getCenter(find.byIcon(Icons.expand_more)),
+      button.topLeft + const Offset(3, 2),
+      button.bottomRight - const Offset(3, 2),
+    ]) {
+      await tester.tapAt(at);
+      await tester.pumpAndSettle();
+      expect(find.text('Move Metro to'), findsOneWidget);
+      await tester.tapAt(const Offset(180, 10));
+      await tester.pumpAndSettle();
+    }
+    expect(rows, 3);
+  });
+
+  testWidgets('a guess asks with an outlined button, and the day stands where '
+      'none does above', (tester) async {
+    final guess = Tx(
+      id: 'guess',
+      type: TxType.expense,
+      categoryId: 'food',
+      amount: 330,
+      note: '',
+      payee: 'Harbour Mart',
+      date: DateTime(2025, 12, 13, 9, 5),
+      categoryGuessed: true,
+    );
+    await pump(tester, LookPaymentRow(tx: guess), width: 390);
+    expect(find.byType(LookChip), findsOneWidget);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
+    expect(
+      tester.getSize(find.byType(LookChip)).height,
+      greaterThanOrEqualTo(48),
+    );
+    expect(part('Sat 13 Dec 2025 · Category guessed'), findsOneWidget);
+    expect(find.textContaining('9:05'), findsNothing);
+    await pump(tester, LookPaymentRow(tx: guess, showDate: false), width: 390);
+    // It fits beside the button.
+    final beside = tester.getRect(part('Category guessed'));
+    final button = tester.getRect(find.byType(LookChip));
+    expect(beside.left, greaterThan(button.right));
+    expect(beside.center.dy, closeTo(button.center.dy, 1));
   });
 
   testWidgets('while rows are chosen the unseen button is no button', (
@@ -405,23 +485,47 @@ void main() {
     }
   });
 
-  testWidgets('an account\'s name takes the lines it needs', (tester) async {
-    await finance.addAccount(
-      name: 'Marigold Rewards Platinum Lounge Card',
-      type: AccountType.bank,
+  testWidgets('the buttons of a header shrink alike', (tester) async {
+    await pump(
+      tester,
+      LookHeader(
+        title: 'Payments',
+        actions: [
+          LookButton('Filter', onTap: () {}),
+          LookButton('Select', onTap: () {}),
+          IconButton(onPressed: () {}, icon: const Icon(Icons.more_vert)),
+        ],
+      ),
+      width: 320,
+      text: 1.3,
     );
-    final tx = await tester.runAsync(
-      () => payment('Metro', 60, category: 'entertainment'),
+    double high(String word) => tester.getRect(find.text(word)).height;
+    expect(high('Filter'), closeTo(high('Select'), 0.8));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a row to review still says when it was and the account', (
+    tester,
+  ) async {
+    final tx = await tester.runAsync(() => payment('Metro', 60));
+    await pump(
+      tester,
+      LookPaymentRow(
+        tx: tx!,
+        trailing: LookButton('Discard', onTap: () {}),
+      ),
+      width: 320,
+      text: 1.3,
     );
-    await pump(tester, LookPaymentRow(tx: tx!), width: 320, text: 1.3);
     final account = find.descendant(
-      of: part('20 Nov'),
+      of: part('20 Nov, 6:55'),
       matching: find.byType(RichText),
     );
     expect(
       tester.renderObject<RenderParagraph>(account).didExceedMaxLines,
       isFalse,
     );
+    expect(find.textContaining('Quill Bank'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

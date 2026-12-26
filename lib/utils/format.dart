@@ -89,6 +89,12 @@ String fmtMoneyTidy(double v) {
 /// transaction lists.
 String fmtMoneyWhole(double v) => _signed(v, _wholeRupees);
 
+/// [v], and 0 where [format] shows it as "₹0": a debt of 30 paise beside the
+/// figure ₹0 is not below zero. For what is said and drawn with a figure,
+/// never for the money itself.
+double asShown(double v, String Function(double v) format) =>
+    format(v) == format(0) ? 0 : v;
+
 String fmtDate(DateTime d) => _date.format(d);
 String fmtDateTime(DateTime d) => _dateTime.format(d);
 String fmtTime(DateTime d) => _time.format(d);

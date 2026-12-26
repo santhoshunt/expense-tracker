@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show utf8;
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -545,10 +546,11 @@ class _DriveBackupSectionState extends State<_DriveBackupSection> {
     } catch (e) {
       // uploadNow also persisted the failure; mirror it locally so the
       // banner appears without leaving and re-entering Settings.
-      if (mounted) setState(() => _lastError = '$e');
+      final why = driveErrorText(e) ?? kDriveUnknownMessage;
+      if (mounted) setState(() => _lastError = why);
       showAppToastOn(
         messenger,
-        'Drive backup failed: $e',
+        'Drive backup failed: $why',
         tone: AppToastTone.error,
       );
     } finally {
@@ -1659,13 +1661,23 @@ class _DataSectionState extends State<_DataSection> {
         'Import failed: ${e.message}',
         tone: AppToastTone.error,
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('$action failed: $e');
+      // Drive and the connection fail in their own ways: no file was read.
+      final drive = action == 'import_drive'
+          ? driveErrorText(e, gone: kDriveBackupGoneMessage)
+          : null;
+      // That one is about backing up and names a button only a failed backup
+      // shows; this says how to get access back from here.
+      final why = drive == kDriveReconnectMessage
+          ? kDriveRefusedMessage
+          : drive;
       // Any import action, not just JSON — a failed CSV import used to report
       // that an *export* had failed.
       showAppToastOn(
         messenger,
         action.startsWith('import')
-            ? 'Import failed: could not read that file.'
+            ? 'Import failed: ${why ?? 'could not read that file.'}'
             : 'Export failed.',
         tone: AppToastTone.error,
       );
@@ -1925,9 +1937,14 @@ class _DataSectionState extends State<_DataSection> {
         left = withoutGone();
         // A retry after a rejected token may follow deletes that landed,
         // so this does not claim every backup stayed.
+        final why = driveErrorText(e, gone: kDriveUnknownMessage);
         message = e is DriveAuthException
             ? e.message
-            : "Couldn't delete the backups.";
+            : [
+                "Couldn't delete the backups.",
+                // That one is about backing up, not about this.
+                if (why != kDriveReconnectMessage) why ?? kDriveUnknownMessage,
+              ].join(' ');
       }
       if (!sheet.mounted) return;
       if (left.isEmpty) {

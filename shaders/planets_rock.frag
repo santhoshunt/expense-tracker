@@ -41,7 +41,9 @@ void main() {
     float f = float(i), y = 1. - (f + .5) / 9., r = sqrt(max(1. - y * y, 0.)), a = f * 2.39996 + uSeed;
     vec3 h = vec3(h3(vec3(f, 1., floor(uSeed))), h3(vec3(f, 5., floor(uSeed))), h3(vec3(f, 9., floor(uSeed))));
     vec3 n = normalize(vec3(cos(a) * r, y, sin(a) * r) + (h - .5) * .55);
-    float cut = .70 + .36 * h.x, along = dot(n, d), z = (cut - dot(n, o)) / (abs(along) < 1e-3 ? 1e-3 : along);
+    float cut = .70 + .36 * h.x, along = dot(n, d);
+    // a side seen edge-on keeps the way it faces, or it cuts away the whole rock
+    float z = (cut - dot(n, o)) / (along > 0. ? max(along, 1e-3) : min(along, -1e-3));
     if (along > 0.) {
       soft += n / st * exp(-clamp(z, -2., 2.) * 9.);
       if (z < top) {

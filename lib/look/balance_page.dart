@@ -27,7 +27,10 @@ class LookBalancePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final finance = context.watch<FinanceProvider>();
     final byAccount = finance.hasNetAccounts;
-    final balance = byAccount ? finance.netWorth : finance.balance;
+    final balance = asShown(
+      byAccount ? finance.netWorth : finance.balance,
+      fmtMoneyTidy,
+    );
     final below = balance < 0;
     return LookPage(
       title: 'Your balance',
@@ -118,7 +121,9 @@ class LookBalancePage extends StatelessWidget {
               ? 'Credit balance'
               : '',
           figure: fmtMoneyTidy(e.$2),
-          figureColor: owed || e.$2 < 0 ? look.out : null,
+          figureColor: owed || asShown(e.$2, fmtMoneyTidy) < 0
+              ? look.out
+              : null,
           bar: LookBar(share: e.$2.abs() / most, color: color),
           onTap: () => showLookAccount(context, e.$1.id),
         );

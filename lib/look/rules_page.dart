@@ -825,7 +825,11 @@ class _LookVerdict extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                verdict.headline,
+                // Classic's name for the page that is called Banks here.
+                verdict.headline.replaceAll(
+                  'Bank senders in this tab',
+                  'Banks',
+                ),
                 key: const ValueKey('test-verdict'),
                 style: TextStyle(
                   fontSize: 18,

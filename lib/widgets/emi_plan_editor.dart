@@ -518,11 +518,24 @@ Future<bool> showEmiPlanEditor(
                   // read again at save.
                   setupDay: existing?.setupDay ?? today,
                 );
+          final page = isEditorPage(ctx);
           // Stacked at large text and on a narrow phone, where half a row
           // cuts the labels, as the reminder editor does.
           final stacked =
               MediaQuery.textScalerOf(ctx).scale(1) > 1.3 ||
-              MediaQuery.sizeOf(ctx).width < 360;
+              MediaQuery.sizeOf(ctx).width < 360 ||
+              // The new look's page measures them: 16 at each side of it and
+              // of a field.
+              page &&
+                  ['Interest a year', 'Processing fee'].any(
+                    (label) =>
+                        lookTextSize(
+                          ctx,
+                          label,
+                          Theme.of(ctx).textTheme.bodyLarge!,
+                        ).width >
+                        (MediaQuery.sizeOf(ctx).width - 40) / 2 - 32,
+                  );
           Widget pair(Widget a, Widget b) => stacked
               ? Column(children: [a, const SizedBox(height: 16), b])
               : Row(
@@ -551,7 +564,6 @@ Future<bool> showEmiPlanEditor(
             setState(() => firstBill = picked);
           }
 
-          final page = isEditorPage(ctx);
           return EditorSheetBody(
             title: existing != null
                 ? 'Edit EMI plan'

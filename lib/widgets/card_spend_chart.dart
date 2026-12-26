@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 
 import '../look/look_colors.dart' show isNewLook;
+import '../look/look_parts.dart' show lookTextSize;
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/transaction.dart';
@@ -76,62 +77,78 @@ class _CardSpendSectionState extends State<CardSpendSection> {
     final muted = TextStyle(color: scheme.onSurfaceVariant, fontSize: 12);
     final spendColor = moneyColor(context, type: TxType.expense);
     final headline = monthWords ? 'Spent this month' : 'Spent this cycle';
+    final figure = fmtMoney(w.current.spent);
+    final figureStyle = TextStyle(
+      color: spendColor,
+      fontWeight: FontWeight.w600,
+    );
+
+    final spent = InfoLabel(
+      // The label muted, the figure red: it is money out.
+      label: Text.rich(
+        TextSpan(
+          text: '$headline ',
+          children: [TextSpan(text: figure, style: figureStyle)],
+        ),
+        style: muted,
+      ),
+      tip: InfoTip(
+        title: headline,
+        message: monthWords
+            ? 'Spending on this card in the current calendar month, '
+                  'by the date each payment happened, whatever month '
+                  '${isNewLook(context) ? 'the month map' : 'the dashboard'} '
+                  'shows. Transfers are left out.'
+            : 'Spending on this card from the day after its last '
+                  'statement to its next statement day, by the date '
+                  'each payment happened. Transfers are left out.',
+        link: InfoLink(
+          prompt: 'See what makes it up?',
+          label: "This card's transactions",
+          onTap: (_) => widget.onView(a.id),
+        ),
+      ),
+    );
+    final toggle = !hasCycle
+        ? null
+        : _PeriodToggle(
+            byMonth: _byMonth,
+            onChanged: (v) => _change(() {
+              _byMonth = v;
+              _skip = 0;
+              _selectedBack = null;
+            }),
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Flexible(
-              child: InfoLabel(
-                // The label muted, the figure red: it is money out.
-                label: Text.rich(
-                  TextSpan(
-                    text: '$headline ',
-                    children: [
-                      TextSpan(
-                        text: fmtMoney(w.current.spent),
-                        style: TextStyle(
-                          color: spendColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  style: muted,
+        LayoutBuilder(
+          builder: (context, box) =>
+              // Large text leaves no room beside the toggle: it goes under.
+              // The new look asks for the whole amount, never parted.
+              toggle != null &&
+                  _PeriodToggle.widthOf(context) +
+                          8 +
+                          (isNewLook(context)
+                              ? lookTextSize(
+                                  context,
+                                  figure,
+                                  muted.merge(figureStyle),
+                                ).width
+                              : 0) >
+                      box.maxWidth
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [spent, toggle],
+                )
+              : Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Flexible(child: spent),
+                    if (toggle != null) ...[const SizedBox(width: 8), toggle],
+                  ],
                 ),
-                tip: InfoTip(
-                  title: headline,
-                  message: monthWords
-                      ? 'Spending on this card in the current calendar month, '
-                            'by the date each payment happened, whatever month '
-                            '${isNewLook(context) ? 'the month map' : 'the dashboard'} '
-                            'shows. Transfers are left out.'
-                      : 'Spending on this card from the day after its last '
-                            'statement to its next statement day, by the date '
-                            'each payment happened. Transfers are left out.',
-                  link: InfoLink(
-                    prompt: 'See what makes it up?',
-                    label: "This card's transactions",
-                    onTap: (_) => widget.onView(a.id),
-                  ),
-                ),
-              ),
-            ),
-            if (hasCycle) ...[
-              const SizedBox(width: 8),
-              _PeriodToggle(
-                byMonth: _byMonth,
-                onChanged: (v) => _change(() {
-                  _byMonth = v;
-                  _skip = 0;
-                  _selectedBack = null;
-                }),
-              ),
-            ],
-          ],
         ),
         if (!a.isClosed) ...[
           const SizedBox(height: 2),
@@ -315,6 +332,7 @@ class _CardSpendSectionState extends State<CardSpendSection> {
               ),
               textScaler: MediaQuery.textScalerOf(context),
               emptyText: 'No spending in these $unit',
+              fewer: isNewLook(context),
               onTapBar: select,
             );
             return GestureDetector(
@@ -331,14 +349,17 @@ class _CardSpendSectionState extends State<CardSpendSection> {
       const SizedBox(height: 4),
       Text(caption, style: muted),
       if (w.hasOlder || _skip > 0)
-        Row(
+        // Side by side, or under each other where large text has no room.
+        OverflowBar(
+          alignment: w.hasOlder
+              ? MainAxisAlignment.spaceBetween
+              : MainAxisAlignment.end,
           children: [
             if (w.hasOlder)
               TextButton(
                 onPressed: () => page(6),
                 child: Text(monthWords ? 'Older months' : 'Older cycles'),
               ),
-            const Spacer(),
             if (_skip > 0)
               TextButton(
                 onPressed: () => page(-6),
@@ -384,6 +405,20 @@ class _PeriodToggle extends StatelessWidget {
 
   const _PeriodToggle({required this.byMonth, required this.onChanged});
 
+  static const double _padX = 10, _edge = 1.5;
+
+  /// The most it can take: its words in bold, their padding, the border of
+  /// the chosen one and its own.
+  static double widthOf(BuildContext context) =>
+      lookTextSize(
+        context,
+        'MonthCycle',
+        const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+      ).width +
+      _padX * 4 +
+      _edge * 2 +
+      2;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -403,11 +438,11 @@ class _PeriodToggle extends StatelessWidget {
                   onChanged(month);
                 },
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: _padX, vertical: 6),
             decoration: selected
                 ? BoxDecoration(
                     borderRadius: radius,
-                    border: Border.all(color: scheme.primary, width: 1.5),
+                    border: Border.all(color: scheme.primary, width: _edge),
                   )
                 : null,
             child: Text(
@@ -455,6 +490,10 @@ class _CardBarsPainter extends CustomPainter {
   final String emptyText;
   final ValueChanged<int> onTapBar;
 
+  /// Where the labels have no room side by side, every second or third has
+  /// one, counted from the newest. Classic leaves out the wide ones instead.
+  final bool fewer;
+
   _CardBarsPainter({
     required this.values,
     required this.labels,
@@ -468,6 +507,7 @@ class _CardBarsPainter extends CustomPainter {
     required this.textScaler,
     required this.emptyText,
     required this.onTapBar,
+    required this.fewer,
   });
 
   double _labelHeight() => textScaler.scale(10) * 1.4 + 6;
@@ -553,6 +593,8 @@ class _CardBarsPainter extends CustomPainter {
       }
     }
 
+    final widest = _barLabels.fold(0.0, (m, l) => math.max(m, l.width));
+    final each = fewer && slot > 0 ? ((widest + 4) / slot).ceil() : 1;
     for (var i = 0; i < count; i++) {
       final v = values[i];
       final left = slot * i + (slot - barWidth) / 2;
@@ -591,11 +633,9 @@ class _CardBarsPainter extends CustomPainter {
       }
 
       final tp = _barLabels[i];
-      if (tp.width <= slot) {
-        tp.paint(
-          canvas,
-          Offset(slot * i + (slot - tp.width) / 2, chartHeight + 4),
-        );
+      if (fewer ? (count - 1 - i) % each == 0 : tp.width <= slot) {
+        final at = slot * i + (slot - tp.width) / 2;
+        tp.paint(canvas, Offset(fewer ? math.max(0, at) : at, chartHeight + 4));
       }
     }
 
@@ -663,5 +703,6 @@ class _CardBarsPainter extends CustomPainter {
       old.outlineColor != outlineColor ||
       old.labelStyle != labelStyle ||
       old.textScaler != textScaler ||
+      old.fewer != fewer ||
       old.emptyText != emptyText;
 }

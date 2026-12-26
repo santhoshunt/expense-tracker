@@ -655,7 +655,7 @@ class ScenePainter {
       final px = r.wide * s.intro * r.shown * s.lens / w;
       _near.add(_Near(r, at, px, i));
       // a large one hides the dots behind it
-      if (r.of.gathered > .5 && px > 6) {
+      if ((r.of.gathered > .5 || s.close > .5) && px > 6) {
         _discs.add(
           _Disc(at.$1, at.$2, px * (r.of.kind == 0 ? .5 : .8), w - r.wide * .6),
         );
@@ -745,8 +745,11 @@ class ScenePainter {
     double near,
   ) {
     final show = ((near - .30) / .45).clamp(0.0, 1.0);
-    if (show < 1) {
-      _drawFacets(canvas, _facets(place, at, px, seed, ice, rgb, 0));
+    // the flat sides go once the surface stands over them: at once, their
+    // corners outside it would blink
+    final flat = 1 - ((near - .75) / .2).clamp(0.0, 1.0);
+    if (flat > 0) {
+      _drawFacets(canvas, _facets(place, at, px, seed, ice, rgb, 0, flat));
     }
     if (show <= 0) return;
     final s = scene;
@@ -757,7 +760,8 @@ class ScenePainter {
       return [ca * x + sa * v.z, y, -sa * x + ca * v.z];
     }
 
-    final big = px * _dpr, reach = ice ? 2.3 : 1.35;
+    // the shader's own limit is 1.61, a crystal 1.9 times as long
+    final big = px * _dpr, reach = ice ? 3.1 : 1.62;
     setFloats(_rock, [
       at.$1,
       at.$2,
@@ -790,10 +794,14 @@ class ScenePainter {
     double seed,
     bool ice,
     List<double> k,
-    int n,
-  ) {
+    int n, [
+    double solid = 1,
+  ]) {
     if (px < .15) return n;
     final s = scene, shape = px * _dpr > 14 ? _fine : _coarse;
+    // the 80 sides grow out of the 20: no step where one takes over
+    final finer = ease(((px * _dpr - 14) / 14).clamp(0.0, 1.0)),
+        alpha = (solid * 255).round();
     final (ca, sa, ce, se) = _spin(s.time, seed);
     final rt = s.rt, up = s.up, fw = s.fw, p = shape.points;
     for (var i = 0; i < p.length; i += 3) {
@@ -814,6 +822,17 @@ class ScenePainter {
       _corner[i + 1] = x * up.x + y * up.y + z * up.z;
       _corner[i + 2] = x * fw.x + y * fw.y + z * fw.z;
     }
+    if (finer < 1) {
+      for (final (at, a, b) in shape.halves) {
+        for (var q = 0; q < 3; q++) {
+          _corner[at * 3 + q] = mix(
+            (_corner[a * 3 + q] + _corner[b * 3 + q]) / 2,
+            _corner[at * 3 + q],
+            finer,
+          );
+        }
+      }
+    }
     final l = _towardsLight(from);
     for (final f in shape.faces) {
       final i = f.$1 * 3, j = f.$2 * 3, m = f.$3 * 3, c = _corner;
@@ -833,7 +852,7 @@ class ScenePainter {
       final shine = ice
           ? math.pow(math.max(0, 2 * dl * nz / len - l.z), 9) * 1.1
           : 0.0;
-      var rgb = 0xFF;
+      var rgb = alpha;
       for (var q = 0; q < 3; q++) {
         final v = ice
             ? mix(k[q], q == 0 ? .75 : (q == 1 ? .9 : 1), .6) *
@@ -892,13 +911,17 @@ class ScenePainter {
         sx = s.cx + (dx * rt.x + dy * rt.y + dz * rt.z) * k,
         sy = s.cy - (dx * up.x + dy * up.y + dz * up.z) * k;
     if (sx < -8 || sx > s.width + 8 || sy < -8 || sy > s.height + 8) return;
+    final px = math.max(size * 15 / w * s.scale, 1 / _dpr);
     for (final h in _discs) {
       if (w <= h.w || (own && h.star)) continue;
-      final ex = sx - h.x, ey = sy - h.y;
-      if (ex * ex + ey * ey < h.r * h.r) return;
+      final ex = sx - h.x, ey = sy - h.y, d = ex * ex + ey * ey;
+      if (d < h.r * h.r) return;
+      // a large one fades as it slips behind
+      final edge = h.r + px / 2;
+      if (px > 2 && d < edge * edge) a *= (math.sqrt(d) - h.r) / (px / 2);
     }
-    final px = math.max(size * 15 / w * s.scale, 1 / _dpr),
-        dev = px * _dpr,
+    if (a < .008) return;
+    final dev = px * _dpr,
         lv = dev <= 5 ? 0 : (dev <= 10 ? 1 : (dev <= 22 ? 2 : 3)),
         src = 4.0 * (1 << lv),
         i = _n * 4,
@@ -1341,9 +1364,12 @@ class _Disc {
 
 /// A ball of 20 flat sides, or of 80 for a rock seen up close.
 class _Shape {
-  _Shape(this.points, this.faces);
+  _Shape(this.points, this.faces, this.halves);
   final Float64List points;
   final List<(int, int, int)> faces;
+
+  /// The corners between two others: which, and the two.
+  final List<(int, int, int)> halves;
 
   static _Shape ball(bool fine) {
     final f = (1 + math.sqrt(5)) / 2;
@@ -1386,9 +1412,11 @@ class _Shape {
       (8, 6, 7),
       (9, 8, 1),
     ];
+    final halves = <(int, int, int)>[];
     if (fine) {
       final made = <(int, int), int>{};
       int half(int a, int b) => made[a < b ? (a, b) : (b, a)] ??= () {
+        halves.add((v.length, a, b));
         v.add((v[a] + v[b]).unit);
         return v.length - 1;
       }();
@@ -1405,6 +1433,7 @@ class _Shape {
         for (final p in v) ...[p.x, p.y, p.z],
       ]),
       faces,
+      halves,
     );
   }
 }

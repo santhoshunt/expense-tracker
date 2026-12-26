@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../screens/app_nav.dart';
 import 'look_colors.dart';
+import 'look_parts.dart' show lookTextSize;
 import 'space_paint.dart' show StarPainter;
 
 /// The Add button: a filled square with a plus, in space the blue star.
@@ -73,11 +74,15 @@ class LookNavBar extends StatelessWidget {
     required this.onSearch,
   });
 
+  static const _labels = ['Month', 'Payments', 'Search', 'Accounts'];
+
   @override
   Widget build(BuildContext context) {
     final look = LookColors.of(context);
+    final [month, payments, search, accounts] = _labels;
 
     Widget slot(
+      double size,
       String label,
       IconData icon,
       VoidCallback onTap, {
@@ -107,17 +112,14 @@ class LookNavBar extends StatelessWidget {
                   child: Icon(icon, size: 24, color: color),
                 ),
                 const SizedBox(height: 3),
-                // Shrinks to its fifth of the bar rather than cutting.
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: on ? FontWeight.w700 : FontWeight.w500,
-                      color: color,
-                    ),
+                Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: size,
+                    fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                    color: color,
                   ),
                 ),
               ],
@@ -143,35 +145,57 @@ class LookNavBar extends StatelessWidget {
           maxScaleFactor: 1.3,
           child: SizedBox(
             height: 80,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                slot(
-                  'Month',
-                  Icons.space_dashboard_outlined,
-                  () => onTab(kHomeTabDashboard),
-                  on: tab == kHomeTabDashboard,
-                ),
-                slot(
-                  'Payments',
-                  Icons.notes_rounded,
-                  () => onTab(kHomeTabTransactions),
-                  on: tab == kHomeTabTransactions,
-                  badge: reviews,
-                ),
-                Expanded(
-                  child: Center(
-                    child: LookAddButton(label: addLabel, onTap: onAdd),
-                  ),
-                ),
-                slot('Search', Icons.search, onSearch),
-                slot(
-                  'Accounts',
-                  Icons.account_balance_wallet_outlined,
-                  () => onTab(kHomeTabAccounts),
-                  on: tab == kHomeTabAccounts,
-                ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, box) {
+                // One size for the four, the longest clear of the Add button
+                // in its fifth of the bar.
+                final widest = [
+                  for (final label in _labels)
+                    lookTextSize(
+                      context,
+                      label,
+                      const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ).width,
+                ].reduce(math.max);
+                final double size =
+                    13 * math.min(1.0, (box.maxWidth / 5 - 6) / widest);
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    slot(
+                      size,
+                      month,
+                      Icons.space_dashboard_outlined,
+                      () => onTab(kHomeTabDashboard),
+                      on: tab == kHomeTabDashboard,
+                    ),
+                    slot(
+                      size,
+                      payments,
+                      Icons.notes_rounded,
+                      () => onTab(kHomeTabTransactions),
+                      on: tab == kHomeTabTransactions,
+                      badge: reviews,
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: LookAddButton(label: addLabel, onTap: onAdd),
+                      ),
+                    ),
+                    slot(size, search, Icons.search, onSearch),
+                    slot(
+                      size,
+                      accounts,
+                      Icons.account_balance_wallet_outlined,
+                      () => onTab(kHomeTabAccounts),
+                      on: tab == kHomeTabAccounts,
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),

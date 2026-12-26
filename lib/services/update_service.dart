@@ -155,6 +155,10 @@ class UpdateService {
     caseSensitive: false,
   );
 
+  /// Where [plainNotes] keeps an escaped character: a code point no text
+  /// uses, this far up from its own.
+  static const _escaped = 0xE000;
+
   /// GitHub's release body is Markdown ("**Full Changelog**: …", "* Fix by
   /// @x in …"); the sheet shows plain text, so the markup goes: bold and
   /// code marks, heading hashes, `[text](url)` down to its text, and list
@@ -187,6 +191,12 @@ class UpdateService {
         lines.add(line);
         continue;
       }
+      // An escaped mark is only text: it waits as another character, so
+      // nothing below reads it, and comes back at the end.
+      line = line.replaceAllMapped(
+        RegExp(r'\\([\\`*_{}\[\]()#+\-.!|<>~])'),
+        (m) => String.fromCharCode(_escaped + m[1]!.codeUnitAt(0)),
+      );
       if (!line.contains('|')) {
         table = false;
       } else {
@@ -200,7 +210,7 @@ class UpdateService {
       }
       if (table) {
         line = [
-          for (final cell in line.split(RegExp(r'(?<!\\)\|')))
+          for (final cell in line.split('|'))
             if (cell.trim().isNotEmpty) cell.trim(),
         ].join(', ');
       }
@@ -232,10 +242,15 @@ class UpdateService {
         RegExp(r'~~(?=\S)(.+?)(?<=\S)~~'),
         (m) => m[1]!,
       );
+      // GitHub strikes out between single ones too; "~5 to ~10" is neither.
+      line = line.replaceAllMapped(
+        RegExp(r'(?<![\w~])~(?=[^\s~])([^~]+?)(?<=\S)~(?![\w~])'),
+        (m) => m[1]!,
+      );
       line = line.replaceAllMapped(RegExp(r'`([^`]*)`'), (m) => m[1]!);
       line = line.replaceAllMapped(
-        RegExp(r'\\([\\`*_{}\[\]()#+\-.!|<>~])'),
-        (m) => m[1]!,
+        RegExp('[\\u{E000}-\\u{E07F}]', unicode: true),
+        (m) => String.fromCharCode(m[0]!.codeUnitAt(0) - _escaped),
       );
       for (final (code, char) in const [
         ('&nbsp;', ' '),

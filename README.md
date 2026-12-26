@@ -4,7 +4,21 @@ A personal finance app for Android, built with Flutter. It reads the alerts Indi
 
 The repo still has `web/` and `ios/` folders from the Flutter template, and the code guards the Android-only parts, but only the Android build is built, tested and released.
 
+## Three looks
+
+Settings, Appearance, Look picks one. All three share the same data and the same money rules.
+
+- **Map** is the one a new install starts with. The Month page shows each category as a block sized by what was spent, beside what is left of the budget, and can play the month day by day. Its bottom bar holds Month, Payments, Add, Search and Accounts. Payments lists each payment with its category under the name, a tap on which changes it, and the amount alone at the right. Accounts, budgets, bills, people, trends, rules and settings have pages of their own.
+- **Space** has the same pages under a night sky, always dark, with a planet for each category. Trends draws the month as a comet against last month, a usual month or last year, and Who owes who is a see-saw of planets.
+- **Classic** is the dashboard with tabs described under What it does.
+
+In Map and Space the 3D button on the Month page shows the month as planets round a star. The star is the balance, the nine largest categories are planets, the smaller ones a belt of asteroids, and bills are comets. Tap one to fly to it, drag to look around, pinch to zoom. Below zero the star bursts, once a month. Switches in Appearance turn off the burst, the tilt and the stop after 20 seconds. A phone that cannot draw it stays on the map.
+
+The home screen widgets follow the look, or a choice of their own under Settings, Appearance, Widgets.
+
 ## What it does
+
+The names of tabs, menus and buttons below are Classic's. Map and Space do the same things on their own pages.
 
 - **Dashboard.** Four tabs:
   - Overview: the balance, the month's income, spend and savings, the monthly budget, budgets, and who owes who. For the first week of a month it also shows a recap of the month before. The monthly budget card stacks confirmed spending, imports waiting for review and the bills due this month in one bar against the cap, with one verdict under it ("₹X left after these bills"): the cap less the month's spending less the bills still due. The rows that name the bar's parts show only when it has more than one. In this check one big purchase counts as no more than 4 typical ones.
@@ -75,6 +89,8 @@ lib/
   main.dart            App start, providers, and the background-import entry point
   models/              Transactions, categories, accounts, rules, budgets, reminders, subscription cycles
   providers/           FinanceProvider (the ledger and its persistence), SettingsProvider
+  look/                The pages of Map and Space
+  planets/             The 3D month: scene, painting, names
   screens/             Home shell, dashboard, transactions, accounts, people, Cockpit, settings, add/edit sheet
   services/            SMS parser and import, background import, Drive backup, updates, widgets, notifications
   widgets/             Shared UI: charts, tiles, dialogs, the lock gate
@@ -85,7 +101,10 @@ android/app/src/main/kotlin/com/fabletest/expense_tracker/
   TxnNotificationListener.kt  Captures bank alerts from notifications
   BackgroundImport.kt, SmsImportWorker.kt, SmsArrivalReceiver.kt  Background import
   BudgetWidgetProvider.kt, HomeWidgets.kt  Home-screen widgets
+  LookWidgets.kt, LookParts.kt, LookMap.kt, WidgetLook.kt  The widgets in Map and Space
   UpdateInstaller.kt   Verifies and installs downloaded updates
+shaders/               What the graphics chip runs to draw the planets
+notes/                 What is new in each release, shown in the app
 test/                  Unit and widget tests
 ```
 

@@ -117,6 +117,7 @@ extension _AccountsPage on _AccountsScreenState {
     final savings = only((a) => a.type == AccountType.savings);
     final wallets = only((a) => a.isWallet);
     final closed = finance.closedAccounts;
+    final net = asShown(finance.netWorth, fmtMoneyTidy);
     void show(Account a) => showLookAccount(context, a.id);
     Widget keyed(AccountType type, Widget child) =>
         KeyedSubtree(key: _sections[type] ??= GlobalKey(), child: child);
@@ -149,9 +150,9 @@ extension _AccountsPage on _AccountsScreenState {
                   else ...[
                     if (finance.hasNetAccounts)
                       LookFigure(
-                        art: LookArt.star(finance.netWorth),
-                        figure: fmtMoneyTidy(finance.netWorth),
-                        bad: finance.netWorth < 0,
+                        art: LookArt.star(net),
+                        figure: fmtMoneyTidy(net),
+                        bad: net < 0,
                         sub: 'in banks and cash, less cards',
                       ),
                     const SizedBox(height: 14),
@@ -590,7 +591,7 @@ class _LookAccountPageState extends State<LookAccountPage> {
           ),
       ];
     }
-    final balance = finance.accountBalance(a);
+    final balance = asShown(finance.accountBalance(a), fmtMoneyTidy);
     final points = a.pointsOf(balance);
     return [
       LookFigure(
