@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The orbits round the star of the space Spending split. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="164dp"
+    android:height="164dp"
+    android:viewportWidth="164"
+    android:viewportHeight="164">
+    <path
+        android:pathData="M82,34 a48,48 0 1,0 0.1,0 Z"
+        android:strokeWidth="1"
+        android:strokeColor="#3D96AAFF" />
+    <path
+        android:pathData="M82,12 a70,70 0 1,0 0.1,0 Z"
+        android:strokeWidth="1"
+        android:strokeColor="#2E96AAFF" />
+</vector>

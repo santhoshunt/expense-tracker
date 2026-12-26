@@ -1,71 +1,69 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Widget picker preview for Today and Add: sample figures only. -->
+<!-- Widget picker preview for Today and Add: invented figures only. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
-
     <ImageView
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:importantForAccessibility="no"
         android:scaleType="fitXY"
-        android:src="@drawable/budget_widget_bg"
-        android:tint="#262A3A" />
-
+        android:src="@drawable/look_card"
+        android:tint="@color/look_bg" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="8dp"
-        android:paddingVertical="4dp">
-
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="12dp">
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:orientation="vertical">
-
             <TextView
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="Today · 3 payments · 2 to review"
-                android:textColor="#B4C0C8"
-                android:textSize="12sp" />
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:maxLines="1"
-                android:text="₹1,240"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:text="₹640"
+                android:textColor="@color/look_ink"
+                android:textSize="28sp"
                 android:textStyle="bold" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="today, 2 payments"
+                android:textColor="@color/look_mute"
+                android:textSize="14sp" />
         </LinearLayout>
-
         <FrameLayout
-            android:layout_width="wrap_content"
-            android:layout_height="36dp">
-
+            android:layout_width="72dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="8dp">
             <ImageView
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:importantForAccessibility="no"
                 android:scaleType="fitXY"
-                android:src="@drawable/budget_widget_bg"
-                android:tint="#4A90E2" />
-
+                android:src="@drawable/look_button"
+                android:tint="@color/look_main" />
             <TextView
                 android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:gravity="center"
-                android:paddingHorizontal="16dp"
-                android:text="@string/home_widget_add"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginHorizontal="12dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="+ Add"
+                android:textColor="@color/look_on_main"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </FrameLayout>
     </LinearLayout>

@@ -58,24 +58,15 @@ LookTile _blockOf(
   void Function(Account a) onTap,
 ) {
   final notCounted = _notCounted(finance, a);
-  final double? owed;
-  final String figure;
+  final block = accountBlock(finance, a);
+  final figure = block.figure;
+  final striped = block.fill == AccountFill.yours;
   final String sub;
-  final bool striped;
   if (a.isCard) {
-    owed = finance.cardDue(a);
+    final owed = finance.cardDue(a);
     final credit = owed != null && owed < -0.005;
-    striped = credit && notCounted == null;
-    figure = owed == null
-        ? _accountSheetFigure(finance, a, header: false)
-        : owed.abs() <= 0.005
-        ? 'Nothing due'
-        : fmtMoneyTidy(owed.abs());
     sub = notCounted ?? (credit ? 'Credit balance' : _cardWhen(a, owed) ?? '');
   } else {
-    owed = finance.accountBalance(a);
-    striped = notCounted == null;
-    figure = fmtMoneyTidy(owed);
     sub =
         notCounted ??
         (a.isDebitCard
@@ -86,14 +77,13 @@ LookTile _blockOf(
             ? 'ATM cash goes here'
             : '');
   }
-  final owes = notCounted == null && !striped && (owed ?? 0) > 0.005;
+  final owes = block.fill == AccountFill.owed;
   return (
     key: ValueKey('account-${a.id}'),
     name: a.displayName,
     figure: figure,
     sub: sub,
-    // Last, after a counted one with nothing on it.
-    weight: notCounted == null ? (owed ?? 0).abs() : -1,
+    weight: block.weight,
     color: owes ? _owedColor : null,
     planet: null,
     striped: striped,

@@ -178,7 +178,9 @@ object HomeWidgets {
             val theme = WidgetTheme.read(context)
             // Each builder gets the width and height it is drawn at, in dp,
             // and keeps to it: rows drop out and lines hide rather than clip.
-            val build: (Int, Int, WidgetKit.Bitmaps) -> RemoteViews = when (provider) {
+            // The New look has builders of its own; the ones here are Classic.
+            val build: (Int, Int, WidgetKit.Bitmaps) -> RemoteViews =
+                LookWidgets.builder(context, provider, id) ?: when (provider) {
                 MonthPaceWidgetProvider::class.java.name ->
                     ({ w, h, b -> pace(context, w, h, b, id, data, theme) })
                 UpcomingWidgetProvider::class.java.name ->
@@ -261,7 +263,7 @@ object HomeWidgets {
     }
 
     /** Opens the app on [action]: the part of it this widget shows. */
-    private fun openApp(
+    internal fun openApp(
         context: Context,
         id: Int,
         action: String,
@@ -288,7 +290,7 @@ object HomeWidgets {
         }
 
     /** "Today", "Yesterday" or the date, for an epoch [day]. */
-    private fun dayName(day: Long, dateLabel: String): String = when (today() - day) {
+    internal fun dayName(day: Long, dateLabel: String): String = when (today() - day) {
         0L -> "Today"
         1L -> "Yesterday"
         else -> dateLabel
@@ -1003,7 +1005,7 @@ object HomeWidgets {
 
     /** Days a bill stays listed past its date: the app's grace days
      * (kSubscriptionGraceDays). */
-    private const val BILL_GRACE_DAYS = 7L
+    internal const val BILL_GRACE_DAYS = 7L
 
     /** Monday first, as the app's week runs. */
     private val dayInitials = List(7) {
@@ -1024,7 +1026,7 @@ object HomeWidgets {
     }
 
     /** "Today", "Tomorrow" or the date, for a bill due on epoch [day]. */
-    private fun dueName(day: Long, dateLabel: String): String = when (day - today()) {
+    internal fun dueName(day: Long, dateLabel: String): String = when (day - today()) {
         0L -> "Today"
         1L -> "Tomorrow"
         else -> dateLabel
@@ -1032,7 +1034,7 @@ object HomeWidgets {
 
     /** The first of the snapshot's next bills not past its grace days, so
      * a bill paid late drops off on the day the widget draws. */
-    private fun nextBill(bills: JSONObject): JSONObject? {
+    internal fun nextBill(bills: JSONObject): JSONObject? {
         val next = bills.optJSONArray("next") ?: return null
         val today = today()
         for (i in 0 until next.length()) {
@@ -1042,14 +1044,14 @@ object HomeWidgets {
         return null
     }
 
-    private fun bigBillsEmpty(context: Context, data: JSONObject?): String =
+    internal fun bigBillsEmpty(context: Context, data: JSONObject?): String =
         if (data == null) context.getString(R.string.home_widget_empty)
         else "No quarterly, half-yearly or yearly bills yet."
 
     /** The 12 months from this one. A snapshot from an earlier month is
      * shifted along, so the strip moves on with the month; the months past
      * its end are null and draw as stubs. */
-    private fun billsByMonth(bills: JSONObject): List<Double?> {
+    internal fun billsByMonth(bills: JSONObject): List<Double?> {
         val now = LocalDate.now()
         val key = now.year * 12 + now.monthValue
         // A plain number, as Month pace compares it.
@@ -1062,7 +1064,7 @@ object HomeWidgets {
     }
 
     /** The initials of the 12 months from this one, from today's date. */
-    private fun monthInitials(): List<String> {
+    internal fun monthInitials(): List<String> {
         val now = LocalDate.now()
         return List(12) {
             now.plusMonths(it.toLong()).month
@@ -1189,16 +1191,16 @@ object HomeWidgets {
 
     /** Everything the review sheet lists: the app's badge. A snapshot from
      * before 1.43.6 carries only its pending imports. */
-    private fun toReview(data: JSONObject?): Int =
+    internal fun toReview(data: JSONObject?): Int =
         data?.optInt("toReview", data.optInt("pendingCount", 0)) ?: 0
 
     /** What the waiting imports add up to ("₹45,000"), or "" when nothing
      * waits, only suggestions do, or an older snapshot carries none. */
-    private fun reviewAmount(data: JSONObject?): String =
+    internal fun reviewAmount(data: JSONObject?): String =
         data?.optString("reviewAmountLabel", "") ?: ""
 
     /** "3 to review · ₹45,000", or "3 to review" with no [amount]. */
-    private fun reviewLabel(count: Int, amount: String): String =
+    internal fun reviewLabel(count: Int, amount: String): String =
         if (amount.isEmpty()) "$count to review" else "$count to review · $amount"
 
     /** The week block as of today. Once its week is over (a new Monday the
@@ -1208,7 +1210,7 @@ object HomeWidgets {
      * [toReview] and [reviewAmount] stay whatever the week: the review
      * sheet is not dated. [toSort] is the week's spend still in To sort,
      * "" once the week is over or when there is none. */
-    private class WeekView(
+    internal class WeekView(
         val spent: Double,
         val spentLabel: String,
         val byDay: List<Double>,
@@ -1219,7 +1221,7 @@ object HomeWidgets {
         val today: Int,
     )
 
-    private fun weekView(week: JSONObject): WeekView {
+    internal fun weekView(week: JSONObject): WeekView {
         val now = LocalDate.now()
         val day = now.dayOfWeek.value - 1
         val monday = now.minusDays(day.toLong()).toEpochDay()
@@ -1244,7 +1246,7 @@ object HomeWidgets {
 
     /** The empty line, or null when there is a week to show: nothing spent
      * and no usual week to compare against leaves nothing to draw. */
-    private fun weekEmpty(context: Context, w: WeekView?): String? = when {
+    internal fun weekEmpty(context: Context, w: WeekView?): String? = when {
         w == null -> context.getString(R.string.home_widget_empty)
         w.spent < 0.5 && w.usual == null -> "Nothing spent this week."
         else -> null
@@ -1661,16 +1663,7 @@ object HomeWidgets {
                 // redraw moved the next row into this slot, still carries
                 // the kept payload, which queueKeep drops as a duplicate.
                 views.setOnClickPendingIntent(
-                    ids.keep,
-                    PendingIntent.getBroadcast(
-                        context,
-                        requestCode(id, PURPOSE_CHECK_KEEP + i),
-                        Intent(context, CheckKeepReceiver::class.java)
-                            .setData(Uri.fromParts("keep", keep, null))
-                            .putExtra(EXTRA_KEEP, keep)
-                            .putExtra(EXTRA_NOTE, o.optInt("noteId", 0)),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
+                    ids.keep, keepTap(context, id, i, keep, o.optInt("noteId", 0))
                 )
             } else {
                 views.setInt(ids.go, "setColorFilter", theme.textSecondary)
@@ -1692,6 +1685,19 @@ object HomeWidgets {
         return views
     }
 
+    /** Keep on the row in [slot] of widget [id]: queues [keep] without
+     * opening the app ([CheckKeepReceiver]). */
+    internal fun keepTap(context: Context, id: Int, slot: Int, keep: String, note: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            requestCode(id, PURPOSE_CHECK_KEEP + slot),
+            Intent(context, CheckKeepReceiver::class.java)
+                .setData(Uri.fromParts("keep", keep, null))
+                .putExtra(EXTRA_KEEP, keep)
+                .putExtra(EXTRA_NOTE, note),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
     // --- Expected balance ---------------------------------------------------
 
     private val dayMonth = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
@@ -1700,7 +1706,7 @@ object HomeWidgets {
     /** The Ahead days still to come: the snapshot's balances from today on,
      * each with its date. Null without the block, or once every day in it
      * has passed. */
-    private fun aheadDays(data: JSONObject?): List<Pair<LocalDate, Double>>? {
+    internal fun aheadDays(data: JSONObject?): List<Pair<LocalDate, Double>>? {
         val ahead = data?.optJSONObject("ahead") ?: return null
         val balances = ahead.optJSONArray("balances") ?: return null
         if (!ahead.has("startDay")) return null
@@ -1717,12 +1723,12 @@ object HomeWidgets {
         if (v < 0) "−${WidgetKit.rupees(v)}" else WidgetKit.rupees(v)
 
     /** The earliest day with the lowest balance, as the Ahead tab picks it. */
-    private fun lowestIndex(days: List<Pair<LocalDate, Double>>): Int =
+    internal fun lowestIndex(days: List<Pair<LocalDate, Double>>): Int =
         days.indices.minByOrNull { days[it].second } ?: 0
 
     /** "31 days", or "1 day": the days the snapshot still holds, which
      * drop as the widget moves on without the app. */
-    private fun daysName(n: Int): String = if (n == 1) "1 day" else "$n days"
+    internal fun daysName(n: Int): String = if (n == 1) "1 day" else "$n days"
 
     /** The first of [sizes] at which bold [text] fits [roomDp], else the
      * last scaled down until it fits (never under 8sp): a figure in a
@@ -1960,7 +1966,7 @@ object HomeWidgets {
     /** Opens [CardWidgetConfigActivity] for widget [id], as the launcher's
      * Reconfigure does. A task of its own, so picking a card goes back to
      * the home screen, not into the app. */
-    private fun pickCard(context: Context, id: Int): PendingIntent =
+    internal fun pickCard(context: Context, id: Int): PendingIntent =
         PendingIntent.getActivity(
             context,
             requestCode(id, PURPOSE_PICK_CARD),
@@ -1975,7 +1981,7 @@ object HomeWidgets {
 
     /** "Statement today", "Statement tomorrow" or "Statement in 6 days"; null
      * once the day has passed (a snapshot from before the statement). */
-    private fun statementName(day: Long): String? = when (val n = day - today()) {
+    internal fun statementName(day: Long): String? = when (val n = day - today()) {
         0L -> "Statement today"
         1L -> "Statement tomorrow"
         else -> if (n > 1) "Statement in $n days" else null
@@ -2125,7 +2131,7 @@ object HomeWidgets {
      * on it, else the earliest still to start (the snapshot lists running
      * ones in Budgets order, then upcoming ones by start date), else null. A
      * trip that ended overnight drops without the app. */
-    private fun pickTrip(trips: JSONArray?, t: Long): JSONObject? {
+    internal fun pickTrip(trips: JSONArray?, t: Long): JSONObject? {
         if (trips == null) return null
         val all = (0 until trips.length()).mapNotNull { trips.optJSONObject(it) }
         return all.firstOrNull { it.optLong("startDay") <= t && t <= it.optLong("endDay") }
@@ -2136,7 +2142,7 @@ object HomeWidgets {
      * or "5 Dec", with the year after it when the trip ends in another year,
      * as the app's fmtDayRange writes them; then without the year, then with
      * only the end's month ("28 till 2 Dec"), for a column too narrow. */
-    private fun tripDates(start: LocalDate, end: LocalDate): List<String> {
+    internal fun tripDates(start: LocalDate, end: LocalDate): List<String> {
         val range = when {
             start == end -> start.format(dayMonth)
             start.year == end.year && start.month == end.month ->
@@ -2698,6 +2704,25 @@ object HomeWidgets {
         views.setTextColor(R.id.hw_title, theme.text)
         views.setTextColor(R.id.hw_right, theme.safe)
         views.setTextColor(R.id.hw_empty, theme.textSecondary)
+        cashbackList(context, views, id, "widget")
+        val rows = cashbackRows(data)
+        val counted = rows.orEmpty().filter { !it.isNull("rupees") }
+        views.setViewVisibility(R.id.hw_right, if (counted.isEmpty()) View.GONE else View.VISIBLE)
+        views.setTextViewText(
+            R.id.hw_right,
+            "≈ ${WidgetKit.rupees(counted.sumOf { it.optDouble("rupees", 0.0) })}"
+        )
+        val empty = rows.isNullOrEmpty()
+        views.setViewVisibility(R.id.hw_list, if (empty) View.GONE else View.VISIBLE)
+        views.setViewVisibility(R.id.hw_empty, if (empty) View.VISIBLE else View.GONE)
+        views.setTextViewText(R.id.hw_empty, cashbackEmpty(context, data))
+        return views
+    }
+
+    /** Gives the Cashbacks list of widget [id] its rows and their taps.
+     * [host] tells the Classic rows ("widget") from the New ones ("look"),
+     * so a change of look asks for a new list. */
+    internal fun cashbackList(context: Context, views: RemoteViews, id: Int, host: String) {
         // The adapter and the template are set on every build, so both
         // orientation copies WidgetKit.update sends carry them. The widget
         // id in the data gives each widget its own rows factory: the system
@@ -2709,7 +2734,7 @@ object HomeWidgets {
         views.setRemoteAdapter(
             R.id.hw_list,
             Intent(context, CashbacksWidgetService::class.java)
-                .setData(Uri.parse("cashbacks://widget/$id"))
+                .setData(Uri.parse("cashbacks://$host/$id"))
         )
         // A list takes the taps on its rows, so hw_root's tap never fires
         // over it: each row fills in this template instead
@@ -2728,16 +2753,10 @@ object HomeWidgets {
                 PendingIntent.FLAG_UPDATE_CURRENT or mutable
             )
         )
-        val rows = cashbackRows(data)
-        val counted = rows.orEmpty().filter { !it.isNull("rupees") }
-        views.setViewVisibility(R.id.hw_right, if (counted.isEmpty()) View.GONE else View.VISIBLE)
-        views.setTextViewText(
-            R.id.hw_right,
-            "≈ ${WidgetKit.rupees(counted.sumOf { it.optDouble("rupees", 0.0) })}"
-        )
-        val empty = rows.isNullOrEmpty()
-        views.setViewVisibility(R.id.hw_list, if (empty) View.GONE else View.VISIBLE)
-        views.setViewVisibility(R.id.hw_empty, if (empty) View.VISIBLE else View.GONE)
+    }
+
+    /** Why the Cashbacks list is empty. */
+    internal fun cashbackEmpty(context: Context, data: JSONObject?): String {
         // The app lists only cards that earned, so an empty list alone does
         // not say whether any card has reward rules: cashbacksSetUp does. A
         // snapshot from before it listed every card with rules, so there
@@ -2746,15 +2765,13 @@ object HomeWidgets {
             "cashbacksSetUp",
             (data.optJSONArray("cashbacks")?.length() ?: 0) > 0
         )
-        views.setTextViewText(
-            R.id.hw_empty,
+        return context.getString(
             when {
-                rows == null -> context.getString(R.string.home_widget_empty)
-                setUp -> context.getString(R.string.home_widget_cashbacks_none)
-                else -> context.getString(R.string.home_widget_cashbacks_empty)
+                cashbackRows(data) == null -> R.string.home_widget_empty
+                setUp -> R.string.home_widget_cashbacks_none
+                else -> R.string.home_widget_cashbacks_empty
             }
         )
-        return views
     }
 
     // --- Spending heatmap ---------------------------------------------------

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A label of look_chart. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/lw_tick"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:ellipsize="end"
+    android:includeFontPadding="false"
+    android:maxLines="1"
+    android:textColor="#BDBDBA"
+    android:textSize="14sp" />

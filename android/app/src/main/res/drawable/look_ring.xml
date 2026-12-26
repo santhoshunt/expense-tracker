@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A day of the space heatmap with nothing on it. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <stroke
+        android:width="1.2dp"
+        android:color="#FFFFFFFF" />
+    <!-- Without it a tint would fill the ring. -->
+    <solid android:color="#00FFFFFF" />
+</shape>

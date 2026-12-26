@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../look/account_block.dart';
 import '../look/block_rows.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
@@ -3047,11 +3048,7 @@ String _accountSheetFigure(
     final owed = finance.cardDue(account);
     final String words;
     if (owed == null) {
-      words =
-          finance.accountProvenance(account).blocker ==
-              OutstandingBlocker.noAlert
-          ? 'No balance yet'
-          : 'Limit needed';
+      words = cardNoFigure(finance, account);
     } else if (owed > 0.005) {
       return header ? 'owes ${fmtMoney(owed)}' : fmtMoney(owed);
     } else if (owed < -0.005) {

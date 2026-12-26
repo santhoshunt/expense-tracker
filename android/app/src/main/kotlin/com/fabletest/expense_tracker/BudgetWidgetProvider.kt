@@ -34,7 +34,7 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
         const val DATA_KEY = "flutter.budget_widget_data_v1"
 
         /** The overall monthly cap's snapshot id (kOverallBudgetWidgetId). */
-        private const val OVERALL_ID = "_overall"
+        const val OVERALL_ID = "_overall"
 
         fun saveSelection(context: Context, appWidgetId: Int, budgetId: String) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -105,12 +105,36 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
                 val detailed = provider == BudgetWidgetDetailedProvider::class.java.name
                 synchronized(WidgetKit.drawLock) {
                     WidgetKit.update(
-                        context, manager, appWidgetId, 250, if (detailed) 110 else 48
-                    ) { _, h, bitmaps -> build(context, appWidgetId, detailed, h, bitmaps) }
+                        context, manager, appWidgetId, 250, if (detailed) 110 else 48,
+                        // With no provider known yet, a widget just placed.
+                        LookWidgets.builder(
+                            context, provider ?: BudgetWidgetProvider::class.java.name, appWidgetId
+                        ) ?: { _, h, bitmaps -> build(context, appWidgetId, detailed, h, bitmaps) }
+                    )
                 }
             } catch (_: Exception) {
                 // Drawn again on the next snapshot.
             }
+        }
+
+        /** The tap of widget [appWidgetId] showing [selected]: the budget it
+         * shows, which is the overall cap's card or the Budgets list for one
+         * of the user's own. The LAUNCH intent, not an explicit MainActivity
+         * one: the alternate-icon feature disables .MainActivity in favour of
+         * an alias, and starting a disabled component silently does nothing.
+         * One request code per widget, so two widgets never share an intent. */
+        internal fun open(context: Context, appWidgetId: Int, selected: String?): PendingIntent {
+            val action = if (selected == null || selected == OVERALL_ID) {
+                QuickActions.OPEN_BUDGET
+            } else {
+                QuickActions.OPEN_BUDGETS
+            }
+            return PendingIntent.getActivity(
+                context,
+                HomeWidgets.requestCode(appWidgetId, HomeWidgets.PURPOSE_BUDGET),
+                QuickActions.intent(context, action) ?: launchIntent(context),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
 
         /** [detailed]: which picker entry this instance came from decides
@@ -135,24 +159,7 @@ open class BudgetWidgetProvider : AppWidgetProvider() {
 
             val selected = selectionOf(context, appWidgetId)
             val entry = findEntry(context, selected)
-            // Opens the budget it shows: the overall cap's card, or the
-            // Budgets list for one of the user's own. The LAUNCH intent, not
-            // an explicit MainActivity one: the alternate-icon feature
-            // disables .MainActivity in favour of an alias, and starting a
-            // disabled component silently does nothing. One request code per
-            // widget, so two widgets never share an intent.
-            val action = if (selected == null || selected == OVERALL_ID) {
-                QuickActions.OPEN_BUDGET
-            } else {
-                QuickActions.OPEN_BUDGETS
-            }
-            val open = PendingIntent.getActivity(
-                context,
-                HomeWidgets.requestCode(appWidgetId, HomeWidgets.PURPOSE_BUDGET),
-                QuickActions.intent(context, action) ?: launchIntent(context),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.hw_root, open)
+            views.setOnClickPendingIntent(R.id.hw_root, open(context, appWidgetId, selected))
             if (entry == null) {
                 // Never configured, budget deleted, or the app hasn't written
                 // a snapshot yet.

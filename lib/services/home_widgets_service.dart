@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../look/account_block.dart';
+import '../look/widget_look.dart';
 import '../models/account.dart';
 import '../models/card_rewards.dart';
 import '../models/dashboard_layout.dart';
@@ -103,14 +105,17 @@ class HomeWidgetsService {
         patterns: _patterns,
         subscriptions: cachedSubscriptions(finance, settings.hiddenUpcoming),
         light: widgetThemeIsLight(settings, brightness),
+        look: widgetSkinOf(settings) != WidgetSkin.classic,
       ),
     );
     final theme = jsonEncode(buildWidgetTheme(settings, brightness));
-    if ('$json$theme' == _lastWritten) return;
-    _lastWritten = '$json$theme';
+    final look = widgetLookJson(finance, settings);
+    if ('$json$theme$look' == _lastWritten) return;
+    _lastWritten = '$json$theme$look';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_dataKey, json);
     await prefs.setString(_themeKey, theme);
+    await writeWidgetLook(prefs, look);
     try {
       await _channel.invokeMethod<void>('updateHomeWidgets');
     } on PlatformException {
@@ -126,7 +131,9 @@ class HomeWidgetsService {
 /// [light] is the widget theme's brightness ([widgetThemeIsLight]), which
 /// the category glyph colours are baked for. [subscriptions] is the app's
 /// cached list ([cachedSubscriptions]); without it the snapshot builds one
-/// for [now], since the cache dates its rows by the real day.
+/// for [now], since the cache dates its rows by the real day. [look]: for
+/// the New widgets, which draw more figures and block colours; without it
+/// the snapshot is what Classic's have always read.
 Map<String, dynamic> buildHomeWidgetSnapshot(
   FinanceProvider finance,
   SettingsProvider settings,
@@ -135,6 +142,7 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
   List<RecurringHit>? patterns,
   SubscriptionSummary? subscriptions,
   bool light = false,
+  bool look = false,
 }) {
   final month = DateTime(now.year, now.month);
   final spent = finance.expenseInMonth(month);
@@ -162,12 +170,22 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
     hidden: settings.hiddenUpcoming,
     now: now,
   );
-  final upcoming = [
+  final due = [
     for (final u in allUpcoming)
       // No card cycle that owes nothing yet; income due (a salary) shows
       // too, in green.
       if (!u.muted && u.days >= -7) u,
-  ].take(kUpcomingWidgetRows);
+  ];
+  final upcoming = due.take(kUpcomingWidgetRows);
+  final subs =
+      subscriptions ??
+      buildSubscriptions(
+        finance.countedTransactions,
+        now: now,
+        alias: finance.merchantAlias,
+        hidden: settings.hiddenUpcoming,
+        pinned: finance.subscriptionPins,
+      );
   final hideIncome = settings.hideIncome;
   // Everything the review sheet lists, whatever its date: the app's badge,
   // and where each widget's count leads.
@@ -194,10 +212,12 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
       'capLabel': fmtMoneyTidy(cap),
       'usualByDay': usualCumulativeByDay(finance, month),
     },
-    'upcoming': [for (final u in upcoming) _upcomingRow(u, hideIncome, light)],
+    'upcoming': [
+      for (final u in upcoming) _upcomingRow(u, hideIncome, light, look: look),
+    ],
     'recent': [
       for (final t in finance.transactions.take(kRecentWidgetRows))
-        _recentRow(finance, t, hideIncome, light),
+        _recentRow(finance, t, hideIncome, light, look: look),
     ],
     'split': _split(finance, month),
     'today': {
@@ -209,7 +229,7 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
     // Left out with no big bills: the widget shows its empty line.
     if (!bigBills.isEmpty) 'bigBills': _bigBills(bigBills, month),
     'week': _week(finance, now, toReview, reviewAmountLabel),
-    'accounts': _accounts(finance, now),
+    'accounts': _accounts(finance, now, look: look),
     // The Expected balance widgets: whole-rupee balances day by day from
     // today. Kotlin drops the days gone by and dates the rest, so a
     // snapshot from yesterday never shows yesterday's dates.
@@ -246,16 +266,7 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
       'count': finance.cashBalanceCount,
     },
     // The Subscriptions widget: the monthly cost and the soonest renewals.
-    'subscriptions': _subscriptionsBlock(
-      subscriptions ??
-          buildSubscriptions(
-            finance.countedTransactions,
-            now: now,
-            alias: finance.merchantAlias,
-            hidden: settings.hiddenUpcoming,
-            pinned: finance.subscriptionPins,
-          ),
-    ),
+    'subscriptions': _subscriptionsBlock(subs, look: look),
     // The Who owes you widget: the total owed back and who owes most.
     'owed': _owedBlock(finance),
     // The Spending heatmap widget: this month by day for each choice.
@@ -272,7 +283,29 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
     // Left out while the ledger failed to load: no row could be confirmed.
     // Shown whatever the payment-to-check notes switch says.
     if (finance.loadWarnings.isEmpty)
-      'checks': _checks(finance, hideIncome, light),
+      'checks': _checks(finance, hideIncome, light, look: look),
+    if (look)
+      'look': buildLookBlock(
+        finance,
+        settings,
+        month,
+        dueDays: [for (final u in due) epochDay(u.due)],
+        subscriptions: subs.active.length,
+        recent: [
+          for (final t
+              in finance.transactions
+                  .skip(kRecentWidgetRows)
+                  .take(kLookWidgetRows - kRecentWidgetRows))
+            _recentRow(finance, t, hideIncome, light, look: true),
+        ],
+        upcoming: [
+          for (final u
+              in due
+                  .skip(kUpcomingWidgetRows)
+                  .take(kLookWidgetRows - kUpcomingWidgetRows))
+            _upcomingRow(u, hideIncome, light, look: true),
+        ],
+      ),
   };
 }
 
@@ -283,8 +316,9 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
 Map<String, dynamic> _checks(
   FinanceProvider finance,
   bool hideIncome,
-  bool light,
-) {
+  bool light, {
+  bool look = false,
+}) {
   final rows = [
     for (final t in finance.transactions)
       if (needsImportCheck(t)) t,
@@ -294,7 +328,7 @@ Map<String, dynamic> _checks(
     'rows': [
       for (final t in rows.take(kCheckWidgetRows))
         {
-          ..._recentRow(finance, t, hideIncome, light),
+          ..._recentRow(finance, t, hideIncome, light, look: look),
           'id': t.id,
           'guessed': t.categoryGuessed,
           'noteId': NotificationIds.importCheck(t.id),
@@ -325,7 +359,11 @@ double _reviewAmount(FinanceProvider finance, bool hideIncome) {
 /// shows this month's spend and its balance. A credit card's row carries its
 /// cycle's last day (`cycleEnd`, an epoch day) and the others go by the
 /// snapshot's `monthKey`: Kotlin shows ₹0 spent once either has passed.
-List<Map<String, dynamic>> _accounts(FinanceProvider finance, DateTime now) {
+List<Map<String, dynamic>> _accounts(
+  FinanceProvider finance,
+  DateTime now, {
+  bool look = false,
+}) {
   const order = [
     AccountType.cash,
     AccountType.bank,
@@ -338,15 +376,16 @@ List<Map<String, dynamic>> _accounts(FinanceProvider finance, DateTime now) {
   return [
     for (final type in order)
       for (final a in open)
-        if (a.type == type) _accountRow(finance, a, now),
+        if (a.type == type) _accountRow(finance, a, now, look: look),
   ];
 }
 
 Map<String, dynamic> _accountRow(
   FinanceProvider finance,
   Account a,
-  DateTime now,
-) {
+  DateTime now, {
+  bool look = false,
+}) {
   final linked = finance.linkedAccountOf(a) != null;
   final double spent;
   final double? left;
@@ -371,6 +410,25 @@ Map<String, dynamic> _accountRow(
     'spentLabel': fmtMoneyWhole(spent),
     'leftLabel': left == null ? '' : fmtMoneyWhole(left),
     if (a.isCard) 'cycleEnd': epochDay(cardCycleOf(a, now).end),
+    if (look) ..._accountBlock(finance, a, linked),
+  };
+}
+
+/// [a] as a block of the New Accounts widget: `fill`, `figure`, and the
+/// money its size goes by. A debit card that draws from a bank has no
+/// balance of its own: Kotlin shows what was spent on it instead.
+Map<String, dynamic> _accountBlock(
+  FinanceProvider finance,
+  Account a,
+  bool linked,
+) {
+  if (linked) return {'fill': AccountFill.plain.name, 'weight': 0.0};
+  final b = accountBlock(finance, a);
+  return {
+    'fill': b.fill.name,
+    'figure': b.figure,
+    'weight': b.weight,
+    if (!a.isCard && finance.accountBalance(a) < 0) 'low': true,
   };
 }
 
@@ -558,7 +616,10 @@ Map<String, dynamic> _tripRow(
 /// The Subscriptions widget's block: the monthly totals (spending, then
 /// savings) and the first [kSubscriptionWidgetRows] active items, soonest
 /// due first. Kotlin drops rows past the grace days on the day it draws.
-Map<String, dynamic> _subscriptionsBlock(SubscriptionSummary s) => {
+Map<String, dynamic> _subscriptionsBlock(
+  SubscriptionSummary s, {
+  bool look = false,
+}) => {
   'monthly': s.monthlyTotal,
   'savingsMonthly': s.savingsMonthlyTotal,
   'rows': [
@@ -568,6 +629,7 @@ Map<String, dynamic> _subscriptionsBlock(SubscriptionSummary s) => {
         'dueDay': epochDay(i.hit.nextDue),
         'rise': ?i.priceRise?.amount,
         'savings': i.isSavings,
+        if (look) 'amountLabel': fmtMoneyTidy(i.hit.expectedAmount),
       },
   ],
 };
@@ -768,7 +830,12 @@ int _glyph(Color c, bool light) => categoryGlyphColorOn(
 /// not a flag: the widget marks the row urgent when the days until due, on
 /// the day it draws, are at or below it (a card bill within its urgent
 /// window, a reminder from its due day, a detected payment only overdue).
-Map<String, dynamic> _upcomingRow(UpcomingItem u, bool hideIncome, bool light) {
+Map<String, dynamic> _upcomingRow(
+  UpcomingItem u,
+  bool hideIncome,
+  bool light, {
+  bool look = false,
+}) {
   final transfer =
       u.kind == UpcomingKind.cardBill ||
       (u.categoryId != null && isTransferCategory(u.categoryId!));
@@ -799,6 +866,8 @@ Map<String, dynamic> _upcomingRow(UpcomingItem u, bool hideIncome, bool light) {
       UpcomingKind.reminder => 0,
       UpcomingKind.recurring => -1,
     },
+    if (look && u.kind != UpcomingKind.cardBill)
+      ...lookMark(categoryById(u.categoryId ?? '', fallbackType: u.type)),
   };
 }
 
@@ -809,8 +878,9 @@ Map<String, dynamic> _recentRow(
   FinanceProvider finance,
   Tx t,
   bool hideIncome,
-  bool light,
-) {
+  bool light, {
+  bool look = false,
+}) {
   // A linked refund is neither income nor spend: it cancels its purchase.
   final neutral =
       isTransferCategory(t.categoryId) ||
@@ -829,6 +899,7 @@ Map<String, dynamic> _recentRow(
     'unseen': t.unseen,
     'icon': t.category.iconKey,
     'color': _glyph(t.category.color, light),
+    if (look) ...lookMark(t.category),
   };
 }
 

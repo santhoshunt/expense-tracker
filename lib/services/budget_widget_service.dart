@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Brightness, ThemeMode;
+import 'package:flutter/material.dart' show Brightness, Color, ThemeMode;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../look/budget_colour.dart';
+import '../look/planets_month.dart' show worldOf;
+import '../look/widget_look.dart';
 import '../models/spend_budget.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
@@ -47,17 +50,24 @@ class BudgetWidgetService {
   Future<void> sync(FinanceProvider finance, SettingsProvider settings) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     final json = jsonEncode(
-      buildWidgetSnapshot(finance, settings, DateTime.now()),
+      buildWidgetSnapshot(
+        finance,
+        settings,
+        DateTime.now(),
+        look: widgetSkinOf(settings) != WidgetSkin.classic,
+      ),
     );
+    final look = widgetLookJson(finance, settings);
     final theme = jsonEncode(
       buildWidgetTheme(settings, await widgetBrightness(headless: headless)),
     );
-    if (json == _lastWritten && theme == _lastTheme) return;
+    if (json == _lastWritten && '$theme$look' == _lastTheme) return;
     _lastWritten = json;
-    _lastTheme = theme;
+    _lastTheme = '$theme$look';
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_dataKey, json);
     await prefs.setString(_themeKey, theme);
+    await writeWidgetLook(prefs, look);
     try {
       await _channel.invokeMethod<void>('updateBudgetWidgets');
     } on PlatformException {
@@ -165,13 +175,22 @@ Map<String, int> buildWidgetTheme(
 /// alerts on. The budget widgets and Budgets list draw from it. Amounts are
 /// pre-formatted here so the widget's ₹ symbol and Indian grouping match the
 /// app exactly; the raw numbers ride along for the native rings.
+///
+/// [look]: for the New widgets, which also draw each budget's own colour and
+/// its amount without "left" or "over", and the planet of its first category
+/// where the app's own page shows one. Classic's entries stay as they are.
 List<Map<String, dynamic>> buildWidgetSnapshot(
   FinanceProvider finance,
   SettingsProvider settings,
-  DateTime now,
-) {
+  DateTime now, {
+  bool look = false,
+}) {
   final month = DateTime(now.year, now.month);
   const tidy = fmtMoneyTidy;
+
+  // One for all but some categories has the star, as on its own page.
+  String? first(SpendBudget b) =>
+      b.mode == BudgetMode.include ? b.categoryIds.firstOrNull : null;
 
   Map<String, dynamic> entry(
     String id,
@@ -181,6 +200,8 @@ List<Map<String, dynamic>> buildWidgetSnapshot(
     String icon, {
     // A dated budget's days, shown where a monthly one names its month.
     String? period,
+    Color color = kAllBudgetColor,
+    String? category,
   }) => {
     'id': id,
     'name': name,
@@ -204,6 +225,11 @@ List<Map<String, dynamic>> buildWidgetSnapshot(
     if (period == null) 'monthKey': month.year * 12 + month.month,
     'updatedLabel': fmtDate(now),
     'updatedShort': DateFormat('d MMM').format(now),
+    if (look) ...{
+      'fill': color.toARGB32(),
+      'amountLabel': tidy((limit - spent).abs()),
+      if (category != null) 'planet': worldOf(category),
+    },
   };
 
   return [
@@ -223,6 +249,8 @@ List<Map<String, dynamic>> buildWidgetSnapshot(
           finance.budgetSpentFor(b, month),
           b.limit,
           budgetWidgetIcon(b),
+          color: budgetBlock(b),
+          category: first(b),
         ),
     // Trips until their last day: one total for their dates.
     for (final b in finance.budgets)
@@ -236,6 +264,8 @@ List<Map<String, dynamic>> buildWidgetSnapshot(
           b.limit,
           budgetWidgetIcon(b),
           period: fmtDayRange(b.range!, now),
+          color: budgetBlock(b),
+          category: first(b),
         ),
   ];
 }

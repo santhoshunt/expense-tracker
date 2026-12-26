@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A column as tall as the level the widget sets, down from the zero line. A scale, not a
+     clip: its corners stay round at every height. -->
+<scale xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/look_bar_piece"
+    android:scaleGravity="top"
+    android:scaleHeight="100%" />

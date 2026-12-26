@@ -48,7 +48,7 @@ class BudgetWidgetConfigActivity : Activity() {
             finish()
             return
         }
-        colors = WidgetTheme.read(this)
+        colors = WidgetLook.setupTheme(this)
         val current = BudgetWidgetProvider.selectionOf(this, appWidgetId)
 
         val list = LinearLayout(this).apply {

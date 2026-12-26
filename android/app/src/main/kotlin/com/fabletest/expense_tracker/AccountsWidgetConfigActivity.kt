@@ -52,7 +52,7 @@ class AccountsWidgetConfigActivity : Activity() {
             finish()
             return
         }
-        colors = WidgetTheme.read(this)
+        colors = WidgetLook.setupTheme(this)
         picked.addAll(AccountsWidgetProvider.selectionOf(this, appWidgetId))
 
         val list = LinearLayout(this).apply {

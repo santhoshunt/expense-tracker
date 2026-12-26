@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A comet over a space card: the tail, then the head and its glow. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="112dp"
+    android:height="48dp"
+    android:viewportWidth="112"
+    android:viewportHeight="48">
+    <path android:pathData="M8,39 L96,13 L97,17 L9,40 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#BF78CDFF"
+                android:endX="97"
+                android:endY="15"
+                android:startColor="#0078CDFF"
+                android:startX="8"
+                android:startY="40"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+    <path android:pathData="M97,2 a13,13 0 1,0 0.1,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="97"
+                android:centerY="15"
+                android:gradientRadius="13"
+                android:type="radial">
+                <item
+                    android:color="#CC82D2FF"
+                    android:offset="0.35" />
+                <item
+                    android:color="#0082D2FF"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M97,9.5 a5.5,5.5 0 1,0 0.1,0 Z" />
+</vector>

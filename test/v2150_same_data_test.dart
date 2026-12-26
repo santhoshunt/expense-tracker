@@ -39,6 +39,10 @@ void main() {
           RegExp(r'[a-z]+_\d{12,}(_\d+)?|"(g|manual:)?\d{13,}[-_\d]*"'),
           (m) => ids.putIfAbsent(m[0]!, () => 'id${ids.length}'),
         )
+        // A run may pass from one minute to the next.
+        .replaceAll(RegExp(r'"timeLabel":"[^"]*"'), '')
+        // The world of a category follows from its id.
+        .replaceAll(RegExp(r'"planet":\d'), '')
         .replaceAll(RegExp(r'T\d\d:\d\d:\d\d(\.\d+)?Z?'), '')
         .replaceAll(RegExp(r'"(exportedAt|timeLabel)":"[^"]*"'), '');
   }
@@ -64,7 +68,8 @@ void main() {
         jsonEncode([h.finance.exportData(), h.settings.toBackupMap()]),
       ),
       for (final k in prefs.getKeys().toList()..sort())
-        if (k != 'look_v1' && k != 'planets_burst_v1')
+        // The widgets' key says which look they wear.
+        if (k != 'look_v1' && k != 'planets_burst_v1' && k != 'widget_look_v1')
           k: plain('${prefs.get(k)}'),
     };
   }

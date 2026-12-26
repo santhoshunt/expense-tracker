@@ -131,6 +131,10 @@ object WidgetKit {
         context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
             .getString(key, null)
 
+    /** Whether anything is stored under [key]. */
+    fun has(context: Context, key: String): Boolean =
+        context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE).contains(key)
+
     /** [key]'s JSON object, or null when missing or malformed: a bad
      * snapshot shows the empty state instead of crashing the launcher. */
     fun readObject(context: Context, key: String): JSONObject? = try {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The New look's colours in the widget picker's previews. A placed widget
+     takes its colours from the app (WidgetLook.kt). -->
+<resources>
+    <color name="look_bg">#0F0F10</color>
+    <color name="look_panel">#1F1F21</color>
+    <color name="look_ink">#FBFBFA</color>
+    <color name="look_mute">#BDBDBA</color>
+    <color name="look_line">#5C5C5A</color>
+    <color name="look_out">#FF9A86</color>
+    <color name="look_income">#74DEB0</color>
+    <color name="look_main">#FBFBFA</color>
+    <color name="look_on_main">#0F0F10</color>
+</resources>

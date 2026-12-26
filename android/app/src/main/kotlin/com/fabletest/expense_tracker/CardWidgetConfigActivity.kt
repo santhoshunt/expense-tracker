@@ -49,7 +49,7 @@ class CardWidgetConfigActivity : Activity() {
             finish()
             return
         }
-        colors = WidgetTheme.read(this)
+        colors = WidgetLook.setupTheme(this)
         val current = CardCycleWidgetProvider.selectionOf(this, appWidgetId)
 
         val list = LinearLayout(this).apply {

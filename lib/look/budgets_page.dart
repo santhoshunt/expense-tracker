@@ -3,17 +3,6 @@ part of '../screens/cockpit_tabs.dart';
 // The new look's Budgets, and one budget: the monthly one, one of your own or
 // a trip. What counts and every total are Classic's.
 
-const Color _allColor = Color(0xFFA7A5FF);
-
-/// A budget's colour on its bar: its category's when it counts only some.
-Color _budgetBlock(SpendBudget b) => b.range != null
-    ? const Color(0xFF7FC0FA)
-    : b.mode == BudgetMode.include && b.categoryIds.isNotEmpty
-    ? blockColor(
-        categoryById(b.categoryIds.first, fallbackType: TxType.expense).color,
-      )
-    : _allColor;
-
 /// The payments counting toward [b] in [month], over a trip's own days, in
 /// one category when given.
 TxFilterRequest budgetRequest(
@@ -143,7 +132,7 @@ class LookBudgetsPage extends StatelessWidget {
                   what: '',
                   spent: spent,
                   limit: cap,
-                  color: _allColor,
+                  color: kAllBudgetColor,
                   onTap: () => openLookBudget(context),
                 )
               else
@@ -161,7 +150,7 @@ class LookBudgetsPage extends StatelessWidget {
                     what: _whatCounts(b),
                     spent: finance.budgetSpentFor(b, month),
                     limit: b.limit,
-                    color: _budgetBlock(b),
+                    color: budgetBlock(b),
                     onTap: () => openLookBudget(context, id: b.id),
                   ),
             ],
@@ -177,7 +166,7 @@ class LookBudgetsPage extends StatelessWidget {
                     what: _tripWhen(b, now),
                     spent: finance.budgetSpentFor(b, month),
                     limit: b.limit,
-                    color: _budgetBlock(b),
+                    color: budgetBlock(b),
                     onTap: () => openLookBudget(context, id: b.id),
                   ),
               ],
@@ -338,8 +327,8 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
     final color = over
         ? look.out
         : b == null
-        ? _allColor
-        : _budgetBlock(b);
+        ? kAllBudgetColor
+        : budgetBlock(b);
     final split = b == null
         ? finance.expenseByCategory(month)
         : finance.budgetBreakdownFor(b, month);
@@ -398,7 +387,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
     final art =
         b == null || b.mode != BudgetMode.include || b.categoryIds.isEmpty
         ? LookArt.star(limit > 0 ? limit - spent : 0)
-        : LookArt.planet(b.categoryIds.first, _budgetBlock(b));
+        : LookArt.planet(b.categoryIds.first, budgetBlock(b));
     return LookPage(
       title: past
           ? '$name, ${fmtMonth(month)}'
@@ -555,8 +544,8 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
                       color: limit > 0 && spentIn(m) > limit
                           ? look.out
                           : b == null
-                          ? _allColor
-                          : _budgetBlock(b),
+                          ? kAllBudgetColor
+                          : budgetBlock(b),
                     ),
                     figure: fmtMoneyWhole(spentIn(m)),
                     figureColor: limit > 0 && spentIn(m) > limit
@@ -611,7 +600,7 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
                 ),
                 now: finance.figuresNow,
               ),
-              bar: LookBar(share: v / most, color: _budgetBlock(b)),
+              bar: LookBar(share: v / most, color: budgetBlock(b)),
               figure: fmtMoneyWhole(v),
             ),
       ],

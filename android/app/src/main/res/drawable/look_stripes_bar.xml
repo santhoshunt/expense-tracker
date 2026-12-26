@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stripes in a grey that reads on the light card and on the dark one,
+     held off the outline so none shows past its round corners. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:bottom="2dp"
+        android:left="2dp"
+        android:right="2dp"
+        android:top="2dp">
+        <bitmap
+            android:src="@drawable/look_stripe_tile"
+            android:tileMode="repeat" />
+    </item>
+</layer-list>

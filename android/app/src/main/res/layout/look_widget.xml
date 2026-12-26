@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The card of every New widget that shows figures (LookWidgets.kt):
+     a header, up to three parts with the room shared between them, and a
+     part that takes what is left. Parts are layouts of their own, put into
+     the slots. A map takes the whole card instead. Only views a home screen
+     widget may use: a spacer is a FrameLayout, since Space and View are not
+     among them. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hw_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/look_card_edge"
+    android:clipToOutline="true">
+    <ImageView
+        android:id="@+id/lw_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/look_card" />
+    <ImageView
+        android:id="@+id/lw_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginTop="-40dp"
+        android:layout_marginEnd="-40dp"
+        android:layout_marginBottom="-40dp"
+        android:visibility="gone"
+        android:importantForAccessibility="no"
+        android:scaleType="fitCenter" />
+    <LinearLayout
+        android:id="@+id/lw_body"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="vertical"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="12dp"
+        android:visibility="gone">
+        <LinearLayout
+            android:id="@+id/lw_head"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <ImageView
+                android:id="@+id/lw_head_icon"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:layout_marginEnd="6dp"
+                android:visibility="gone"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter" />
+            <TextView
+                android:id="@+id/lw_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="#FBFBFA"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/lw_side"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="#BDBDBA"
+                android:textSize="14sp" />
+        </LinearLayout>
+        <FrameLayout
+            android:id="@+id/lw_gap1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/lw_slot1"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+        <FrameLayout
+            android:id="@+id/lw_gap2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/lw_slot2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+        <FrameLayout
+            android:id="@+id/lw_gap3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/lw_slot3"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/lw_fill"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="6dp"
+            android:layout_weight="1"
+            android:visibility="gone" />
+        <LinearLayout
+            android:id="@+id/lw_fill_down"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:visibility="gone" />
+    </LinearLayout>
+    <FrameLayout
+        android:id="@+id/lw_map"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_margin="6dp"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/lw_empty"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="3"
+        android:paddingHorizontal="16dp"
+        android:text="@string/home_widget_empty"
+        android:textColor="#BDBDBA"
+        android:textSize="14sp" />
+</FrameLayout>

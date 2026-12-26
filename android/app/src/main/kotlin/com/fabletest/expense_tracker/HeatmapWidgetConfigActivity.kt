@@ -48,7 +48,7 @@ class HeatmapWidgetConfigActivity : Activity() {
             finish()
             return
         }
-        colors = WidgetTheme.read(this)
+        colors = WidgetLook.setupTheme(this)
         val data = WidgetKit.readObject(this, HomeWidgets.DATA_KEY)
         val block = data?.optJSONObject("heatmap")
         // A choice no longer offered shows as All spending, as the widget.

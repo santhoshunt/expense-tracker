@@ -51,14 +51,24 @@ ThemeData buildLookTheme({
     space,
   )] ??= _build(
     brightness,
-    LookColors.resolve(
-      brightness,
-      palette: palette,
-      accent: accent == palette.colors.accent ? null : accent,
-      space: space,
-    ),
+    lookColorsFor(brightness, accent: accent, palette: palette, space: space),
   );
 }
+
+/// The new look's colours for the theme settings, which its home screen
+/// widgets wear too: the dark theme's own accent leaves the main colour in
+/// ink.
+LookColors lookColorsFor(
+  Brightness brightness, {
+  required Color accent,
+  AppPalette palette = AppPalette.standard,
+  bool space = false,
+}) => LookColors.resolve(
+  brightness,
+  palette: palette,
+  accent: accent == palette.colors.accent ? null : accent,
+  space: space,
+);
 
 ThemeData _build(Brightness brightness, LookColors look) {
   final dark = brightness == Brightness.dark;

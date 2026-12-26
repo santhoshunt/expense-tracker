@@ -6,6 +6,7 @@ import 'package:intl/intl.dart' show NumberFormat;
 import 'package:provider/provider.dart';
 
 import '../look/block_rows.dart';
+import '../look/budget_colour.dart';
 import '../look/day_page.dart';
 import '../look/every_bill.dart';
 import '../look/look_colors.dart';

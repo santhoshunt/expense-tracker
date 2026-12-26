@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A day's star, as large as the level the widget sets. -->
+<scale xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/look_glow_disc"
+    android:scaleGravity="center"
+    android:scaleHeight="100%"
+    android:scaleWidth="100%" />

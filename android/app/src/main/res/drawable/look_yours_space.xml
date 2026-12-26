@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A block that is yours to spend, in space. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#14182A" />
+            <corners android:radius="8dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:centerX="1"
+                android:centerY="0"
+                android:endColor="#004664FF"
+                android:gradientRadius="150dp"
+                android:startColor="#6B4664FF"
+                android:type="radial" />
+            <stroke
+                android:width="1.5dp"
+                android:color="#99829BFF" />
+            <corners android:radius="8dp" />
+        </shape>
+    </item>
+</layer-list>

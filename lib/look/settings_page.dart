@@ -162,6 +162,21 @@ extension on _AppearancePage {
           ],
         ),
         LookSection(
+          title: 'Widgets',
+          children: [
+            LookChoices([
+              for (final c in WidgetChoice.values)
+                LookChip(
+                  c.label,
+                  on: c == settings.widgetChoice,
+                  onTap: () =>
+                      context.read<SettingsProvider>().setWidgetChoice(c),
+                ),
+            ]),
+            LookNote(_widgetsLine(settings.widgetChoice)),
+          ],
+        ),
+        LookSection(
           title: 'Planets in 3D',
           children: [
             const LookNote(

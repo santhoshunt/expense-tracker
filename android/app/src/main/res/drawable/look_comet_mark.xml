@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A row's comet in the space widgets. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <gradient
+        android:centerColor="#8C78CDFF"
+        android:endColor="#0078CDFF"
+        android:gradientRadius="50%p"
+        android:startColor="#FFFFFFFF"
+        android:type="radial" />
+</shape>

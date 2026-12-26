@@ -78,6 +78,17 @@ enum AppLook {
   const AppLook(this.label);
 }
 
+/// What the home screen widgets draw: the app's own look, or one of the two
+/// whatever the app shows. Classic always has Classic widgets.
+enum WidgetChoice {
+  app('Same as the app'),
+  map('Money map'),
+  space('Planets');
+
+  final String label;
+  const WidgetChoice(this.label);
+}
+
 /// The theme settings, read before the provider loads
 /// ([SettingsProvider.startTheme]).
 typedef StartTheme = ({
@@ -117,6 +128,7 @@ class SettingsProvider extends ChangeNotifier {
   static const _kTiltGlow = 'tilt_glow_v1';
   static const _kLook = 'look_v1';
   static const _kLookNote = 'look_note_v1';
+  static const _kWidgetChoice = 'widget_choice_v1';
   static const _kPlanetsBurst = 'planets_burst_v1';
   static const _kPlanetsBurstOn = 'planets_burst_on_v1';
   static const _kPlanetsRest = 'planets_rest_v1';
@@ -182,6 +194,7 @@ class SettingsProvider extends ChangeNotifier {
   bool _tiltGlow = true;
   AppLook _look = _unsetLook;
   bool _lookNote = false;
+  WidgetChoice _widgetChoice = WidgetChoice.app;
   bool _planetsOpen = false;
   String? _planetsBurstMonth;
   bool _planetsBurst = true;
@@ -280,6 +293,10 @@ class SettingsProvider extends ChangeNotifier {
   /// The app had run before the new look became the default, and its owner
   /// has not picked a look since: the month map says so, once.
   bool get lookNote => _lookNote;
+
+  /// What the home screen widgets draw. Per device, like the look: backups
+  /// leave it out.
+  WidgetChoice get widgetChoice => _widgetChoice;
 
   /// Every look but Classic: what a page asks before it draws the new way.
   bool get isNewLook => _look != AppLook.classic;
@@ -516,6 +533,12 @@ class SettingsProvider extends ChangeNotifier {
         await _persistPref(_kLookNote, (p) => p.setBool(_kLookNote, _lookNote));
       }
     }
+    _widgetChoice = tryRead(
+      () =>
+          WidgetChoice.values.asNameMap()[prefs.getString(_kWidgetChoice)] ??
+          WidgetChoice.app,
+      WidgetChoice.app,
+    );
     _planetsBurstMonth = tryRead(() => prefs.getString(_kPlanetsBurst), null);
     _planetsBurst = tryRead(
       () => prefs.getBool(_kPlanetsBurstOn) ?? true,
@@ -1164,6 +1187,16 @@ class SettingsProvider extends ChangeNotifier {
     _planetsOpen = false;
     if (changed) notifyListeners();
     await _persistPref(_kLook, (p) => p.setString(_kLook, look.name));
+  }
+
+  Future<void> setWidgetChoice(WidgetChoice choice) async {
+    if (choice == _widgetChoice) return;
+    _widgetChoice = choice;
+    notifyListeners();
+    await _persistPref(
+      _kWidgetChoice,
+      (p) => p.setString(_kWidgetChoice, choice.name),
+    );
   }
 
   /// Shows the planets or the map on the first tab. Classic has neither.

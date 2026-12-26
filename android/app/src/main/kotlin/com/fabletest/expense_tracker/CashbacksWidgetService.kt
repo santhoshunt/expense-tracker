@@ -19,7 +19,12 @@ class CashbacksWidgetService : RemoteViewsService() {
      * ("cashbacks://widget/7", set by the Cashbacks builder in
      * [HomeWidgets]); the rows need it for the widget's width. */
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
-        CashbacksRows(applicationContext, intent.data?.lastPathSegment?.toIntOrNull())
+        CashbacksRows(
+            applicationContext,
+            intent.data?.lastPathSegment?.toIntOrNull(),
+            // The host names the look the list was made for.
+            intent.data?.host == "look",
+        )
 }
 
 /** One row per credit card that earned rewards in a cycle still running,
@@ -28,13 +33,20 @@ class CashbacksWidgetService : RemoteViewsService() {
  * the widget's size changed; the rows, the theme and the width are read
  * again then. No exception may leave a callback: the system hands it to
  * the app's crash handler, which ends the app's process. */
-private class CashbacksRows(private val context: Context, private val widgetId: Int?) :
-    RemoteViewsService.RemoteViewsFactory {
+private class CashbacksRows(
+    private val context: Context,
+    private val widgetId: Int?,
+    private val new: Boolean,
+) : RemoteViewsService.RemoteViewsFactory {
     private var rows: List<JSONObject> = emptyList()
     private var theme = WidgetTheme(null)
 
     /** How wide a row is, in dp; null while the widget's width is unknown. */
     private var rowDp: Int? = null
+
+    /** How high the widget is in portrait, in dp; null while unknown. Only
+     * the New rows use it. */
+    private var highDp: Int? = null
 
     /** Nothing: the system calls [onDataSetChanged] before it first asks
      * for the count, and off the main thread, which this runs on. */
@@ -47,9 +59,11 @@ private class CashbacksRows(private val context: Context, private val widgetId: 
             ).orEmpty()
             val readTheme = WidgetTheme.read(context)
             val readRowDp = rowWidthDp()
+            val readHighDp = option(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
             rows = read
             theme = readTheme
             rowDp = readRowDp
+            highDp = readHighDp
         } catch (_: Exception) {
             // The rows from before stay until the next change.
         }
@@ -59,12 +73,13 @@ private class CashbacksRows(private val context: Context, private val widgetId: 
      * list's 16dp at each side in home_widget_cashbacks (start padding, and
      * end margin plus padding, the scrollbar drawn over the latter); null
      * without the widget's id or before the launcher has reported a width. */
-    private fun rowWidthDp(): Int? {
-        val id = widgetId ?: return null
-        val width = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
-            ?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
-        return if (width > 0) width - 2 * 16 else null
-    }
+    private fun rowWidthDp(): Int? =
+        option(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)?.let { it - 2 * 16 }
+
+    /** A size the launcher reported for this widget, if it has. */
+    private fun option(key: String): Int? = widgetId?.let {
+        AppWidgetManager.getInstance(context).getAppWidgetOptions(it)?.getInt(key, 0)
+    }?.takeIf { it > 0 }
 
     override fun onDestroy() {
         rows = emptyList()
@@ -85,6 +100,9 @@ private class CashbacksRows(private val context: Context, private val widgetId: 
     }
 
     private fun filled(row: JSONObject): RemoteViews {
+        if (new) return LookWidgets.cashbackRow(
+            context, WidgetLook.read(context), row, rowDp, highDp, rows.size
+        )
         val till = HomeWidgets.cashbackTill(row)
         val figure = row.optString("figure")
         // Only the name gives way, so the "till" part goes where the name
@@ -115,7 +133,10 @@ private class CashbacksRows(private val context: Context, private val widgetId: 
      * system's "Loading…" line while a row is fetched. */
     override fun getLoadingView(): RemoteViews = blank()
 
-    private fun blank() = RemoteViews(context.packageName, R.layout.home_widget_cashbacks_row)
+    private fun blank() = RemoteViews(
+        context.packageName,
+        if (new) R.layout.look_list_row else R.layout.home_widget_cashbacks_row
+    )
 
     override fun getViewTypeCount(): Int = 1
 

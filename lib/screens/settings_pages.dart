@@ -76,6 +76,17 @@ const String _looksNote =
     'it cost. Space has the same pages under a night sky, each category a '
     'planet, always dark. Classic opens on its dashboard.';
 
+String _widgetsLine(WidgetChoice c) => switch (c) {
+  WidgetChoice.app => 'Home screen widgets follow the look above.',
+  WidgetChoice.map => 'Home screen widgets are a money map in Map and Space.',
+  WidgetChoice.space => 'Home screen widgets are planets in Map and Space.',
+};
+
+/// In place of that choice in Classic, whose widgets are its own.
+const String _classicWidgets =
+    'Home screen widgets are Classic too. In Map and Space you can choose '
+    'between a money map and planets.';
+
 /// In place of the two theme choices while they change nothing.
 const String _spaceIsDark =
     'Space is always dark. Your theme is kept for the other looks.';
@@ -314,6 +325,10 @@ class _AppearancePage extends StatelessWidget {
               ),
           ],
         ),
+        const SizedBox(height: 24),
+        Text('Widgets', style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 4),
+        Text(_classicWidgets, style: Theme.of(context).textTheme.bodySmall),
         const SizedBox(height: 24),
         _PageHeading(
           label: Text('Theme', style: Theme.of(context).textTheme.titleMedium),

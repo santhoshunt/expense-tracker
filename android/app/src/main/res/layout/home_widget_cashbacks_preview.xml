@@ -1,160 +1,169 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Widget picker preview for Cashbacks: sample cards and figures only,
-     as plain rows (the picker cannot fill a list). The 4dp before each
-     "till" part stands for the space the widget's own text starts with. -->
+<!-- Widget picker preview for Cashbacks: invented figures only. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
-
     <ImageView
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:importantForAccessibility="no"
         android:scaleType="fitXY"
-        android:src="@drawable/budget_widget_bg"
-        android:tint="#262A3A" />
-
+        android:src="@drawable/look_card"
+        android:tint="@color/look_bg" />
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="top"
         android:orientation="vertical"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="10dp">
-
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="12dp">
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="@string/home_widget_cashbacks_label"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp"
+                android:text="Cashbacks"
+                android:textColor="@color/look_ink"
+                android:textSize="15sp"
                 android:textStyle="bold" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="≈ ₹1,236"
-                android:textColor="#50D1AA"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:text="≈ ₹412"
+                android:textColor="@color/look_income"
+                android:textSize="14sp" />
         </LinearLayout>
-
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:minHeight="26dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
                 android:text="Shopping card"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp" />
-
+                android:textColor="@color/look_ink"
+                android:textSize="15sp" />
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
                 android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="· till 20 Nov"
-                android:textColor="#B4C0C8"
-                android:textSize="13sp" />
-
+                android:text="till 8 Jan"
+                android:textColor="@color/look_mute"
+                android:textSize="14sp" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="₹812"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp"
+                android:text="₹214"
+                android:textColor="@color/look_ink"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:minHeight="26dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
                 android:text="Travel card"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp" />
-
+                android:textColor="@color/look_ink"
+                android:textSize="15sp" />
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
                 android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="· till 28 Nov"
-                android:textColor="#B4C0C8"
-                android:textSize="13sp" />
-
+                android:text="till 31 Dec"
+                android:textColor="@color/look_mute"
+                android:textSize="14sp" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="₹424"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp"
+                android:text="₹198"
+                android:textColor="@color/look_ink"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:minHeight="26dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="Fuel card"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp" />
-
+                android:text="Dining card"
+                android:textColor="@color/look_ink"
+                android:textSize="15sp" />
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
                 android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="· till 5 Dec"
-                android:textColor="#B4C0C8"
-                android:textSize="13sp" />
-
+                android:text="till 12 Jan"
+                android:textColor="@color/look_mute"
+                android:textSize="14sp" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="1,240 points"
-                android:textColor="#FFFFFF"
-                android:textSize="13sp"
+                android:text="40 points"
+                android:textColor="@color/look_ink"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
     </LinearLayout>
 </FrameLayout>
