@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../look/account_block.dart';
-import '../look/block_rows.dart';
 import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/look_sheets.dart' show payWords;
@@ -115,8 +114,13 @@ class _AccountsScreenState extends State<AccountsScreen> {
 
   late final PageController _pageCtrl = PageController();
 
-  /// The new look's parts of the page, for links to one kind of account.
-  final Map<AccountType, GlobalKey> _sections = {};
+  /// The one kind of account the new look's page shows; null for all.
+  AccountType? _kind;
+  final _accountsScroll = ScrollController();
+  final Map<AccountType?, GlobalKey> _kindChips = {};
+
+  /// setState for the new look's half of this State (accounts_page.dart).
+  void _update(VoidCallback change) => setState(change);
 
   @override
   void initState() {
@@ -127,7 +131,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
       this,
       showType: (t) => WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && isNewLook(context)) {
-          _showSection(t);
+          _openKind(t);
         } else if (mounted && _pageCtrl.hasClients) {
           _pageCtrl.jumpToPage(_pageOf(t));
         }
@@ -203,6 +207,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
     AppNav.instance.detachAccounts(this);
     AppNav.instance.pageMenu.detach(this);
     _pageCtrl.dispose();
+    _accountsScroll.dispose();
     super.dispose();
   }
 

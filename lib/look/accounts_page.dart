@@ -1,6 +1,6 @@
 part of '../screens/accounts_screen.dart';
 
-// The new look's Accounts: the map of accounts, one account's page, its Edit
+// The new look's Accounts: a list of them by kind, one account's page, its Edit
 // page and the kinds a new account can be. Every figure and every change is
 // Classic's own code.
 
@@ -49,78 +49,98 @@ String _paymentCount(int n) => '$n payment${n == 1 ? '' : 's'}';
 String? _notCounted(FinanceProvider finance, Account a) =>
     finance.isOrphanedAccount(a) ? 'Not counted. No payments use it' : null;
 
-/// One block of the map of accounts: striped, yours to spend; solid, owed; a
-/// plain panel for a card that owes nothing or whose figure is not known, and
-/// for an account that is not counted.
-LookTile _blockOf(
-  FinanceProvider finance,
-  Account a,
-  void Function(Account a) onTap,
-) {
+/// The kinds the page lists its accounts under, in Classic's order.
+const List<(AccountType, String)> _kinds = [
+  (AccountType.cash, 'Cash'),
+  (AccountType.bank, 'Banks'),
+  (AccountType.creditCard, 'Cards'),
+  (AccountType.savings, 'Savings'),
+  (AccountType.wallet, 'Wallets'),
+];
+
+/// The kind [t] is listed under: debit cards are with the cards.
+AccountType _kindOf(AccountType t) =>
+    t == AccountType.debitCard ? AccountType.creditCard : t;
+
+/// One account of the list: its icon, its name, what to know about it, and
+/// its figure, red for money you owe.
+Widget _accountLine(BuildContext context, FinanceProvider finance, Account a) {
+  final look = LookColors.of(context);
+  final linked = finance.linkedAccountOf(a);
   final notCounted = _notCounted(finance, a);
   final block = accountBlock(finance, a);
-  final figure = block.figure;
-  final striped = block.fill == AccountFill.yours;
+  final owed = a.isCard ? finance.cardDue(a) : null;
+  final goal = a.type == AccountType.savings ? a.goalAmount ?? 0 : 0.0;
+  final balance = finance.accountBalance(a);
+  final spent = a.isDebitCard && linked != null;
   final String sub;
-  if (a.isCard) {
-    final owed = finance.cardDue(a);
-    final credit = owed != null && owed < -0.005;
-    sub = notCounted ?? (credit ? 'Credit balance' : _cardWhen(a, owed) ?? '');
+  if (spent) {
+    sub =
+        'Draws from ${linked.displayName}. '
+        '${notCounted ?? 'Spent this month'}';
+  } else if (notCounted != null) {
+    sub = notCounted;
+  } else if (a.isCard) {
+    sub = owed != null && owed < -0.005
+        ? 'Credit balance'
+        : _cardWhen(a, owed) ?? '';
+  } else if (a.isDebitCard) {
+    sub = 'Not linked to a bank';
+  } else if (a.type == AccountType.savings) {
+    sub = goal > 0
+        ? '${fmtMoneyTidy(balance)} of ${fmtMoneyTidy(goal)}'
+        : a.typeLabel;
+  } else if (a.isWallet) {
+    final points = a.pointsOf(balance);
+    sub = points == null ? '' : fmtPoints(points);
   } else {
     sub =
-        notCounted ??
-        (a.isDebitCard
-            ? 'Not linked to a bank'
-            : a.isCash &&
-                  finance.cashBalanceCount >= 2 &&
-                  finance.defaultCashAccount?.id == a.id
-            ? 'ATM cash goes here'
-            : '');
+        a.isCash &&
+            finance.cashBalanceCount >= 2 &&
+            finance.defaultCashAccount?.id == a.id
+        ? 'ATM cash goes here'
+        : '';
   }
-  final owes = block.fill == AccountFill.owed;
-  return (
+  return LookMoneyLine(
     key: ValueKey('account-${a.id}'),
-    name: a.displayName,
-    figure: figure,
+    leading: Icon(a.icon, color: look.mute),
+    title: a.displayName,
     sub: sub,
-    weight: block.weight,
-    color: owes ? _owedColor : null,
-    planet: null,
-    striped: striped,
-    spoken: [
-      a.displayName,
-      owes ? 'you owe $figure' : figure,
-      if (sub.isNotEmpty) sub,
-    ].join(', '),
-    onTap: () => onTap(a),
+    bar: goal > 0 ? LookBar(share: balance / goal, color: _savingsColor) : null,
+    figure: spent
+        ? fmtMoneyTidy(finance.accountSpentThisMonth(a))
+        : a.isWallet || a.type == AccountType.savings
+        ? fmtMoneyTidy(balance)
+        : block.figure,
+    figureColor: block.fill == AccountFill.owed ? look.out : null,
+    onTap: () => showLookAccount(context, a.id),
   );
 }
 
 extension _AccountsPage on _AccountsScreenState {
   Widget _accountsPage(FinanceProvider finance) {
-    final look = LookColors.of(context);
     final open = finance.openAccounts;
-    List<Account> only(bool Function(Account a) test) => [
-      for (final a in open)
-        if (test(a)) a,
+    final of = <AccountType, List<Account>>{};
+    for (final a in open) {
+      (of[_kindOf(a.type)] ??= []).add(a);
+    }
+    // Credit cards, then debit cards.
+    final cards = of[AccountType.creditCard];
+    if (cards != null) {
+      of[AccountType.creditCard] = [
+        ...cards.where((a) => a.isCard),
+        ...cards.where((a) => !a.isCard),
+      ];
+    }
+    final kinds = [
+      for (final k in _kinds)
+        if (of.containsKey(k.$1)) k,
     ];
-    bool linked(Account a) => finance.linkedAccountOf(a) != null;
-    final cash = only((a) => a.isCash);
-    // Everything in the balance, on one map.
-    final mapped = [
-      ...only((a) => a.type == AccountType.bank),
-      ...only((a) => a.isDebitCard && !linked(a)),
-      ...cash,
-      ...only((a) => a.isCard),
-    ];
-    final debit = only((a) => a.isDebitCard && linked(a));
-    final savings = only((a) => a.type == AccountType.savings);
-    final wallets = only((a) => a.isWallet);
+    // Its last account may have gone.
+    if (!of.containsKey(_kind)) _kind = null;
+    final only = _kind;
     final closed = finance.closedAccounts;
     final net = asShown(finance.netWorth, fmtMoneyTidy);
-    void show(Account a) => showLookAccount(context, a.id);
-    Widget keyed(AccountType type, Widget child) =>
-        KeyedSubtree(key: _sections[type] ??= GlobalKey(), child: child);
 
     return ColoredBox(
       // The page round it has the sky.
@@ -141,6 +161,7 @@ extension _AccountsPage on _AccountsScreenState {
           ),
           Expanded(
             child: SingleChildScrollView(
+              controller: _accountsScroll,
               padding: const EdgeInsets.only(bottom: 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -155,101 +176,51 @@ extension _AccountsPage on _AccountsScreenState {
                         bad: net < 0,
                         sub: 'in banks and cash, less cards',
                       ),
-                    const SizedBox(height: 14),
-                    keyed(
-                      AccountType.bank,
-                      LookBlocks([
-                        for (final a in mapped) _blockOf(finance, a, show),
-                      ]),
-                    ),
-                    if (debit.isNotEmpty)
-                      keyed(
-                        AccountType.debitCard,
-                        LookSection(
-                          title: 'Debit cards',
+                    if (kinds.length > 1)
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(
+                          kLookSide,
+                          12,
+                          kLookSide,
+                          0,
+                        ),
+                        child: Row(
+                          spacing: 6,
                           children: [
-                            for (final a in debit)
-                              LookMoneyLine(
-                                title: a.displayName,
-                                sub: [
-                                  'Draws from '
-                                      '${finance.linkedAccountOf(a)!.displayName}',
-                                  _notCounted(finance, a) ?? 'Spent this month',
-                                ].join('. '),
-                                figure: fmtMoneyTidy(
-                                  finance.accountSpentThisMonth(a),
-                                ),
-                                onTap: () => show(a),
+                            for (final (type, name) in [
+                              (null, 'All'),
+                              ...kinds,
+                            ])
+                              LookChip(
+                                key: _kindChips[type] ??= GlobalKey(),
+                                name,
+                                on: type == only,
+                                onTap: () => _showKind(type),
                               ),
                           ],
                         ),
                       ),
-                    if (savings.isNotEmpty)
-                      keyed(
-                        AccountType.savings,
+                    for (final (type, name) in kinds)
+                      if (only == null || only == type)
                         LookSection(
-                          title: 'Savings',
-                          trailing: fmtMoneyTidy(finance.savingsBalanceTotal),
+                          key: ValueKey('accounts-${type.name}'),
+                          title: name,
+                          trailing: _kindTotal(finance, type, of[type]!),
                           children: [
-                            for (final a in savings)
-                              LookMoneyLine(
-                                leading: Icon(a.icon, color: look.mute),
-                                title: a.displayName,
-                                sub:
-                                    _notCounted(finance, a) ??
-                                    switch (a.goalAmount) {
-                                      final goal? when goal > 0 =>
-                                        '${fmtMoneyTidy(finance.accountBalance(a))}'
-                                            ' of ${fmtMoneyTidy(goal)}',
-                                      _ => a.typeLabel,
-                                    },
-                                bar: switch (a.goalAmount) {
-                                  final goal? when goal > 0 => LookBar(
-                                    share: finance.accountBalance(a) / goal,
-                                    color: _savingsColor,
-                                  ),
-                                  _ => null,
-                                },
-                                figure: fmtMoneyTidy(finance.accountBalance(a)),
-                                onTap: () => show(a),
+                            if (type == AccountType.wallet)
+                              ..._walletLines(finance, of[type]!)
+                            else
+                              for (final a in of[type]!)
+                                _accountLine(context, finance, a),
+                            if (type == AccountType.cash)
+                              LookLine(
+                                title: 'Count cash',
+                                opens: true,
+                                onTap: () => showCountCashDialog(context),
                               ),
                           ],
                         ),
-                      ),
-                    if (wallets.isNotEmpty)
-                      keyed(
-                        AccountType.wallet,
-                        LookSection(
-                          title: 'Wallets',
-                          trailing: 'not in the balance',
-                          children: [
-                            for (final (service, group)
-                                in _AccountsScreenState._walletsByService(
-                                  wallets,
-                                )) ...[
-                              if (group.length > 1)
-                                LookNote(
-                                  '$service, ${fmtMoneyTidy(group.fold(0.0, (s, a) => s + finance.accountBalance(a)))} in all',
-                                ),
-                              for (final a in group)
-                                LookMoneyLine(
-                                  leading: Icon(a.icon, color: look.mute),
-                                  title: a.displayName,
-                                  sub: switch (a.pointsOf(
-                                    finance.accountBalance(a),
-                                  )) {
-                                    final points? => fmtPoints(points),
-                                    null => '',
-                                  },
-                                  figure: fmtMoneyTidy(
-                                    finance.accountBalance(a),
-                                  ),
-                                  onTap: () => show(a),
-                                ),
-                            ],
-                          ],
-                        ),
-                      ),
                     LookSection(
                       children: [
                         LookLine(
@@ -264,15 +235,6 @@ extension _AccountsPage on _AccountsScreenState {
                           onTap: () =>
                               showBalanceBreakdownSheet(context, finance),
                         ),
-                        if (cash.isNotEmpty)
-                          LookLine(
-                            title: 'Count cash',
-                            sub:
-                                '${fmtMoneyTidy(finance.cashBalanceTotal)} in '
-                                'hand, says the app',
-                            opens: true,
-                            onTap: () => showCountCashDialog(context),
-                          ),
                       ],
                     ),
                   ],
@@ -288,15 +250,6 @@ extension _AccountsPage on _AccountsScreenState {
                               builder: (_) => const _ClosedAccountsPage(),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  if (open.isNotEmpty)
-                    LookSection(
-                      children: [
-                        LookNote(
-                          '${look.isSpace ? 'Blue' : 'Striped'} is yours to '
-                          'spend. Solid is money you owe.',
                         ),
                       ],
                     ),
@@ -334,15 +287,63 @@ extension _AccountsPage on _AccountsScreenState {
     ),
   ];
 
-  /// A link to one kind of account: its part of the page in view.
-  void _showSection(AccountType? type) {
-    final ctx =
-        _sections[switch (type) {
-              AccountType.cash || AccountType.creditCard => AccountType.bank,
-              _ => type,
-            }]
-            ?.currentContext;
-    if (ctx != null) Scrollable.ensureVisible(ctx);
+  /// What a kind's accounts come to, as its heading says it.
+  String _kindTotal(
+    FinanceProvider finance,
+    AccountType type,
+    List<Account> accounts,
+  ) {
+    switch (type) {
+      case AccountType.creditCard || AccountType.debitCard:
+        final owed = finance.cardOutstandingTotal;
+        final credit = finance.cardCreditTotal;
+        return owed > 0.005
+            ? '${fmtMoneyTidy(owed)} to pay'
+            : credit > 0.005
+            ? '${fmtMoneyTidy(credit)} in credit'
+            : '';
+      case AccountType.wallet:
+        return '${fmtMoneyTidy(finance.walletBalanceTotal)}, not in the balance';
+      case AccountType.bank || AccountType.cash || AccountType.savings:
+        return fmtMoneyTidy(
+          accounts
+              .where((a) => !finance.isOrphanedAccount(a))
+              .fold(0.0, (s, a) => s + finance.accountBalance(a)),
+        );
+    }
+  }
+
+  /// Wallets by the service they are for, with what a service's come to.
+  List<Widget> _walletLines(FinanceProvider finance, List<Account> wallets) => [
+    for (final (service, group) in _AccountsScreenState._walletsByService(
+      wallets,
+    )) ...[
+      if (group.length > 1)
+        LookNote(
+          '$service, '
+          '${fmtMoneyTidy(group.fold(0.0, (s, a) => s + finance.accountBalance(a)))}'
+          ' in all',
+        ),
+      for (final a in group) _accountLine(context, finance, a),
+    ],
+  ];
+
+  /// Only one kind of account, or all of them.
+  void _showKind(AccountType? type) =>
+      _update(() => _kind = type == null ? null : _kindOf(type));
+
+  /// [_showKind] for a link from elsewhere: the page from its top, with the
+  /// kind's button in view.
+  void _openKind(AccountType? type) {
+    _showKind(type);
+    if (_accountsScroll.hasClients) _accountsScroll.jumpTo(0);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final chip = _kindChips[_kind]?.currentContext;
+      final box = chip?.findRenderObject();
+      if (chip == null || box == null) return;
+      // Its own row alone: the page stays at its top.
+      Scrollable.of(chip).position.ensureVisible(box, alignment: 0.5);
+    });
   }
 }
 

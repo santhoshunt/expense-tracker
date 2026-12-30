@@ -1759,17 +1759,6 @@ void main() {
         }
       }
 
-      await tap(tester, find.text('Accounts').last);
-      falls([
-        for (final n in [
-          'Test Main',
-          'Test Blue',
-          'Test Nest',
-          'Test Red',
-          'Test Purse',
-        ])
-          find.byKey(ValueKey('account-${named(n).id}')),
-      ]);
       goCockpitSubscriptions(home(tester));
       await settle(tester);
       falls([
@@ -1780,6 +1769,119 @@ void main() {
   });
 
   group('Accounts', () {
+    testWidgets('every account stands under its kind, and a button shows one '
+        'kind alone', (tester) async {
+      await pumpHome(
+        tester,
+        size: const Size(390, 3000),
+        seed: () async {
+          for (final (name, type, amount) in [
+            ('Test Purse', AccountType.cash, 500.0),
+            ('Test Main', AccountType.bank, 9000.0),
+            ('Test Blue', AccountType.bank, 4000.0),
+            ('Test Red', AccountType.creditCard, 1200.0),
+            ('Test Debit', AccountType.debitCard, 0.0),
+            ('Test Gold', AccountType.savings, 60000.0),
+            ('Test Pay', AccountType.wallet, 640.0),
+          ]) {
+            final id = await finance.addAccount(
+              name: name,
+              type: type,
+              creditLimit: type == AccountType.creditCard ? 50000 : null,
+            );
+            if (amount > 0) await finance.setManualBalance(id, amount);
+          }
+        },
+      );
+      await tap(tester, find.text('Accounts').last);
+      Finder part(String kind) => find.byKey(ValueKey('accounts-$kind'));
+      Finder at(String name) =>
+          find.byKey(ValueKey('account-${named(name).id}'));
+      const under = {
+        'cash': ['Test Purse'],
+        'bank': ['Test Main', 'Test Blue'],
+        'creditCard': ['Test Red', 'Test Debit'],
+        'savings': ['Test Gold'],
+        'wallet': ['Test Pay'],
+      };
+      var last = 0.0;
+      for (final MapEntry(key: kind, value: names) in under.entries) {
+        final top = tester.getTopLeft(part(kind)).dy;
+        expect(top, greaterThan(last), reason: kind);
+        last = top;
+        for (final n in names) {
+          expect(
+            find.descendant(of: part(kind), matching: at(n)),
+            findsOneWidget,
+            reason: n,
+          );
+        }
+      }
+      Finder says(String kind, String words) =>
+          find.descendant(of: part(kind), matching: find.text(words));
+      expect(says('bank', '₹13,000'), findsOneWidget);
+      expect(says('creditCard', '₹1,200 to pay'), findsOneWidget);
+      expect(says('cash', 'Count cash'), findsOneWidget);
+
+      await tap(tester, find.widgetWithText(LookChip, 'Cards'));
+      expect(part('creditCard'), findsOneWidget);
+      for (final kind in ['cash', 'bank', 'savings', 'wallet']) {
+        expect(part(kind), findsNothing, reason: kind);
+      }
+      // A link from elsewhere shows its kind; a debit card is with the cards.
+      AppNav.instance.openAccounts(home(tester), type: AccountType.bank);
+      await settle(tester);
+      expect(part('bank'), findsOneWidget);
+      expect(part('creditCard'), findsNothing);
+      await tap(tester, at('Test Blue'));
+      expect(find.byType(LookAccountPage), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await settle(tester);
+      expect(part('bank'), findsOneWidget);
+      await tap(tester, find.widgetWithText(LookChip, 'All'));
+      expect(says('wallet', '₹640, not in the balance'), findsOneWidget);
+
+      // The kind shown goes with its last account.
+      await tap(tester, find.widgetWithText(LookChip, 'Savings'));
+      await tester.runAsync(() => finance.closeAccount(named('Test Gold').id));
+      await settle(tester);
+      expect(part('bank'), findsOneWidget);
+      await tester.runAsync(() => finance.reopenAccount(named('Test Gold').id));
+      await settle(tester);
+      expect(part('bank'), findsOneWidget);
+      expect(part('savings'), findsOneWidget);
+    });
+
+    testWidgets('a link to one kind opens at its top, a widget at them all', (
+      tester,
+    ) async {
+      await pumpHome(
+        tester,
+        size: const Size(360, 700),
+        seed: () async {
+          await accounts();
+          for (var i = 0; i < 12; i++) {
+            await finance.addAccount(
+              name: 'Test RD $i',
+              type: AccountType.savings,
+            );
+          }
+        },
+      );
+      await tap(tester, find.text('Accounts').last);
+      await reach(tester, find.text('How the balance adds up'));
+      AppNav.instance.openAccounts(home(tester), type: AccountType.savings);
+      await settle(tester);
+      expect(find.text('Test RD 0').hitTestable(), findsOneWidget);
+      expect(
+        find.widgetWithText(LookChip, 'Savings').hitTestable(),
+        findsOneWidget,
+      );
+      LaunchActions.instance.pending.value = LaunchAction.openAccounts;
+      await settle(tester);
+      expect(find.byKey(const ValueKey('accounts-bank')), findsOneWidget);
+    });
+
     testWidgets('an account with no payments left says so in every kind', (
       tester,
     ) async {
@@ -1817,23 +1919,17 @@ void main() {
       );
       await tap(tester, find.text('Accounts').last);
       expect(finance.savingsBalanceTotal, 0);
-      expect(
-        said('Test Card, ₹4,000, Not counted. No payments use it'),
-        findsOneWidget,
-      );
       expect(find.text('Not counted. No payments use it'), findsNWidgets(3));
+      // It is in no total, so the figure is not red and not in the heading.
+      final card = tester.widget<LookMoneyLine>(
+        find.byKey(ValueKey('account-${named('Test Card').id}')),
+      );
+      expect(card.figure, '₹4,000');
+      expect(card.figureColor, isNull);
+      expect(find.textContaining('to pay'), findsNothing);
       expect(
         find.text('Draws from Test Bank. Not counted. No payments use it'),
         findsOneWidget,
-      );
-      // After a counted one with nothing in it.
-      final blocks = [
-        for (final e in find.byType(LookBlock).evaluate())
-          (e.widget as LookBlock).label,
-      ];
-      expect(
-        blocks.indexWhere((l) => l.startsWith('Test Old')),
-        greaterThan(blocks.indexWhere((l) => l.startsWith('Test Tin'))),
       );
       goBills(home(tester));
       await settle(tester);
@@ -1922,10 +2018,20 @@ void main() {
       );
       await tap(tester, find.text('Accounts').last);
       expect(find.text(fmtMoneyTidy(finance.netWorth)), findsOneWidget);
-      expect(
-        said('Test Card, you owe ₹4,000, Due ${fmtCountIn(inDays(3))}'),
-        findsOneWidget,
+      final card = tester.widget<LookMoneyLine>(
+        find.byKey(ValueKey('account-${named('Test Card').id}')),
       );
+      expect(card.figure, '₹4,000');
+      final due = inDays(3);
+      expect(
+        card.sub,
+        'Due ${due.year == DateTime.now().year ? fmtCountIn(due) : fmtDate(due)}',
+      );
+      expect(
+        card.figureColor,
+        LookColors.of(tester.element(find.text('Cards').first)).out,
+      );
+      expect(find.text('₹4,000 to pay'), findsOneWidget);
       await reach(tester, find.text('You are owed ₹1,450 in all'));
       expect(find.text('Test Old'), findsNothing);
       for (final name in [
@@ -1936,7 +2042,7 @@ void main() {
         'Test RD',
         'Test Wallet',
       ]) {
-        AppNav.instance.openAccounts(home(tester), type: AccountType.bank);
+        AppNav.instance.openAccounts(home(tester));
         await settle(tester);
         await tap(tester, find.text(name));
         expect(find.byType(LookAccountPage), findsOneWidget, reason: name);

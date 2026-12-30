@@ -1046,6 +1046,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       case LaunchAction.openAccounts:
         setState(() => _showTab(kHomeTabAccounts));
+        if (newLook) AppNav.instance.showAllAccounts();
       // Pushed routes close first, so a repeat tap does not stack another
       // pair of Cockpit pages. A guarded route stays, with Cockpit over it.
       case LaunchAction.openSubscriptions:
@@ -1117,6 +1118,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Accounts.
       case LaunchAction.openCountCash:
         setState(() => _showTab(kHomeTabAccounts));
+        if (newLook) AppNav.instance.showAllAccounts();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) showCountCashDialog(context);
         });

@@ -113,6 +113,19 @@ extension _PaymentsPage on _TransactionsScreenState {
     final all =
         picked.length == page.filtered.length && page.filtered.isNotEmpty;
     final byDate = _sort == _Sort.dateDesc || _sort == _Sort.dateAsc;
+    final waiting = [
+      if (reviews > 0)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: kLookSide),
+          child: LookLine(
+            title: '$reviews to review',
+            sub: 'Not counted until you answer',
+            opens: true,
+            onTap: () => showReviewSheet(context),
+          ),
+        ),
+      if (finance.unseenCount > 0) _UnseenLine(count: finance.unseenCount),
+    ];
     return ColoredBox(
       // The page round it has the sky.
       color: look.page,
@@ -157,21 +170,18 @@ extension _PaymentsPage on _TransactionsScreenState {
               ],
             ),
           _chipStrip(filterChips),
-          if (reviews > 0 && !_selecting)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: kLookSide),
-              child: LookLine(
-                title: '$reviews to review',
-                sub: 'Not counted until you answer',
-                opens: true,
-                onTap: () => showReviewSheet(context),
-              ),
-            ),
-          if (finance.unseenCount > 0 && !_selecting)
-            _UnseenLine(count: finance.unseenCount),
           Expanded(
+            // What stands round it comes and goes; without a key the list
+            // would be a new one each time, back at its top.
+            key: const ValueKey('payments-list'),
             child: page.filtered.isEmpty
-                ? _emptyPage(allConfirmed)
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ...waiting,
+                      Expanded(child: _emptyPage(allConfirmed)),
+                    ],
+                  )
                 : ScrollablePositionedList.builder(
                     // One list for all four types: a type is a filter here.
                     itemScrollController: _listCtrls[_filter],
@@ -179,7 +189,18 @@ extension _PaymentsPage on _TransactionsScreenState {
                     key: ValueKey(_filter),
                     itemCount: page.rows.length,
                     padding: const EdgeInsets.only(bottom: 24),
-                    itemBuilder: (_, i) => _paymentItem(page, i, byDate),
+                    // They scroll with the rows and stay while rows are
+                    // chosen: no row moves under the finger that holds one.
+                    itemBuilder: (_, i) => i > 0 || waiting.isEmpty
+                        ? _paymentItem(page, i, byDate)
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ...waiting,
+                              _paymentItem(page, i, byDate),
+                            ],
+                          ),
                   ),
           ),
           if (_selecting) ...[
@@ -220,18 +241,31 @@ extension _PaymentsPage on _TransactionsScreenState {
     );
   }
 
+  /// The buttons that come up below cover a [row] held near the bottom: it
+  /// moves up just enough to be seen.
+  void _keepInView(BuildContext row) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!row.mounted) return;
+      Scrollable.ensureVisible(
+        row,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        duration: MediaQuery.disableAnimationsOf(row)
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+      );
+    });
+  }
+
   Widget _paymentItem(_PageData page, int i, bool byDate) {
     // Positions can still ask for the previous, longer list for a frame.
     if (i >= page.rows.length) return const SizedBox.shrink();
     final (month, tx) = page.rows[i];
     if (month != null) {
-      // The first month needs no line of its own while browsing: its days
-      // stand right under the page's name.
-      if (i == 0 && !_selecting) return const SizedBox(height: 1);
       final txs = page.groups[month]!;
       return _MonthLine(
         month: month,
         txs: txs,
+        first: i == 0,
         onJump: () => _jumpToMonth(month),
         onSelect: _selecting ? () => _selectMonth(month) : null,
       );
@@ -246,15 +280,20 @@ extension _PaymentsPage on _TransactionsScreenState {
             day: tx!.date,
             txs: day,
             within: page.groups[page.rowMonths[i]]!,
-            strip: !_selecting,
           ),
-        LookPaymentRow(
-          key: ValueKey(tx!.id),
-          tx: tx,
-          selectionMode: _selecting,
-          selected: _selected.contains(tx.id),
-          onToggleSelect: () => _toggleSelect(tx.id),
-          showDate: !byDate,
+        Builder(
+          builder: (row) => LookPaymentRow(
+            key: ValueKey(tx!.id),
+            tx: tx,
+            selectionMode: _selecting,
+            selected: _selected.contains(tx.id),
+            onToggleSelect: () {
+              final starts = !_selecting;
+              _toggleSelect(tx.id);
+              if (starts) _keepInView(row);
+            },
+            showDate: !byDate,
+          ),
         ),
       ],
     );
@@ -692,12 +731,16 @@ extension _PaymentsPage on _TransactionsScreenState {
 class _MonthLine extends StatelessWidget {
   final DateTime month;
   final List<Tx> txs;
+
+  /// Right under the page's name.
+  final bool first;
   final VoidCallback onJump;
   final VoidCallback? onSelect;
 
   const _MonthLine({
     required this.month,
     required this.txs,
+    required this.first,
     required this.onJump,
     required this.onSelect,
   });
@@ -719,6 +762,16 @@ class _MonthLine extends StatelessWidget {
       if (expense > 0) '${fmtMoneyWhole(expense)} out',
       if (income > 0) '${masked ? kMaskedAmount : fmtMoneyWhole(income)} in',
     ].join(', ');
+    // One line at one height, smaller beside the button: no row below moves
+    // as the button comes and goes.
+    Widget line(String words, TextStyle style) => SizedBox(
+      height: lookTextSize(context, words, style).height,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: AlignmentDirectional.centerStart,
+        child: Text(words, maxLines: 1, style: style),
+      ),
+    );
     final head = Semantics(
       button: true,
       header: true,
@@ -731,17 +784,16 @@ class _MonthLine extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              LookWords(
+              line(
                 name,
-                maxLines: 2,
-                style: TextStyle(
+                TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w600,
                   color: look.ink,
                 ),
               ),
               if (totals.isNotEmpty)
-                Text(totals, style: TextStyle(fontSize: 14, color: look.mute)),
+                line(totals, TextStyle(fontSize: 14, color: look.mute)),
             ],
           ),
         ),
@@ -751,27 +803,20 @@ class _MonthLine extends StatelessWidget {
         ? null
         : LookButton('Select month', spoken: 'Select $name', onTap: onSelect);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(kLookSide, 24, kLookSide, 0),
-      // With large text the button goes under the name, which would break
-      // beside it.
-      child: button != null && MediaQuery.textScalerOf(context).scale(1) > 1.3
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [head, button],
-            )
-          : Row(
-              spacing: 10,
-              children: [
-                Expanded(child: head),
-                if (button != null)
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.sizeOf(context).width * 0.45,
-                    ),
-                    child: button,
-                  ),
-              ],
+      padding: EdgeInsets.fromLTRB(kLookSide, first ? 6 : 24, kLookSide, 0),
+      child: Row(
+        spacing: 10,
+        children: [
+          Expanded(child: head),
+          if (button != null)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * 0.45,
+              ),
+              child: button,
             ),
+        ],
+      ),
     );
   }
 }
@@ -783,14 +828,12 @@ class LookDay extends StatelessWidget {
   final DateTime day;
   final List<Tx> txs;
   final List<Tx> within;
-  final bool strip;
 
   const LookDay({
     super.key,
     required this.day,
     required this.txs,
     required this.within,
-    this.strip = true,
   });
 
   static final _spent = Expando<List<(Color, double)>>();
@@ -864,7 +907,7 @@ class LookDay extends StatelessWidget {
                 ? '+${fmtMoneyTidy(net)}'
                 : fmtMoneyTidy(net),
           ),
-          if (strip && pieces.isNotEmpty)
+          if (pieces.isNotEmpty)
             ExcludeSemantics(
               child: FractionallySizedBox(
                 alignment: AlignmentDirectional.centerStart,

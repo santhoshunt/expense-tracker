@@ -346,6 +346,10 @@ class AppNav {
     _showAccountType?.call(type);
   }
 
+  /// Every kind of account on the Accounts tab again, for a way in that asks
+  /// for none.
+  void showAllAccounts() => _showAccountType?.call(null);
+
   /// Whether [importSms] can run: Home registered an SMS import.
   bool get canImportSms => _importSms != null;
 

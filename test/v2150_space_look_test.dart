@@ -493,7 +493,6 @@ void main() {
     // What names a drawing, and the comet's chart, which Trends has in space
     // alone.
     const drawing = [
-      'is yours to spend. Solid is money you owe.',
       'Striped is what you still have.',
       'is more. Tap a day to see its bills.',
       // The look's own name, on Settings.

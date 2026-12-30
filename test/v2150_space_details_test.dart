@@ -23,6 +23,8 @@ import 'package:expense_tracker/screens/home_screen.dart';
 import 'package:expense_tracker/services/drive_backup_service.dart';
 import 'package:expense_tracker/widgets/balance_breakdown.dart';
 import 'package:expense_tracker/widgets/lock_gate.dart';
+import 'package:expense_tracker/widgets/spending_heatmap.dart'
+    show heatmapClock;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,10 +44,12 @@ void main() {
   setUp(() {
     appLocked.value = false;
     FinanceProvider.figuresClock = () => today;
+    heatmapClock = () => today;
   });
   tearDown(() {
     appLocked.value = true;
     FinanceProvider.figuresClock = DateTime.now;
+    heatmapClock = DateTime.now;
   });
 
   Future<void> settle(WidgetTester tester, [int tenths = 16]) async {
@@ -804,33 +808,6 @@ void main() {
       expect(all.where((s) => s == 0), isNotEmpty);
       await stop(tester);
     });
-  });
-
-  testWidgets('a card you owe is a solid block, what is yours a blue one', (
-    tester,
-  ) async {
-    await start(
-      tester,
-      seed: () async {
-        for (final (name, type) in [
-          ('Test Bank', AccountType.bank),
-          ('Test Card', AccountType.creditCard),
-        ]) {
-          final id = await finance.addAccount(name: name, type: type);
-          await finance.setManualBalance(id, 5000);
-        }
-      },
-    );
-    AppNav.instance.openHomeTab(home(tester), kHomeTabAccounts);
-    await settle(tester);
-    LookBlock block(String name) => tester.widget<LookBlock>(
-      find.ancestor(of: find.text(name), matching: find.byType(LookBlock)),
-    );
-    expect(block('Test Card').color.computeLuminance(), greaterThan(0.3));
-    expect(block('Test Bank').color.a, 0);
-    expect(painters<SpaceYoursPainter>(tester), hasLength(1));
-    expect(painters<SpaceBlockPainter>(tester), isEmpty);
-    await stop(tester);
   });
 
   group('the pictures', () {

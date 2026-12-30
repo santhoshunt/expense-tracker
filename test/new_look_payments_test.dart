@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:expense_tracker/look/day_page.dart';
@@ -449,6 +450,114 @@ void main() {
       await tap(tester, find.text('Clear'));
       await tap(tester, find.text('Show 2'));
       expect(find.text('Test cafe'), findsOneWidget);
+    });
+
+    for (final (width, text) in [
+      (390.0, 1.0),
+      (360.0, 1.3),
+      (320.0, 1.3),
+      (360.0, 1.5),
+      (320.0, 2.0),
+    ]) {
+      testWidgets('a long press at the top of the list moves no row, $width '
+          'wide, text $text', (tester) async {
+        await pumpHome(
+          tester,
+          size: Size(width, 1400),
+          textScale: text,
+          rows: [
+            row('wait', 'Test copy', 90, pending: true),
+            // Over a year back: a month's name there carries the year.
+            for (final (i, days) in [400, 440, 480].indexed) ...[
+              row('a$i', 'Shop $i', 164185, daysAgo: days),
+              row(
+                'b$i',
+                'Pay $i',
+                92000,
+                daysAgo: days,
+                category: 'salary',
+                type: TxType.income,
+              ),
+            ],
+          ],
+        );
+        await openPayments(tester);
+        final id = [
+          for (var i = 0; i < 3; i++)
+            if (find.byKey(ValueKey('a$i')) case final f
+                when f.evaluate().isNotEmpty && tester.getTopLeft(f).dy < 900)
+              'a$i',
+        ].last;
+        final held = find.byKey(ValueKey(id));
+        final at = tester.getTopLeft(held);
+        await tester.longPressAt(at + const Offset(120, 16));
+        await settle(tester);
+        expect(find.text('1 selected'), findsOneWidget);
+        expect(find.text('Select month'), findsWidgets);
+        expect(tester.getTopLeft(held), at);
+      });
+    }
+
+    testWidgets('a long press far down the list keeps its place, and so does '
+        'leaving the choice', (tester) async {
+      await pumpHome(
+        tester,
+        rows: [
+          row('wait', 'Test copy', 90, pending: true),
+          for (var i = 0; i < 60; i++)
+            row(
+              'r$i',
+              'Shop $i',
+              100.0 + i,
+              daysAgo: 1 + i ~/ 2,
+              unseen: i == 0,
+            ),
+        ],
+      );
+      await openPayments(tester);
+      final list = find.byType(ScrollablePositionedList);
+      expect(find.textContaining('to review'), findsOneWidget);
+      for (var i = 0; i < 6; i++) {
+        await tester.drag(list, const Offset(0, -400));
+        await settle(tester);
+      }
+      expect(find.text('Shop 0'), findsNothing);
+      final held = find.byWidgetPredicate(
+        (w) => w is LookPaymentRow && w.onToggleSelect != null,
+      );
+      final middle = [
+        for (final e in held.evaluate())
+          if (tester.getCenter(find.byWidget(e.widget)).dy case final y
+              when y > 300 && y < 500)
+            e.widget as LookPaymentRow,
+      ].first;
+      final row0 = find.byKey(ValueKey(middle.tx.id));
+      final at = tester.getTopLeft(row0);
+      await tester.longPress(row0);
+      await settle(tester);
+      expect(find.text('1 selected'), findsOneWidget);
+      expect(tester.getTopLeft(row0), at);
+      await back(tester);
+      expect(find.text('Select'), findsOneWidget);
+      expect(tester.getTopLeft(row0), at);
+
+      // One the buttons would cover comes up into view.
+      final low = [
+        for (final e in held.evaluate())
+          if (tester.getRect(find.byWidget(e.widget)) case final r
+              when r.top < tester.getRect(list).bottom - 40)
+            e.widget as LookPaymentRow,
+      ].last;
+      final lowRow = find.byKey(ValueKey(low.tx.id));
+      await tester.longPressAt(
+        tester.getTopLeft(lowRow) + const Offset(120, 16),
+      );
+      await settle(tester);
+      expect(
+        tester.getRect(lowRow).bottom,
+        lessThanOrEqualTo(tester.getRect(list).bottom + 0.5),
+      );
+      expect(lowRow.hitTestable(), findsOneWidget);
     });
 
     testWidgets('Select: Back leaves it, Category and Delete act, with Undo', (
