@@ -62,7 +62,6 @@ extension on _PeopleScreenState {
     // Within half a paisa the sides are even.
     final net = (sumOwed - sumMine).abs() < 0.005 ? 0.0 : sumOwed - sumMine;
     final actions = _PersonActions(context);
-    final navigator = Navigator.of(context);
 
     Widget row(PersonBalance b, {required bool owesYou}) {
       final open = b.open.length + b.mine.length;
@@ -79,22 +78,15 @@ extension on _PeopleScreenState {
         figure: fmtMoneyTidy(owesYou ? b.owed : b.credit),
         figureColor: owesYou ? null : look.out,
         onTap: () => showPersonSheet(context, b.key),
-        button: owesYou
-            ? LookButton(
-                'Settle',
-                spoken:
-                    'Mark everything with ${b.name} settled, '
-                    '${fmtMoneyTidy(b.owed)}',
-                onTap: () {
-                  holdTaps(navigator);
-                  actions.settle(b);
-                },
-              )
-            : LookButton(
-                'Pay',
-                spoken: 'Pay ${b.name} back ${fmtMoneyTidy(b.credit)}',
-                onTap: () => actions.record(b, out: true),
-              ),
+        // Both open the form that records the money. Settling without any
+        // is in the person's More.
+        button: LookButton(
+          owesYou ? 'Paid me' : 'Pay',
+          spoken: owesYou
+              ? 'Record money ${b.name} paid you, of ${fmtMoneyTidy(b.owed)}'
+              : 'Pay ${b.name} back ${fmtMoneyTidy(b.credit)}',
+          onTap: () => actions.record(b, out: !owesYou),
+        ),
       );
     }
 
@@ -139,6 +131,21 @@ extension on _PeopleScreenState {
                   ? 'comes to you once everyone settles'
                   : 'to pay once everyone settles',
             ),
+            // The figure is the difference of the two.
+            if (owe.isNotEmpty && mine.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(kLookSide, 2, kLookSide, 0),
+                child: LookWords(
+                  '${fmtMoneyTidy(sumOwed)} to get, '
+                  '${fmtMoneyTidy(sumMine)} to pay',
+                  maxLines: 3,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: look.ink,
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
               child: SeeSaw(
@@ -228,7 +235,8 @@ extension on _PeopleScreenState {
                   'If a bank alert already added the money, open that payment '
                   'and pick Borrowed, Paid back, Repaid to me or Paid for '
                   'Others instead of adding it again. Splits without names '
-                  'are not counted. Settle is for money paid outside the app.',
+                  'are not counted. Settling without recording money is under '
+                  'More on a person\'s page.',
                 ),
               ],
             ),
@@ -261,6 +269,41 @@ extension on _PersonSheetState {
     String billTitle(Tx t) =>
         finance.rowTitleFor(t) ?? (t.isLent ? 'Lent' : t.category.label);
 
+    // It reads as "they paid me", and records nothing: asked first.
+    Future<void> settleOne(
+      String what,
+      double left, {
+      required bool mine,
+      Tx? bill,
+    }) async {
+      final instead = mine
+          ? (iOwe ? 'Pay back' : '"I paid them back" under More')
+          : (iOwe || even ? '"They paid me back" under More' : 'Paid me');
+      final sure = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: const Text('Settle without money?'),
+          content: Text(
+            '${fmtMoneyTidy(left)} for $what is closed and no money is '
+            'recorded. If money was paid, use $instead.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Settle'),
+            ),
+          ],
+        ),
+      );
+      if (sure != true || !mounted) return;
+      await _settle(b, bill: bill, extra: bill == null);
+    }
+
     List<Widget> side(
       String title,
       List<ShareLeft> open,
@@ -287,10 +330,12 @@ extension on _PersonSheetState {
                   'Settle',
                   spoken:
                       'Settle ${billTitle(s.bill)}, ${fmtMoneyTidy(s.left)}',
-                  onTap: () {
-                    holdTaps(navigator);
-                    _settle(b, bill: s.bill);
-                  },
+                  onTap: () => settleOne(
+                    billTitle(s.bill),
+                    s.left,
+                    mine: s.bill.owedTo != null,
+                    bill: s.bill,
+                  ),
                 ),
               ),
             if (extra > 0)
@@ -301,10 +346,11 @@ extension on _PersonSheetState {
                 button: LookButton(
                   'Settle',
                   spoken: 'Settle the extra ${fmtMoneyTidy(extra)}',
-                  onTap: () {
-                    holdTaps(navigator);
-                    _settle(b, extra: true);
-                  },
+                  onTap: () => settleOne(
+                    extraTitle.toLowerCase(),
+                    extra,
+                    mine: b.paidExtra > 0,
+                  ),
                 ),
               ),
           ],
@@ -347,8 +393,8 @@ extension on _PersonSheetState {
         ),
         if (_hasOpenItems(b) || figure != null)
           (
-            title: 'Mark all settled',
-            sub: 'When it was paid outside the app',
+            title: 'Settle without money',
+            sub: 'Closes all that is open. No money is recorded',
             run: () => _settle(b),
           ),
       ],
@@ -447,19 +493,28 @@ extension on _PersonSheetState {
             ),
           if (b.settled.isNotEmpty)
             LookSection(
-              title: 'Settled',
               children: [
-                for (final s in b.settled.reversed)
-                  LookMoneyLine(
-                    title: billTitle(s.bill),
-                    sub:
-                        '${_since(s.bill.date)}. '
-                        '${s.bill.owedTo != null ? 'You owed them' : 'They owed you'}',
-                    figure: fmtMoneyTidy(s.share),
-                    figureColor: look.mute,
-                    onTap: () =>
-                        showAddTransactionSheet(context, existing: s.bill),
+                LookLine(
+                  title: 'Settled',
+                  sub: '${b.settled.length}',
+                  onTap: _toggleSettled,
+                  trailing: Icon(
+                    _settledOpen ? Icons.expand_less : Icons.expand_more,
+                    color: look.mute,
                   ),
+                ),
+                if (_settledOpen)
+                  for (final s in b.settled.reversed)
+                    LookMoneyLine(
+                      title: billTitle(s.bill),
+                      sub:
+                          '${_since(s.bill.date)}. '
+                          '${s.bill.owedTo != null ? 'You owed them' : 'They owed you'}',
+                      figure: fmtMoneyTidy(s.share),
+                      figureColor: look.mute,
+                      onTap: () =>
+                          showAddTransactionSheet(context, existing: s.bill),
+                    ),
               ],
             ),
         ],

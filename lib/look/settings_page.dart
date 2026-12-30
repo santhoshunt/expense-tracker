@@ -74,9 +74,15 @@ extension _LookSettings on _SettingsScreenState {
             ),
             LookLine(
               title: 'Bills',
-              sub: _some(counts.reminders, 'reminder'),
+              sub: 'What is due, and the balance ahead',
               opens: true,
               onTap: () => goBills(context),
+            ),
+            LookLine(
+              title: 'Reminders',
+              sub: _some(counts.reminders, 'reminder'),
+              opens: true,
+              onTap: () => goReminders(context),
             ),
             LookLine(
               title: 'Subscriptions',

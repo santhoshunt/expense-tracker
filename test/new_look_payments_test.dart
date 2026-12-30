@@ -159,6 +159,10 @@ void main() {
   Finder said(Pattern words) => find.bySemanticsLabel(words);
   Future<void> openPayments(WidgetTester tester) =>
       tap(tester, find.text('Payments').last);
+
+  /// Opens one of the Filter page's lines.
+  Future<void> part(WidgetTester tester, String id) =>
+      tap(tester, find.byKey(ValueKey('filter-$id')));
   Future<void> openAdd(WidgetTester tester) =>
       tap(tester, find.byTooltip('Add'));
   Future<void> keys(WidgetTester tester, List<String> typed) async {
@@ -437,11 +441,13 @@ void main() {
       );
       await openPayments(tester);
       await tap(tester, find.text('Filter'));
-      await tap(tester, find.widgetWithText(LookChip, 'Income'));
+      await part(tester, 'type');
+      await tap(tester, find.widgetWithText(LookChip, 'Came in'));
       await back(tester);
       expect(find.text('Test cafe'), findsOneWidget);
       await tap(tester, find.text('Filter'));
-      await tap(tester, find.widgetWithText(LookChip, 'Income'));
+      await part(tester, 'type');
+      await tap(tester, find.widgetWithText(LookChip, 'Came in'));
       await tap(tester, find.text('Show 1'));
       expect(find.text('Test cafe'), findsNothing);
       expect(find.text('Test wages'), findsOneWidget);
@@ -461,9 +467,11 @@ void main() {
     ]) {
       testWidgets('a long press at the top of the list moves no row, $width '
           'wide, text $text', (tester) async {
+        // Clear of the buttons that come up below, in the largest text too.
+        final height = text < 2 ? 1400.0 : 1800.0;
         await pumpHome(
           tester,
-          size: Size(width, 1400),
+          size: Size(width, height),
           textScale: text,
           rows: [
             row('wait', 'Test copy', 90, pending: true),
@@ -485,7 +493,8 @@ void main() {
         final id = [
           for (var i = 0; i < 3; i++)
             if (find.byKey(ValueKey('a$i')) case final f
-                when f.evaluate().isNotEmpty && tester.getTopLeft(f).dy < 900)
+                when f.evaluate().isNotEmpty &&
+                    tester.getTopLeft(f).dy < height * 0.64)
               'a$i',
         ].last;
         final held = find.byKey(ValueKey(id));
@@ -583,7 +592,7 @@ void main() {
 
       await tester.longPress(find.text('Test cafe'));
       await settle(tester);
-      await tap(tester, find.text('All'));
+      await tap(tester, find.widgetWithText(LookButton, 'All'));
       expect(find.text('3 selected'), findsOneWidget);
       await tap(tester, find.widgetWithText(LookButton, 'Category'));
       await tap(tester, find.widgetWithText(LookBlock, 'Transport'));
@@ -1114,7 +1123,8 @@ void main() {
         ],
       );
       await openReview(tester);
-      await tap(tester, said('Save Test alert as Food & Dining'));
+      await tap(tester, said('Save Test alert as another category'));
+      await tap(tester, said('Food & Dining').last);
       expect(byId('p').pending, isFalse);
       expect(byId('p').categoryId, 'food');
       expect(byId('q').pending, isTrue);
@@ -1487,17 +1497,10 @@ void main() {
       ),
     );
 
-    /// The amount chip on the Filter page, which is built as it scrolls in.
+    /// The amount chip on the Filter page.
     Future<void> amount(WidgetTester tester) async {
-      final over = find.widgetWithText(LookChip, 'Over ₹2,000');
-      await tester.scrollUntilVisible(
-        over,
-        300,
-        scrollable: find.byType(Scrollable).last,
-      );
-      await tap(tester, over);
-      await tester.drag(find.byType(ListView).last, const Offset(0, 3000));
-      await settle(tester);
+      await part(tester, 'amount');
+      await tap(tester, find.widgetWithText(LookChip, 'Over ₹2,000'));
     }
 
     testWidgets('a favourite with no account ends on none, whatever was used '
@@ -1655,8 +1658,15 @@ void main() {
       await pumpHome(
         tester,
         rows: [
-          row('p', 'Alpha', 100, pending: true),
-          row('q', 'Beta', 200, pending: true, daysAgo: 2),
+          row('p', 'Alpha', 100, pending: true, category: 'to_sort_expense'),
+          row(
+            'q',
+            'Beta',
+            200,
+            pending: true,
+            daysAgo: 2,
+            category: 'to_sort_expense',
+          ),
         ],
       );
       await review(tester);
@@ -1666,7 +1676,10 @@ void main() {
       await tester.tapAt(at);
       await settle(tester);
       expect((byId('p').categoryId, byId('p').pending), ('bills', false));
-      expect((byId('q').categoryId, byId('q').pending), ('food', true));
+      expect(
+        (byId('q').categoryId, byId('q').pending),
+        ('to_sort_expense', true),
+      );
       // Later it answers again.
       await tap(tester, said('Save Beta as Bills & Utilities'));
       expect(byId('q').pending, isFalse);
@@ -1680,7 +1693,7 @@ void main() {
       await pumpHome(
         tester,
         rows: [
-          row('p', 'Alpha', 100, pending: true, category: 'shopping'),
+          row('p', 'Alpha', 100, pending: true, category: 'to_sort_expense'),
           row('q', 'Beta', 200, pending: true, daysAgo: 2),
         ],
       );
@@ -1696,6 +1709,10 @@ void main() {
         await tester.tapAt(at);
       }
       await tester.pump(const Duration(milliseconds: 100));
+      // Filed already, not yet saved: nothing moved under the finger.
+      expect(byId('p').categoryId, 'bills');
+      expect(tester.getCenter(said('Save Alpha as Food & Dining')), food);
+      expect(tester.getCenter(said('Discard Alpha')), discard);
       _HeldFiles.gate = null;
       gate.complete();
       await settle(tester);
@@ -1703,7 +1720,10 @@ void main() {
       expect((byId('q').categoryId, byId('q').pending), ('food', true));
       await tester.tap(find.text('Undo'));
       await settle(tester);
-      expect((byId('p').categoryId, byId('p').pending), ('shopping', true));
+      expect(
+        (byId('p').categoryId, byId('p').pending),
+        ('to_sort_expense', true),
+      );
     });
 
     testWidgets('copies and suspected spam say where they would go', (
@@ -1866,7 +1886,7 @@ void main() {
       await pumpHome(
         tester,
         rows: [
-          row('p', 'Alpha', 100, pending: true),
+          row('p', 'Alpha', 100, pending: true, category: 'to_sort_expense'),
           for (var i = 0; i < 9; i++) row('c$i', 'Test cafe $i', 40),
         ],
       );
@@ -1932,10 +1952,13 @@ void main() {
       );
       await openPayments(tester);
       await tap(tester, find.widgetWithText(LookButton, 'Filter'));
+      await part(tester, 'saved');
       await tap(tester, find.text('Test wages'));
-      expect(chip(tester, 'Income').on, isTrue);
+      expect(said('Saved, Test wages'), findsOneWidget);
+      expect(said('Type, Came in'), findsOneWidget);
       await amount(tester);
-      expect(chip(tester, 'Income').on, isTrue);
+      expect(said('Saved, 1'), findsOneWidget);
+      expect(said('Type, Came in'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('filters-show')));
       expect(find.text('Test works'), findsOneWidget);
       expect(find.text('Test cafe'), findsNothing);
@@ -1946,22 +1969,16 @@ void main() {
       await pumpHome(tester, rows: [row('a', 'Test cafe', 2500)]);
       await openPayments(tester);
       await tap(tester, find.widgetWithText(LookButton, 'Filter'));
-      expect(chip(tester, 'Other, spending').on, isFalse);
-      expect(chip(tester, 'Other, income').on, isFalse);
-      expect(
-        find.descendant(
-          of: find.widgetWithText(LookChip, 'To savings'),
-          matching: find.byIcon(Icons.sync_alt),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.widgetWithText(LookChip, 'Health'),
-          matching: find.byIcon(Icons.sync_alt),
-        ),
-        findsNothing,
-      );
+      await part(tester, 'category');
+      double top(Finder f) => tester.getTopLeft(f).dy;
+      final [spending, income, moves] = [
+        for (final kind in ['Spending', 'Income', 'Money that only moves'])
+          top(find.text(kind)),
+      ];
+      expect(top(said('Other, spending')), inExclusiveRange(spending, income));
+      expect(top(said('Other, income')), inExclusiveRange(income, moves));
+      expect(top(said('Health')), inExclusiveRange(spending, income));
+      expect(top(said('To savings, money out')), greaterThan(moves));
       await amount(tester);
       await tap(tester, find.widgetWithText(LookButton, 'Save filter'));
       await tap(tester, find.byType(InfoTip).last);
@@ -2252,7 +2269,11 @@ void main() {
       );
       await openPayments(tester);
       await tap(tester, find.text('Filter'));
-      await tap(tester, find.widgetWithText(LookChip, 'Expenses'));
+      for (final id in ['when', 'category', 'words', 'type']) {
+        await part(tester, id);
+        expect(tester.takeException(), isNull, reason: '$id at $scale');
+      }
+      await tap(tester, find.widgetWithText(LookChip, 'Spent'));
       await tap(tester, find.byKey(const ValueKey('filters-show')));
       // Shrunk words, never a shrunk button: getRect sees a scaled one.
       for (final button in [

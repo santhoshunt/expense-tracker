@@ -12,6 +12,7 @@ import 'package:expense_tracker/look/compare_page.dart';
 import 'package:expense_tracker/look/day_grid.dart';
 import 'package:expense_tracker/look/history_page.dart';
 import 'package:expense_tracker/look/look_charts.dart';
+import 'package:expense_tracker/look/look_part.dart';
 import 'package:expense_tracker/look/look_parts.dart';
 import 'package:expense_tracker/look/look_theme.dart';
 import 'package:expense_tracker/look/map_layout.dart' show kMapGap;
@@ -136,7 +137,24 @@ void main() {
           const FakeAccessibilityFeatures(disableAnimations: true);
     }
     addTearDown(tester.platformDispatcher.clearAllTestValues);
-    SharedPreferences.setMockInitialValues({'look_v1': look.name, ...prefs});
+    SharedPreferences.setMockInitialValues({
+      'look_v1': look.name,
+      // Every part open: what stands in them is looked at here, how they fold
+      // in v310_month_test.
+      'collapsed_sections_v1': [
+        for (final id in [
+          'weekday',
+          'counts',
+          'byCategory',
+          'topNames',
+          'usual',
+          'categories',
+          'sixMonths',
+        ])
+          LookPart.keyOf(id, open: false),
+      ],
+      ...prefs,
+    });
     setCustomCategories(const []);
     finance = FinanceProvider();
     settings = SettingsProvider();
@@ -318,7 +336,10 @@ void main() {
           );
         }
         final spent = finance.expenseByCategory(ago(m));
-        expect(find.text('${spent.length} categories'), findsOneWidget);
+        expect(
+          find.textContaining('${spent.length} categories, '),
+          findsOneWidget,
+        );
         await tap(tester, find.text('Show all ${spent.length} categories'));
         for (final e in spent) {
           expect(figureOf(tester, e.key.label), fmtMoneyWhole(e.value));
@@ -330,7 +351,7 @@ void main() {
           alias: finance.merchantAlias,
           spendOf: finance.netSpendOf,
         );
-        expect(find.text('${names.length} names'), findsOneWidget);
+        expect(find.textContaining('${names.length} names, '), findsOneWidget);
         await tap(tester, find.text('Show all ${names.length} names'));
         for (final n in names) {
           expect(figureOf(tester, n.label), fmtMoneyWhole(n.total));
@@ -1522,7 +1543,8 @@ void main() {
     tester,
   ) async {
     await pumpHome(tester, seed: ledger, size: tall);
-    for (final page in MonthPartPage.values) {
+    // Those under the map: v310_month_test.
+    for (final page in [MonthPartPage.month, MonthPartPage.trends]) {
       for (final part in MonthPart.of(page)) {
         final view = part == MonthPart.years
             ? LookMonthView.year
@@ -1618,13 +1640,7 @@ void main() {
       for (final MapEntry(key: name, value: (type, open)) in pages().entries) {
         open(home(tester));
         await settle(tester);
-        // Its figures too, once a month is tapped.
-        for (final c in tester.widgetList<LookColumns>(
-          find.byType(LookColumns),
-        )) {
-          c.columns.last.onTap?.call();
-        }
-        await settle(tester);
+        // What a tapped month says beside it: v310_month_test.
         final told = words(tester, type).where((w) => w.contains(money));
         seen += told.length;
         if (hidden) expect(told, isEmpty, reason: name);

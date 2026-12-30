@@ -549,6 +549,8 @@ class _PersonActions {
 class _PersonSheetState extends State<_PersonSheet> {
   bool _settledOpen = false;
 
+  void _toggleSettled() => setState(() => _settledOpen = !_settledOpen);
+
   /// Closes the sheet, not the page of the new look, before an action.
   _PersonActions _closed() {
     final page = widget.page;

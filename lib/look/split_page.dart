@@ -7,6 +7,7 @@ import '../providers/settings_provider.dart';
 import '../screens/app_nav.dart';
 import '../screens/transactions_screen.dart'
     show TxFilterRequest, kUngroupedFilterKey, openLookPayments;
+import '../services/budget.dart' show singleCategoryBudget;
 import '../services/spend_comparison.dart' show buildMonthComparison;
 import '../services/spend_history.dart';
 import '../utils/fiscal_year.dart';
@@ -15,6 +16,27 @@ import '../widgets/tag_editor_dialog.dart';
 import 'history_page.dart';
 import 'look_colors.dart';
 import 'look_parts.dart';
+
+/// What part of [total] a category is, and what its own [limit] says:
+/// "9% of the month, budget ₹12,000" or "12% of the month, ₹427 over its
+/// ₹12,000 budget".
+String shareWords(
+  double amount,
+  double total, {
+  String of = 'month',
+  double? limit,
+}) {
+  final share = total <= 0 ? 0 : (amount / total * 100).round();
+  final over = limit == null ? 0.0 : asShown(amount - limit, fmtMoneyWhole);
+  return [
+    if (total > 0)
+      share < 1 && amount > 0 ? 'Under 1% of the $of' : '$share% of the $of',
+    if (limit != null)
+      over > 0
+          ? '${fmtMoneyWhole(over)} over its ${fmtMoneyWhole(limit)} budget'
+          : 'budget ${fmtMoneyWhole(limit)}',
+  ].join(', ');
+}
 
 /// One way to split a month's money.
 enum LookSplit { few, groups, tags, moved }
@@ -111,22 +133,32 @@ class LookSplitPage extends StatelessWidget {
             if (only.contains(e.key.id)) e,
         ];
         final total = few.fold(0.0, (s, e) => s + e.value);
-        return page('Smaller categories', total, 'in $when', [
-          for (final MapEntry(key: c, value: v) in few)
-            LookMoneyLine(
-              leading: CategoryMark(c),
-              title: c.label,
-              bar: LookBar(
-                share: v / few.first.value,
-                color: blockColor(c.color),
-              ),
-              figure: fmtMoneyWhole(v),
-              onTap: () => openLookHistory(
-                context,
-                HistorySubject.category(c.id, c.label),
-                month,
-              ),
+        // Of all the month's money, not of these: a small one looks small.
+        final whole = all.fold(0.0, (s, e) => s + e.value);
+        Widget line(TxCategory c, double v) {
+          final limit = singleCategoryBudget(finance.budgets, c.id)?.limit;
+          return LookMoneyLine(
+            leading: CategoryMark(c),
+            title: c.label,
+            sub: shareWords(v, whole, limit: limit),
+            bar: LookBar(
+              share: whole <= 0 ? 0 : v / whole,
+              color: blockColor(c.color),
             ),
+            figure: fmtMoneyWhole(v),
+            figureColor: limit != null && asShown(v - limit, fmtMoneyWhole) > 0
+                ? look.out
+                : null,
+            onTap: () => openLookHistory(
+              context,
+              HistorySubject.category(c.id, c.label),
+              month,
+            ),
+          );
+        }
+
+        return page('Smaller categories', total, 'in $when', [
+          for (final MapEntry(key: c, value: v) in few) line(c, v),
         ], const []);
 
       case LookSplit.groups:

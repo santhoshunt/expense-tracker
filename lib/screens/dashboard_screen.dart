@@ -728,26 +728,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
-  /// Recurring detection scans the whole ledger — memoized on the provider's
-  /// revision token so it reruns only when data actually changes.
-  /// The Upcoming card's window of [_patterns] (what detectRecurring
-  /// keeps), filtered from the same scan.
-  Object? _recurringFrom;
-  List<RecurringHit> _recurringHits = const [];
-
-  List<RecurringHit> _recurring(FinanceProvider finance) {
-    final now = DateTime.now();
-    final patterns = _patterns(finance, now);
-    if (!identical(_recurringFrom, patterns)) {
-      _recurringFrom = patterns;
-      _recurringHits = [
-        for (final h in patterns)
-          if (h.daysUntil(now) <= 14 && h.daysUntil(now) >= -7) h,
-      ];
-    }
-    return _recurringHits;
-  }
-
   /// This month's unpaid bills from today on, for the heatmap's dots;
   /// none under other months, whose bills show as the spend they became.
   List<DueBill> _heatmapBills(FinanceProvider finance) {
@@ -1005,7 +985,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       showWeeklyDigestSheet(
         context,
         week: week,
-        hits: _recurring(context.read<FinanceProvider>()),
+        hits: _patterns(context.read<FinanceProvider>(), DateTime.now()),
         onOpenTransactions: widget.onOpenTransactions,
       );
     });
@@ -2477,11 +2457,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         hidden: context.read<SettingsProvider>().hiddenUpcoming,
         now: now,
       );
-      final hits = _recurring(finance);
       final due = [
         for (final u in buildUpcomingItems(
           finance,
-          hits: hits,
+          hits: patterns,
           hidden: context.read<SettingsProvider>().hiddenUpcoming,
           now: now,
         ))
@@ -2531,7 +2510,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ? 'Nothing due in the next 7 days'
               : '$due due in the next 7 days',
           tip: _UpcomingCard.tip,
-          body: () => [_UpcomingCard(finance: finance, hits: hits)],
+          body: () => [_UpcomingCard(finance: finance, hits: patterns)],
         ),
         // Quarterly, half-yearly and yearly bills spread over the year.
         // Hidden while there are none.
@@ -3580,11 +3559,12 @@ abstract final class _BillActions {
     String key,
     List<RecurringHit> hits,
   ) async {
-    RecurringHit? hit;
-    for (final h in hits) {
-      if (h.key == key) hit = h;
-    }
-    final h = hit;
+    // As its row says it: the first date still owed.
+    final h = owedHits(
+      context.read<FinanceProvider>(),
+      hits,
+      DateTime.now(),
+    ).where((h) => h.key == key).firstOrNull;
     if (h == null) return;
     void view() => AppNav.instance.openTransactions(
       context,
@@ -4542,9 +4522,16 @@ class BillMarks {
     return r != null && reminderOccurrenceDone(r, b.due);
   }
 
-  /// Why [b]'s Paid is off: an earlier date of its reminder is still owed.
-  /// Add it for me shows no Paid, so none.
+  /// Why [b]'s Paid is off: an earlier date of its reminder, or of the
+  /// detected payment, is still owed. Add it for me shows no Paid, so none.
   String? payFirstFor(DueBill b) {
+    final before = b.owedBefore;
+    if (before != null) {
+      final through = finance.patternPaidThrough(b.patternKey ?? '');
+      return DateTime.tryParse(through ?? '')?.isBefore(before) ?? true
+          ? reminderPayFirstLine(before)
+          : null;
+    }
     final r = reminderOf(b);
     if (r == null || r.autoAdd || isPaid(b)) return null;
     final owed = reminderEarlierOwed(r, b.due, now);

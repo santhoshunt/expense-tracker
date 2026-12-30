@@ -11,6 +11,7 @@ import '../widgets/spending_heatmap.dart';
 import 'day_page.dart';
 import 'look_charts.dart';
 import 'look_colors.dart';
+import 'look_part.dart';
 import 'look_parts.dart';
 import 'space_dress.dart';
 
@@ -174,8 +175,6 @@ class LookDayGrid extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookSection(
-          title: 'Day by day',
-          trailing: heatmapTotalLine(byDay),
           children: [
             Row(
               children: [
@@ -268,28 +267,32 @@ class LookDayGrid extends StatelessWidget {
             ),
           ),
         ),
-        if (top > 0) ...[
-          LookSection(
+        if (top > 0)
+          LookPart(
+            id: 'weekday',
             title: 'By weekday',
-            trailing: 'Busiest on ${_weekdays[busiest]}s',
-            children: [
-              LookNote(
-                choice == null
-                    ? 'Average per weekday, all history.'
-                    : 'Average per weekday on ${choice.name}, all history.',
+            sub: 'Busiest on ${_weekdays[busiest]}s',
+            children: (_) => [
+              LookSection(
+                children: [
+                  LookNote(
+                    choice == null
+                        ? 'Average per weekday, all history.'
+                        : 'Average per weekday on ${choice.name}, all history.',
+                  ),
+                ],
               ),
+              LookColumns(height: 80, [
+                for (final (i, v) in average.indexed)
+                  LookColumn(
+                    label: _weekdays[i].substring(0, 3),
+                    figure: fmtMoneyCompact(v),
+                    value: v,
+                    spoken: '${_weekdays[i]}, ${fmtMoneyWhole(v)} on average',
+                  ),
+              ]),
             ],
           ),
-          LookColumns(height: 80, [
-            for (final (i, v) in average.indexed)
-              LookColumn(
-                label: _weekdays[i].substring(0, 3),
-                figure: fmtMoneyCompact(v),
-                value: v,
-                spoken: '${_weekdays[i]}, ${fmtMoneyWhole(v)} on average',
-              ),
-          ]),
-        ],
       ],
     );
   }

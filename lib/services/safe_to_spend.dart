@@ -78,6 +78,11 @@ class DueBill {
   /// The card's account id on a card's own bill, which only the money map
   /// lists here: no budget counts one.
   final String? cardId;
+
+  /// An overdue date of the same detected payment, still owed before this
+  /// one: a paid mark covers every date up to its own.
+  final DateTime? owedBefore;
+
   const DueBill({
     required this.due,
     required this.label,
@@ -86,14 +91,18 @@ class DueBill {
     this.reminderId,
     this.emiPlanId,
     this.cardId,
+    this.owedBefore,
   });
 }
 
 /// Unpaid bills due from [from] through [to] (calendar dates), soonest
-/// first: each reminder occurrence not yet paid, and each detected payment
-/// in [patterns] ([detectRecurringPatterns]) that is not hidden and not
-/// already a reminder. Neither counts when an alert still waiting for
-/// review paid it, since that alert already counts as spend. Card
+/// first: each reminder occurrence not yet paid, and each date still owed
+/// ([owedHits]) of the detected payments in [patterns]
+/// ([detectRecurringPatterns]) that are not hidden, not ended and not
+/// already a reminder. One due in [now]'s month has no second date in it: a
+/// payment on the 1st, 30 days on, would come twice. Neither counts when an
+/// alert still waiting for review paid it, since that alert already counts
+/// as spend. Card
 /// bills are left out (the card's spending is counted as it happens) and
 /// so are transfers (the budget cap does not cover them).
 List<DueBill> billsDue(
@@ -157,14 +166,13 @@ List<DueBill> billsDue(
     final seen = pendingKeys[key];
     if (seen == null || t.date.isAfter(seen)) pendingKeys[key] = t.date;
   }
-  for (final h in patterns) {
+  final today = DateTime(now.year, now.month, now.day);
+  final monthEnd = DateTime(now.year, now.month + 1, 0);
+  for (final h in owedHits(finance, patterns, now)) {
     if (h.type != TxType.expense || hidden.contains(h.key)) continue;
-    if (hitMarkedPaid(finance, h)) continue;
     if (isTransferCategory(h.categoryId)) continue;
-    final due = DateTime(h.nextDue.year, h.nextDue.month, h.nextDue.day);
-    if (due.isBefore(start) || due.isAfter(end)) continue;
-    final paidPending = pendingKeys[h.key];
-    if (paidPending != null && paidPending.isAfter(h.lastDate)) continue;
+    final first = DateTime(h.nextDue.year, h.nextDue.month, h.nextDue.day);
+    if (first.isBefore(addCalendarDays(today, -kReminderGraceDays))) continue;
     // Listed once, as its reminder, when that reminder is listed above.
     if (finance.reminders.any(
       (r) =>
@@ -174,14 +182,30 @@ List<DueBill> billsDue(
     )) {
       continue;
     }
-    out.add(
-      DueBill(
-        due: due,
-        label: h.label,
-        amount: h.expectedAmount,
-        patternKey: h.key,
-      ),
-    );
+    final pending = pendingKeys[h.key];
+    final paid =
+        pending != null &&
+        pending.isAfter(h.lastDate) &&
+        // It may be for a date already marked paid, and not for this one.
+        (first == h.firstDue ||
+            !first.isAfter(addCalendarDays(pending, kReminderEarlyPayDays)));
+    final month = DateTime(now.year, now.month);
+    final once = !first.isBefore(month) || paid && !pending.isBefore(month);
+    for (final d in owedDates(finance, h, end)) {
+      if (d.isBefore(start) || d == first && paid) continue;
+      if (d != first && once && !d.isAfter(monthEnd)) continue;
+      out.add(
+        DueBill(
+          due: d,
+          label: h.label,
+          amount: h.expectedAmount,
+          patternKey: h.key,
+          owedBefore: d != first && !paid && first.isBefore(today)
+              ? first
+              : null,
+        ),
+      );
+    }
   }
   out.sort((a, b) => a.due.compareTo(b.due));
   return out;

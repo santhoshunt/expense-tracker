@@ -141,6 +141,7 @@ extension _AccountsPage on _AccountsScreenState {
     final only = _kind;
     final closed = finance.closedAccounts;
     final net = asShown(finance.netWorth, fmtMoneyTidy);
+    final loose = _cardsEnd(finance, cards ?? const []);
 
     return ColoredBox(
       // The page round it has the sky.
@@ -206,7 +207,11 @@ extension _AccountsPage on _AccountsScreenState {
                         LookSection(
                           key: ValueKey('accounts-${type.name}'),
                           title: name,
-                          trailing: _kindTotal(finance, type, of[type]!),
+                          trailing:
+                              type == AccountType.creditCard && loose != null
+                              ? ''
+                              : _kindTotal(finance, type, of[type]!),
+                          action: type == AccountType.creditCard ? loose : null,
                           children: [
                             if (type == AccountType.wallet)
                               ..._walletLines(finance, of[type]!)
@@ -311,6 +316,42 @@ extension _AccountsPage on _AccountsScreenState {
               .fold(0.0, (s, a) => s + finance.accountBalance(a)),
         );
     }
+  }
+
+  /// What stands on the debit cards linked to no bank, which counts in the
+  /// balance as a bank's does: under what the credit cards owe.
+  Widget? _cardsEnd(FinanceProvider finance, List<Account> cards) {
+    final loose = [
+      for (final a in cards)
+        if (a.isDebitCard &&
+            finance.linkedAccountOf(a) == null &&
+            !finance.isOrphanedAccount(a))
+          finance.accountBalance(a),
+    ].fold(0.0, (s, v) => s + v);
+    if (loose.abs() < 0.005) return null;
+    final owed = _kindTotal(finance, AccountType.creditCard, cards);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        for (final words in [
+          if (owed.isNotEmpty) owed,
+          '${fmtMoneyTidy(loose)} on debit cards',
+        ])
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              words,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                color: LookColors.of(context).mute,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   /// Wallets by the service they are for, with what a service's come to.
@@ -438,46 +479,32 @@ class _LookAccountPageState extends State<LookAccountPage> {
             onTap: () => _edit(a),
           ),
       ],
-      body: ListView(
+      // All of it built: a part that comes or goes above, or the chart out of
+      // sight, never moves the page or forgets what was picked in it.
+      body: SingleChildScrollView(
         padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          ..._figure(finance, a, bank),
-          if (a.isClosed)
-            LookSection(
-              title: 'Closed',
-              children: [
-                const LookNote(
-                  'Left out of totals, pickers and bills. Its history stays.',
-                ),
-                LookLine(
-                  title: 'Payments',
-                  sub: 'In and out of this account',
-                  opens: true,
-                  onTap: () => _view(a.id),
-                ),
-                LookLine(
-                  title: 'Reopen',
-                  sub: 'Counts again, with everything it had',
-                  opens: true,
-                  onTap: () => _run(a, 'reopen'),
-                ),
-                LookLine(
-                  title: 'Delete account',
-                  opens: true,
-                  onTap: () => _run(a, 'delete'),
-                ),
-              ],
-            )
-          else ...[
-            if (finance.isOrphanedAccount(a))
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ..._figure(finance, a, bank),
+            if (a.isClosed)
               LookSection(
-                title: 'Not used',
+                title: 'Closed',
                 children: [
-                  LookNote(_orphanedHint(a, drawsFrom: bank)),
+                  const LookNote(
+                    'Left out of totals, pickers and bills. Its history stays.',
+                  ),
                   LookLine(
-                    title: 'Merge with another account',
+                    title: 'Payments',
+                    sub: 'In and out of this account',
                     opens: true,
-                    onTap: () => _run(a, 'merge'),
+                    onTap: () => _view(a.id),
+                  ),
+                  LookLine(
+                    title: 'Reopen',
+                    sub: 'Counts again, with everything it had',
+                    opens: true,
+                    onTap: () => _run(a, 'reopen'),
                   ),
                   LookLine(
                     title: 'Delete account',
@@ -485,28 +512,50 @@ class _LookAccountPageState extends State<LookAccountPage> {
                     onTap: () => _run(a, 'delete'),
                   ),
                 ],
-              ),
-            if (a.isCard) ..._card(finance, a) else ..._money(finance, a, bank),
-            LookSection(
-              children: [
-                if (!a.isCard)
-                  LookLine(
-                    title: 'Merge with another account',
-                    opens: true,
-                    onTap: () => _run(a, 'merge'),
-                  ),
-                LookLine(
-                  title: a.isCard || a.isDebitCard
-                      ? 'Close card'
-                      : 'Close account',
-                  sub: 'Keeps the history',
-                  opens: true,
-                  onTap: () => _run(a, 'close'),
+              )
+            else ...[
+              if (finance.isOrphanedAccount(a))
+                LookSection(
+                  title: 'Not used',
+                  children: [
+                    LookNote(_orphanedHint(a, drawsFrom: bank)),
+                    LookLine(
+                      title: 'Merge with another account',
+                      opens: true,
+                      onTap: () => _run(a, 'merge'),
+                    ),
+                    LookLine(
+                      title: 'Delete account',
+                      opens: true,
+                      onTap: () => _run(a, 'delete'),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              if (a.isCard)
+                ..._card(finance, a)
+              else
+                ..._money(finance, a, bank),
+              LookSection(
+                children: [
+                  if (!a.isCard)
+                    LookLine(
+                      title: 'Merge with another account',
+                      opens: true,
+                      onTap: () => _run(a, 'merge'),
+                    ),
+                  LookLine(
+                    title: a.isCard || a.isDebitCard
+                        ? 'Close card'
+                        : 'Close account',
+                    sub: 'Keeps the history',
+                    opens: true,
+                    onTap: () => _run(a, 'close'),
+                  ),
+                ],
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -816,6 +865,19 @@ class _LookAccountPageState extends State<LookAccountPage> {
         ],
       ),
       LookSection(
+        title: 'Spending',
+        children: [
+          LookLine(
+            title: 'Payments',
+            sub: 'Everything on this card',
+            opens: true,
+            onTap: () => _view(a.id),
+          ),
+          const SizedBox(height: 10),
+          CardSpendSection(key: ValueKey(a.id), account: a, onView: _view),
+        ],
+      ),
+      LookSection(
         title: 'EMI plans',
         trailing: finance.cardEmiUnbilled(a) == null
             ? ''
@@ -842,12 +904,6 @@ class _LookAccountPageState extends State<LookAccountPage> {
       LookSection(
         title: 'This card',
         children: [
-          LookLine(
-            title: 'Payments',
-            sub: 'Everything on this card',
-            opens: true,
-            onTap: () => _view(a.id),
-          ),
           LookLine(
             title: 'Rewards',
             sub: earned == null
@@ -881,12 +937,6 @@ class _LookAccountPageState extends State<LookAccountPage> {
             figure: limit == null ? '' : fmtMoneyTidy(limit),
             onTap: () => _run(a, 'limit'),
           ),
-        ],
-      ),
-      LookSection(
-        title: 'Spending',
-        children: [
-          CardSpendSection(key: ValueKey(a.id), account: a, onView: _view),
         ],
       ),
     ];

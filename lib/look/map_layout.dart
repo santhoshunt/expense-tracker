@@ -103,15 +103,18 @@ double mapMinHeight(
   List<MapRow> rows, {
   double text = 1,
   double leftLeast = 0,
+  bool tight = false,
 }) =>
-    math.max(_leftMin * text, leftLeast) +
-    rows.fold(0.0, (sum, r) => sum + _least(r) * text + kMapGap);
+    math.max(tight ? 0 : _leftMin * text, leftLeast) +
+    rows.fold(0.0, (sum, r) => sum + _least(r, text, tight) + kMapGap);
 
-double _least(MapRow r) => switch (r.kind) {
-  MapRowKind.large => _largeMin,
-  MapRowKind.medium => r.side.length > 1 ? _sideMin : _mediumMin,
-  MapRowKind.strip => _stripHeight,
-  MapRowKind.smaller => _smallerHeight,
+double _least(MapRow r, double text, bool tight) => switch (r.kind) {
+  MapRowKind.large => _largeMin * text,
+  MapRowKind.medium => (r.side.length > 1 ? _sideMin : _mediumMin) * text,
+  MapRowKind.strip => _stripHeight * text,
+  // Tight, it is one line of words in a full tap.
+  MapRowKind.smaller =>
+    tight ? math.max(_smallerHeight, 38 * text) : _smallerHeight * text,
 };
 
 /// How far [areas] are from the shares of [money]: 0 where each is exactly
@@ -163,6 +166,7 @@ MapBend? bendFor(
   required Size size,
   double text = 1,
   double leftLeast = 0,
+  bool tight = false,
   Map<String, double> names = const {},
 }) {
   final blocks = [
@@ -184,6 +188,7 @@ MapBend? bendFor(
       size: size,
       text: text,
       leftLeast: leftLeast,
+      tight: tight,
       names: names,
       bend: bend,
     );
@@ -229,9 +234,10 @@ MapBend? bendFor(
 /// yet) and [grown] the share of the month's spending done by then, 1 for
 /// the whole month: the rows start from nothing and grow with it. [left] is
 /// the striped block's weight against the rupees in the rows, [leftLeast]
-/// the height its words need. [names] is the width each category's name
-/// needs, which its block gets while its row has the room. [bend] is the
-/// month's own.
+/// the height its words need. [tight] takes from the striped block and the
+/// line of the smaller ones what their words can spare. [names] is the width
+/// each category's name needs, which its block gets while its row has the
+/// room. [bend] is the month's own.
 MapPlaces placeMap(
   List<MapRow> rows, {
   required Map<String, double> at,
@@ -240,6 +246,7 @@ MapPlaces placeMap(
   double grown = 1,
   double text = 1,
   double leftLeast = 0,
+  bool tight = false,
   Map<String, double> names = const {},
   MapBend bend = MapBend.none,
 }) {
@@ -261,7 +268,7 @@ MapPlaces placeMap(
   final least = <double>[];
   var room = size.height - gap * rows.length;
   for (final r in rows) {
-    final h = _least(r) * text * thick;
+    final h = _least(r, text, tight) * thick;
     heights.add(h);
     if (r.kind == MapRowKind.strip || r.kind == MapRowKind.smaller) {
       room -= h;
@@ -271,7 +278,7 @@ MapPlaces placeMap(
     least.add(h);
   }
   weights.add(math.max(0, left));
-  least.add(math.max(_leftMin * text, leftLeast));
+  least.add(math.max(tight ? 0 : _leftMin * text, leftLeast));
   final flexible = shareOut(room, weights, least);
   if (bend.heights != 1 || bend.taken > 0) {
     final own = [

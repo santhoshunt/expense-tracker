@@ -5,7 +5,7 @@ import '../providers/finance_provider.dart';
 import 'recurring_detector.dart';
 import 'reminder_schedule.dart';
 import 'subscriptions.dart' show kSubscriptionGraceDays;
-import 'upcoming_items.dart' show hitMarkedPaid, reminderCoversHit;
+import 'upcoming_items.dart' show owedHits, reminderCoversHit;
 
 /// One quarterly, half-yearly or yearly bill the planner spreads.
 class BigBill {
@@ -122,7 +122,7 @@ BigBillsPlan buildBigBillsPlan(
     }
   }
 
-  for (final h in patterns) {
+  for (final h in owedHits(finance, patterns, now)) {
     final cycle = h.cycle;
     if (cycle == null || cycle == SubscriptionCycle.monthly) continue;
     if (h.type != TxType.expense || hidden.contains(h.key)) continue;
@@ -137,11 +137,12 @@ BigBillsPlan buildBigBillsPlan(
     )) {
       continue;
     }
-    final expected = DateTime(h.nextDue.year, h.nextDue.month, h.nextDue.day);
-    // Marked paid by hand: next is the one after, as a paid reminder's is.
-    final next = hitMarkedPaid(finance, h)
-        ? cycle.nextAfter(expected)
-        : expected;
+    final expected = DateTime(
+      h.firstDue.year,
+      h.firstDue.month,
+      h.firstDue.day,
+    );
+    final next = DateTime(h.nextDue.year, h.nextDue.month, h.nextDue.day);
     bills.add(
       BigBill(
         label: h.label,

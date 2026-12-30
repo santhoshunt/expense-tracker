@@ -68,25 +68,18 @@ class HomeWidgetsService {
   Object? _hitsRev;
   int? _hitsDay;
   List<RecurringHit> _hits = const [];
-  List<RecurringHit> _patterns = const [];
 
   List<RecurringHit> _recurring(FinanceProvider finance, DateTime now) {
     final day = epochDay(now);
     if (!identical(_hitsRev, finance.revision) || _hitsDay != day) {
       _hitsRev = finance.revision;
       _hitsDay = day;
-      // Every live pattern, for Big bills and Expected balance; Upcoming's
-      // window of them is what detectRecurring would keep.
-      _patterns = detectRecurringPatterns(
+      _hits = detectRecurringPatterns(
         finance.countedTransactions,
         now: now,
         alias: finance.merchantAlias,
         pinned: finance.subscriptionPins,
       );
-      _hits = [
-        for (final h in _patterns)
-          if (h.daysUntil(now) <= 14 && h.daysUntil(now) >= -7) h,
-      ];
     }
     return _hits;
   }
@@ -102,7 +95,7 @@ class HomeWidgetsService {
         settings,
         now,
         _recurring(finance, now),
-        patterns: _patterns,
+        patterns: _hits,
         subscriptions: cachedSubscriptions(finance, settings.hiddenUpcoming),
         light: widgetThemeIsLight(settings, brightness),
         look: widgetSkinOf(settings) != WidgetSkin.classic,
@@ -185,6 +178,7 @@ Map<String, dynamic> buildHomeWidgetSnapshot(
         alias: finance.merchantAlias,
         hidden: settings.hiddenUpcoming,
         pinned: finance.subscriptionPins,
+        owed: (hits) => owedHits(finance, hits, now),
       );
   final hideIncome = settings.hideIncome;
   // Everything the review sheet lists, whatever its date: the app's badge,

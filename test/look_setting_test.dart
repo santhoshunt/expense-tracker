@@ -344,7 +344,8 @@ void main() {
       expect(find.byType(LookRecapPage), findsOneWidget);
       await back(tester);
       await tap(tester, find.byTooltip('More'));
-      await tap(tester, find.text('This week'));
+      // Under the map it has a line of its own too.
+      await tap(tester, find.text('This week').last);
       expect(find.byType(LookWeekPage), findsOneWidget);
       await back(tester);
       expect(map, findsOneWidget);
@@ -538,7 +539,7 @@ void main() {
     await settle(tester);
     // 9,000 less 250 spent, 90 waiting and 700 due.
     expect(find.text('₹7,960 left once budget bills are paid'), findsOneWidget);
-    await tap(tester, find.text('left of ₹9,000 this month'));
+    await tap(tester, find.text('left, ₹250 spent of ₹9,000'));
     // The monthly budget's own page says the same.
     expect(details, findsNothing);
     expect(find.byType(LookBudgetPage), findsOneWidget);

@@ -191,6 +191,16 @@ void main() {
       expect(p.blocks['c0']!.height, greaterThanOrEqualTo(176 - 0.01));
       expect(p.left.height, greaterThanOrEqualTo(248 - 0.01));
       expect(h, mapMinHeight(rows) * 2 - rows.length * kMapGap);
+      // Tight, the striped block goes by its words and the line of the
+      // smaller ones is 38 high at normal size, never under a tap's 48.
+      expect(
+        mapMinHeight(rows, text: 2, leftLeast: 180, tight: true),
+        h - (248 - 180) - (96 - 76),
+      );
+      expect(
+        mapMinHeight(rows, leftLeast: 124, tight: true),
+        mapMinHeight(rows),
+      );
     });
   });
 

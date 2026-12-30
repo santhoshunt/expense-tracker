@@ -8,7 +8,7 @@ import 'recurring_detector.dart';
 import 'reminder_schedule.dart';
 import 'safe_to_spend.dart';
 import 'subscriptions.dart';
-import 'upcoming_items.dart' show hitMarkedPaid, reminderCoversHit;
+import 'upcoming_items.dart' show owedDates, owedHits, reminderCoversHit;
 
 /// The days ahead, one by one: the bills the monthly budget counts, the
 /// savings subscriptions, the money expected in, and the balance each day
@@ -93,11 +93,11 @@ class ForwardSeries {
 /// The series from [now]'s day through [to], starting at [start].
 ///
 /// Spending is [billsDue] from [kReminderGraceDays] back, so up to the
-/// month's last day it holds the bills the monthly budget counts; a
-/// payment repeats only past this month. [savings] (the active savings
-/// subscriptions) and the income patterns in [patterns] add one item per
-/// date, as do reminders [billsDue] leaves out: an income reminder from
-/// tomorrow, a money-out transfer reminder (not a Card bill) as savings.
+/// month's last day it holds the bills the monthly budget counts.
+/// [savings] (the active savings subscriptions) and the income patterns in
+/// [patterns] add one item per date still owed ([owedHits]), as do reminders
+/// [billsDue] leaves out: an income reminder from tomorrow, a money-out
+/// transfer reminder (not a Card bill) as savings.
 ForwardSeries buildForwardSeries(
   FinanceProvider finance, {
   required List<RecurringHit> patterns,
@@ -111,44 +111,12 @@ ForwardSeries buildForwardSeries(
   final today = day(now);
   final end = day(to);
   final from = addCalendarDays(today, -kReminderGraceDays);
-  final monthEnd = DateTime(now.year, now.month + 1, 0);
-  final byKey = <String, RecurringHit>{
-    for (final h in patterns) h.key: h,
-    for (final h in savings) h.key: h,
-  };
-  DateTime step(RecurringHit h, DateTime d) =>
-      h.cycle?.nextAfter(d) ??
-      DateTime(d.year, d.month, d.day + h.intervalDays);
-  final reminderCategory = {
+  final categories = {
     for (final r in finance.reminders) r.id: r.categoryId,
+    for (final h in patterns) h.key: h.categoryId,
   };
-  String catOf(DueBill b) => b.reminderId != null
-      ? reminderCategory[b.reminderId] ?? 'other_expense'
-      : byKey[b.patternKey]!.categoryId;
 
   final items = <ForwardItem>[];
-  // A spend pattern's dates after [due], only past this month, where the
-  // bills match the monthly budget's.
-  void repeatSpend(RecurringHit h, DateTime due) {
-    for (var d = step(h, due); !d.isAfter(end); d = step(h, d)) {
-      if (!d.isAfter(monthEnd)) continue;
-      items.add(
-        ForwardItem(
-          DueBill(
-            due: d,
-            label: h.label,
-            amount: h.expectedAmount,
-            patternKey: h.key,
-          ),
-          ForwardKind.spend,
-          h.categoryId,
-        ),
-      );
-    }
-  }
-
-  // The bills the monthly budget counts, then their repeats.
-  final listed = <String>{};
   for (final b in billsDue(
     finance,
     patterns: patterns,
@@ -157,47 +125,26 @@ ForwardSeries buildForwardSeries(
     to: end,
     now: now,
   )) {
-    items.add(ForwardItem(b, ForwardKind.spend, catOf(b)));
-    final key = b.patternKey;
-    if (key == null) continue;
-    listed.add(key);
-    repeatSpend(byKey[key]!, day(b.due));
-  }
-  // A pattern billsDue would list but for its current date being paid (by
-  // hand, or by an alert waiting for review) still repeats after it.
-  for (final h in patterns) {
-    if (h.type != TxType.expense ||
-        hidden.contains(h.key) ||
-        listed.contains(h.key) ||
-        isTransferCategory(h.categoryId)) {
-      continue;
-    }
-    final due = day(h.nextDue);
-    if (due.isBefore(from) || due.isAfter(end)) continue;
-    if (finance.reminders.any(
-      (r) =>
-          r.expectedAmount != null &&
-          !isTransferCategory(r.categoryId) &&
-          reminderCoversHit(r, h, now),
-    )) {
-      continue;
-    }
-    repeatSpend(h, due);
+    items.add(
+      ForwardItem(
+        b,
+        ForwardKind.spend,
+        categories[b.reminderId ?? b.patternKey] ?? 'other_expense',
+      ),
+    );
   }
 
   // A pattern's first date still owed; null when hidden or stopped (past
   // its date by more than the grace days).
   DateTime? startOf(RecurringHit h) {
     if (hidden.contains(h.key)) return null;
-    var d = day(h.nextDue);
-    if (hitMarkedPaid(finance, h)) d = step(h, d);
+    final d = day(h.nextDue);
     return d.isBefore(from) ? null : d;
   }
 
   void addPattern(RecurringHit h, ForwardKind kind) {
-    final first = startOf(h);
-    if (first == null) return;
-    for (var d = first; !d.isAfter(end); d = step(h, d)) {
+    if (startOf(h) == null) return;
+    for (final d in owedDates(finance, h, end)) {
       items.add(
         ForwardItem(
           DueBill(
@@ -219,7 +166,7 @@ ForwardSeries buildForwardSeries(
       categoryById(categoryId, fallbackType: TxType.expense).type ==
           TxType.expense;
 
-  for (final h in savings) {
+  for (final h in owedHits(finance, savings, now)) {
     // A chit with its own reminder counts once, as the reminder.
     if (finance.reminders.any(
       (r) =>
@@ -231,8 +178,12 @@ ForwardSeries buildForwardSeries(
     }
     addPattern(h, ForwardKind.savings);
   }
-  for (final h in patterns) {
-    if (h.type == TxType.income) addPattern(h, ForwardKind.income);
+  final income = [
+    for (final h in owedHits(finance, patterns, now))
+      if (h.type == TxType.income) h,
+  ];
+  for (final h in income) {
+    addPattern(h, ForwardKind.income);
   }
 
   // The reminders billsDue leaves out.
@@ -245,11 +196,8 @@ ForwardSeries buildForwardSeries(
     if (reminderIsIncome(r)) {
       // A salary the app already spots counts once, as its pattern; a
       // stopped one leaves the reminder to stand in.
-      if (patterns.any(
-        (h) =>
-            h.type == TxType.income &&
-            h.categoryId == r.categoryId &&
-            startOf(h) != null,
+      if (income.any(
+        (h) => h.categoryId == r.categoryId && startOf(h) != null,
       )) {
         continue;
       }

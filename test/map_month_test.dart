@@ -161,7 +161,7 @@ void main() {
     // The row dated ahead counts, as it does on Breakdown.
     expect(block('Entertainment', 900), findsOneWidget);
     expect(find.text(fmtMoneyWhole(60000 - 10400)), findsOneWidget);
-    expect(find.text('left of ₹60,000 this month'), findsOneWidget);
+    expect(find.text('left, ₹10,400 spent of ₹60,000'), findsOneWidget);
     expect(find.text('Today'), findsOneWidget);
   });
 
@@ -260,7 +260,7 @@ void main() {
     // A past month plays to its own last day.
     final last = DateTime(month.year, month.month, 0);
     expect(find.text(dayMonthFormat.format(last)), findsOneWidget);
-    expect(find.text('was left of ₹60,000'), findsOneWidget);
+    expect(find.text('was left, ₹1,100 spent of ₹60,000'), findsOneWidget);
 
     await tester.pumpWidget(host(month));
     await settle(tester);
@@ -313,10 +313,7 @@ void main() {
       shown: next,
       seed: (p) => spend(p, 'food', 500, DateTime(next.year, next.month, 3)),
     );
-    expect(
-      find.text('left of ₹60,000 in ${monthFormat.format(next)}'),
-      findsOneWidget,
-    );
+    expect(find.text('left, ₹500 spent of ₹60,000'), findsOneWidget);
     expect(find.textContaining('was left'), findsNothing);
   });
 
@@ -336,8 +333,8 @@ void main() {
   ) async {
     await pump(tester, budget: 10000, seed: usual);
     expect(find.text('₹400'), findsOneWidget);
-    expect(find.text('over the ₹10,000 budget'), findsOneWidget);
-    await tester.tap(find.text('over the ₹10,000 budget'));
+    expect(find.text('over, ₹10,400 spent of ₹10,000'), findsOneWidget);
+    await tester.tap(find.text('over, ₹10,400 spent of ₹10,000'));
     expect(details, [DashboardSection.monthlyBudget]);
   });
 
@@ -778,7 +775,7 @@ void main() {
         },
       );
       expect(find.textContaining('Nothing used yet'), findsNothing);
-      expect(find.text('left of ₹60,000 this month'), findsOneWidget);
+      expect(find.text('left, ₹0 spent of ₹60,000'), findsOneWidget);
       expect(
         find.text('₹52,000 left, counting payments to review'),
         findsOneWidget,
@@ -798,7 +795,7 @@ void main() {
       const line = '₹31,600 left once budget bills are paid';
       expect(find.text(line), findsOneWidget);
       expect(
-        find.bySemanticsLabel('₹49,600 left of ₹60,000 this month. $line'),
+        find.bySemanticsLabel('₹49,600 left, ₹10,400 spent of ₹60,000. $line'),
         findsOneWidget,
       );
       // Not on a day of it, nor on another month.
@@ -824,7 +821,7 @@ void main() {
           await rent(p);
         },
       );
-      expect(find.text('left of ₹20,000 this month'), findsOneWidget);
+      expect(find.text('left, ₹10,400 spent of ₹20,000'), findsOneWidget);
       expect(
         find.text('₹8,800 over once budget bills are paid'),
         findsOneWidget,

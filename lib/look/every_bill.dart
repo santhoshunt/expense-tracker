@@ -1,6 +1,8 @@
+import '../models/dashboard_layout.dart' show kAheadDays;
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../screens/dashboard_screen.dart' show budgetVerdict;
+import '../services/forward_series.dart';
 import '../services/recurring_detector.dart';
 import '../services/reminder_schedule.dart';
 import '../services/safe_to_spend.dart';
@@ -45,16 +47,107 @@ bool _generalCardName(String name) {
   return words.isNotEmpty && words.every(general.contains);
 }
 
-/// Every bill still due this month: the budget's [counted] bills and those
-/// it leaves out: the cards' own, reminders with no amount and reminders to
-/// move money. Soonest first, so an overdue one leads. The map's tile counts
-/// these and Bills lists them; for what comes after, Bills asks again up to
-/// [till].
+/// "Today", "Wed 13 Jan": no year on a day close by, though it is another.
+String billDay(DateTime d, {required DateTime now}) =>
+    calendarDaysBetween(now, d).abs() > 1 &&
+        calendarDaysBetween(now, d).abs() < 90
+    ? fmtCountIn(DateTime(d.year, d.month, d.day))
+    : fmtDayHeading(d, now: now);
+
+/// The least number of days the bills due look ahead.
+const int kBillsDueDays = 7;
+
+/// The last day the bills due look at: the month's, or a week from [now]
+/// when that is later.
+DateTime billsDueEnd(DateTime now) {
+  final month = DateTime(now.year, now.month + 1, 0);
+  final week = DateTime(now.year, now.month, now.day + kBillsDueDays);
+  return week.isAfter(month) ? week : month;
+}
+
+/// The card EMI bills dated after [now]'s day and up to [end]: each whole,
+/// as the bank bills it. What a card owes leaves an EMI out until its bill
+/// date ([FinanceProvider.cardDue]) and holds it from then on, so it is
+/// never in its card's own bill here as well. Up to [now]'s day only the
+/// charges the app has still to record ([emiChargesDue]) are left.
+List<DueBill> _emiBillsDue(
+  FinanceProvider finance, {
+  required DateTime now,
+  required DateTime end,
+}) {
+  final today = DateTime(now.year, now.month, now.day);
+  return [
+    for (final b in emiChargesDue(finance, now: now))
+      if (!b.due.isAfter(today)) b,
+    for (final card in finance.openAccounts)
+      if (card.isCard)
+        for (final plan in card.emiPlans)
+          for (final bill in plan.bills)
+            if (bill.date.isAfter(today) && !bill.date.isAfter(end))
+              DueBill(
+                due: bill.date,
+                label: plan.label.trim().isEmpty
+                    ? '${card.name} EMI'
+                    : '${plan.label.trim()} EMI · ${card.name}',
+                amount: bill.total,
+                emiPlanId: plan.id,
+              ),
+  ];
+}
+
+/// Every bill due up to [till], [billsDueEnd] when null: the map's tile
+/// counts these and Bills lists them, each once. The bills the 31 days ahead
+/// take off the balance ([buildForwardSeries]; [series] when the caller has
+/// it), the card EMIs, and what [everyBillThisMonth] adds.
+List<DueBill> everyBillDue(
+  FinanceProvider finance, {
+  required List<RecurringHit> patterns,
+  required Set<String> hidden,
+  required DateTime now,
+  DateTime? till,
+  ForwardSeries? series,
+  void Function(DueBill reminder, String cardId)? onCardsOwn,
+}) {
+  final end = till ?? billsDueEnd(now);
+  // Always the whole 31 days: a payment waiting for review pays the first
+  // bill it can, and which one that is must not depend on [till].
+  final ahead =
+      series ??
+      buildForwardSeries(
+        finance,
+        patterns: patterns,
+        hidden: hidden,
+        now: now,
+        to: DateTime(now.year, now.month, now.day + kAheadDays - 1),
+      );
+  return everyBillThisMonth(
+    finance,
+    [
+      for (final day in ahead.days)
+        for (final i in day.items)
+          if (i.kind == ForwardKind.spend &&
+              i.bill.emiPlanId == null &&
+              !i.bill.due.isAfter(end))
+            i.bill,
+      ..._emiBillsDue(finance, now: now, end: end),
+    ]..sort((a, b) => a.due.compareTo(b.due)),
+    now,
+    till: end,
+    onCardsOwn: onCardsOwn,
+  );
+}
+
+/// Every bill due up to [till], the month's end when null: the [counted]
+/// bills and those no budget counts: the cards' own, reminders with no
+/// amount and reminders to move money. Soonest first, so an overdue one
+/// leads. [onCardsOwn] hears of each reminder left out because it is about a
+/// card's own bill.
 List<DueBill> everyBillThisMonth(
   FinanceProvider finance,
   List<DueBill> counted,
   DateTime now, {
   DateTime? till,
+  void Function(DueBill reminder, String cardId)? onCardsOwn,
 }) {
   final end = till ?? DateTime(now.year, now.month + 1, 0);
   final cards = [
@@ -129,6 +222,7 @@ List<DueBill> everyBillThisMonth(
       }
       if (!taken.add('${a.id} $due')) continue;
       if (listed && calendarDaysBetween(due, now) > 0) overdue.add(r.id);
+      if (listed) onCardsOwn?.call(b, a.id);
       return true;
     }
     return false;

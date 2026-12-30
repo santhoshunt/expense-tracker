@@ -59,18 +59,162 @@ class UpcomingItem {
   bool get paid => cardStatus?.phase == CardBillPhase.paid;
 }
 
-/// Whether [h]'s next occurrence was marked paid by hand (its alert never
-/// came): then it is not due, here or in the monthly budget's bills.
+/// Whether a date of [h] since its last payment was marked paid by hand (its
+/// alert never came).
 bool hitMarkedPaid(FinanceProvider finance, RecurringHit h) {
   final through = DateTime.tryParse(finance.patternPaidThrough(h.key) ?? '');
-  if (through == null) return false;
-  final due = DateTime(h.nextDue.year, h.nextDue.month, h.nextDue.day);
-  return !due.isAfter(through);
+  return through != null && !_day(h.firstDue).isAfter(through);
 }
 
-/// Card bills with something outstanding, detected repeats the user has not
-/// hidden or marked paid, and reminders from a week before their due day,
-/// soonest first.
+/// The mark [h] had before its latest one by hand: the date before the last
+/// it covers, or null when that is its first since the last payment. For
+/// Mark unpaid, which takes back one.
+String? hitMarkBefore(FinanceProvider finance, RecurringHit h) {
+  final through = DateTime.tryParse(finance.patternPaidThrough(h.key) ?? '');
+  if (through == null) return null;
+  DateTime? before;
+  for (var d = _day(h.firstDue); ; d = h.after(d)) {
+    if (h.after(d).isAfter(through)) break;
+    before = d;
+  }
+  return before == null
+      ? null
+      : '${monthKey(before)}-${'${before.day}'.padLeft(2, '0')}';
+}
+
+DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
+
+/// [hits] with each payment's [RecurringHit.nextDue] at the first date still
+/// owed as of [now], soonest first. A date is paid without a payment to see
+/// when it was marked paid by hand, or when the reminder that stands for it
+/// ([reminderCoversHit]) is. Every list of what is due reads its dates
+/// here, so they agree; a payment has ended once this date is more than
+/// [kReminderGraceDays] past. Hits already moved stay as they are. [hits]
+/// holds every payment: a paid reminder settles one of them, and none while
+/// it could be another's.
+List<RecurringHit> owedHits(
+  FinanceProvider finance,
+  List<RecurringHit> hits,
+  DateTime now,
+) {
+  /// The other payments [paid] of [r] may stand for as well: with the same
+  /// amount and category, one made or first due around it.
+  int others(RecurringHit h, Reminder r, DateTime paid) => hits
+      .where(
+        (o) =>
+            o.key != h.key &&
+            _sameBill(r, o) &&
+            [o.lastDate, o.firstDue, o.after(o.firstDue)].any(
+              (d) => calendarDaysBetween(d, paid).abs() <= kReminderGraceDays,
+            ),
+      )
+      .map((o) => o.key)
+      .toSet()
+      .length;
+
+  RecurringHit owed(RecurringHit h) {
+    final through = DateTime.tryParse(finance.patternPaidThrough(h.key) ?? '');
+    final own = [
+      for (final r in finance.reminders)
+        if (_sameBill(r, h)) r,
+    ];
+    if (own.isEmpty && through == null) return h;
+    var hit = h;
+    for (var i = 0; i < kMaxReminderCatchUp; i++) {
+      final due = _day(hit.nextDue);
+      // The reminder is the bill, and says itself what is paid.
+      if (own.any((r) => _repeatsAs(r, h) && reminderCoversHit(r, hit, now))) {
+        break;
+      }
+      DateTime? next;
+      final settled = [
+        for (final r in own)
+          if (_paidOccurrence(r, due) case final paid?) (r, paid),
+      ];
+      for (final (r, paid) in settled) {
+        if (others(h, r, paid) >= settled.length) continue;
+        // On the reminder's own dates: counted from the payment's, the two
+        // would part.
+        next = _repeatsAs(r, h)
+            ? reminderDueDatesBetween(
+                r,
+                addCalendarDays(paid, 1),
+                DateTime(paid.year, paid.month + r.cycle.months + 1, 0),
+              ).firstOrNull
+            : hit.after(due);
+        if (next != null) break;
+      }
+      if (next == null && through != null && !due.isAfter(through)) {
+        next = hit.after(due);
+      }
+      if (next == null) break;
+      hit = hit.owedFrom(next);
+    }
+    return hit;
+  }
+
+  return [for (final h in hits) owed(h)]..sort((a, b) {
+    final byDate = a.nextDue.compareTo(b.nextDue);
+    return byDate != 0 ? byDate : a.key.compareTo(b.key);
+  });
+}
+
+/// Every date of [h] from its [RecurringHit.nextDue] through [end]. From the
+/// one a reminder that repeats as it does stands for, the later dates are
+/// the reminder's own.
+List<DateTime> owedDates(
+  FinanceProvider finance,
+  RecurringHit h,
+  DateTime end,
+) {
+  final own = [
+    for (final r in finance.reminders)
+      if (_sameBill(r, h) && _repeatsAs(r, h)) r,
+  ];
+  bool reminded(DateTime d) =>
+      own.any((r) => _occurrencesNear(r, d).isNotEmpty);
+  final out = <DateTime>[];
+  var d = _day(h.nextDue);
+  while (!d.isAfter(end)) {
+    out.add(d);
+    if (reminded(d)) break;
+    d = h.after(d);
+    if (reminded(d)) break;
+  }
+  return out;
+}
+
+/// Whether [r] comes as often as [h], and so goes on standing for it.
+bool _repeatsAs(Reminder r, RecurringHit h) =>
+    !r.isOnce && r.cycle.months == (h.cycle?.months ?? 1);
+
+/// The dates of [r] close enough to [due] to stand for a payment due then.
+List<DateTime> _occurrencesNear(Reminder r, DateTime due) =>
+    reminderDueDatesBetween(
+      r,
+      addCalendarDays(due, -_kCoverDays),
+      addCalendarDays(due, _kCoverDays),
+    );
+
+/// The occurrence of [r] that stands for a payment due on [due] and is
+/// marked paid ([Reminder.lastPaidMonth] alone: one from before the reminder
+/// was made is not paid); null when there is none.
+DateTime? _paidOccurrence(Reminder r, DateTime due) {
+  final paid = r.lastPaidMonth;
+  if (paid == null) return null;
+  return _occurrencesNear(
+    r,
+    due,
+  ).where((d) => paid.compareTo(monthKey(d)) >= 0).firstOrNull;
+}
+
+/// How many days ahead a detected payment is listed.
+const int _kUpcomingDays = 14;
+
+/// Card bills with something outstanding, detected repeats due within
+/// [_kUpcomingDays] or up to a week overdue that the user has not hidden or
+/// marked paid, and reminders from a week before their due day, soonest
+/// first. [hits] may hold every pattern.
 List<UpcomingItem> buildUpcomingItems(
   FinanceProvider finance, {
   required List<RecurringHit> hits,
@@ -99,11 +243,12 @@ List<UpcomingItem> buildUpcomingItems(
       ),
     );
   }
-  for (final h in hits) {
-    if (hidden.contains(h.key) || hitMarkedPaid(finance, h)) continue;
+  for (final h in owedHits(finance, hits, now)) {
+    if (hidden.contains(h.key)) continue;
+    final days = h.daysUntil(now);
+    if (days > _kUpcomingDays || days < -kReminderGraceDays) continue;
     // A reminder for the same payment is its row already.
     if (finance.reminders.any((r) => reminderCoversHit(r, h, now))) continue;
-    final days = h.daysUntil(now);
     items.add(
       UpcomingItem(
         kind: UpcomingKind.recurring,
@@ -148,7 +293,7 @@ List<UpcomingItem> buildUpcomingItems(
 /// - an Add it for me reminder whose name reads as the hit's payee: it
 ///   notes its own rows with its name, which the detector then groups;
 /// - any reminder in the hit's category expecting the same amount (to the
-///   rupee) due within 3 days of the hit's next date.
+///   rupee) with a date it still owes within 3 days of the hit's next date.
 bool reminderCoversHit(Reminder r, RecurringHit h, DateTime now) {
   // A finished one-time reminder is gone from Upcoming; it must not keep
   // hiding the payment it once stood for.
@@ -160,10 +305,25 @@ bool reminderCoversHit(Reminder r, RecurringHit h, DateTime now) {
         .trim();
     if (name.isNotEmpty && h.key == 'expense|$name') return true;
   }
-  final expected = r.expectedAmount;
-  if (expected == null || (expected - h.expectedAmount).abs() >= 1) {
-    return false;
+  if (!_sameBill(r, h)) return false;
+  final next = reminderNextDue(r, now);
+  if (!_repeatsAs(r, h)) {
+    return calendarDaysBetween(h.nextDue, next).abs() <= _kCoverDays;
   }
-  if (r.categoryId != h.categoryId) return false;
-  return calendarDaysBetween(h.nextDue, reminderNextDue(r, now)).abs() <= 3;
+  // Not its next alone: an overdue one lists the date after it as well.
+  return _occurrencesNear(
+    r,
+    h.nextDue,
+  ).any((d) => !d.isBefore(next) && !reminderOccurrenceDone(r, d));
+}
+
+/// How far apart a reminder's date and the payment's it stands for may be.
+const int _kCoverDays = 3;
+
+bool _sameBill(Reminder r, RecurringHit h) {
+  final expected = r.expectedAmount;
+  return expected != null &&
+      h.type == TxType.expense &&
+      (expected - h.expectedAmount).abs() < 1 &&
+      r.categoryId == h.categoryId;
 }

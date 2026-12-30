@@ -25,7 +25,7 @@ import 'notices_page.dart';
 import 'recap_page.dart';
 
 /// What the budget has left, how far over it the month is, or with no budget
-/// what the month spent: "₹24,400" and "left of ₹60,000 this month".
+/// what the month spent: "₹24,400" and "left, ₹35,600 spent of ₹60,000".
 typedef MonthLeft = ({
   String amount,
   String words,
@@ -110,8 +110,8 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
   SafeToSpend? _safe;
   List<DueBill> _bills = const [];
 
-  /// Every bill still due this month, for a build. Before [leftOf] and
-  /// [monthTiles], which count with it.
+  /// Every bill due by the month's end or in the next 7 days, for a build
+  /// ([everyBillDue]). Before [leftOf] and [monthTiles], which count with it.
   List<DueBill> watchMonthBills(FinanceProvider finance, DateTime now) {
     final (cap, hiddenKey) = context.select<SettingsProvider, (double, String)>(
       // A bill hidden or shown again changes them.
@@ -127,17 +127,24 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     final seen = TickerMode.valuesOf(context).enabled;
     if (_billsKey == key || (!seen && _billsKey != null)) return _bills;
     _billsKey = key;
+    final patterns = regularPayments(finance, now);
+    final hidden = context.read<SettingsProvider>().hiddenUpcoming;
     final safe = computeSafeToSpend(
       finance,
       // The bills do not depend on the cap, but without one there is no
       // answer at all.
       cap: cap > 0 ? cap : 1,
-      patterns: regularPayments(finance, now),
-      hidden: context.read<SettingsProvider>().hiddenUpcoming,
+      patterns: patterns,
+      hidden: hidden,
       now: now,
     )!;
     _safe = cap > 0 ? safe : null;
-    return _bills = everyBillThisMonth(finance, safe.bills, now);
+    return _bills = everyBillDue(
+      finance,
+      patterns: patterns,
+      hidden: hidden,
+      now: now,
+    );
   }
 
   /// The Overview's import warnings, most urgent first, worked out again
@@ -177,7 +184,7 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     final thisMonth = month.year == now.year && month.month == now.month;
     final when = thisMonth ? 'this month' : 'in ${monthFormat.format(month)}';
     final on = day == null ? null : '$day ${monthFormat.format(month)}';
-    final budget = fmtMoneyWhole(cap);
+    final used = '${fmtMoneyWhole(spent)} spent of ${fmtMoneyWhole(cap)}';
     final left = asShown(cap - spent, fmtMoneyWhole);
     final over = cap > 0 && left < 0;
     final safe = thisMonth && day == null ? _safe : null;
@@ -186,16 +193,16 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     if (cap <= 0) {
       words = on != null ? 'spent by $on' : 'spent $when. Tap to set a budget.';
     } else if (over) {
-      words = 'over the $budget budget';
+      words = 'over, $used';
     } else if (on != null) {
       words = 'left on $on';
     } else if (month.isBefore(DateTime(now.year, now.month))) {
-      words = 'was left of $budget';
+      words = 'was left, $used';
     } else if (thisMonth && spent <= 0 && !waiting) {
       words = 'to spend this month. Nothing used yet.';
     } else {
       // A month ahead is reached when a row is dated into it.
-      words = 'left of $budget $when';
+      words = 'left, $used';
     }
     return (
       amount: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
@@ -297,12 +304,16 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     final bills = _bills;
     if (bills.isNotEmpty) {
       final next = bills.first;
-      final late = next.due.isBefore(DateTime(now.year, now.month, now.day));
+      // Charges the app has still to record are nothing to pay late.
+      final late =
+          next.emiPlanId == null &&
+          next.due.isBefore(DateTime(now.year, now.month, now.day));
       due = (
         title: '${bills.length} ${bills.length == 1 ? 'bill' : 'bills'} due',
         words:
-            '${late ? 'Overdue' : 'Next'}: ${next.label}, '
-            '${fmtDayHeading(next.due, now: now)}',
+            '${late ? 'Overdue' : 'Next'}: '
+            '${next.label.replaceAll(' · ', ', ')}, '
+            '${billDay(next.due, now: now)}',
         quiet: false,
         // Bills lists the same ones first. Drawn alone, outside the new
         // look, the tile opens them as a sheet.
@@ -320,7 +331,11 @@ mixin MonthFacts<T extends StatefulWidget> on State<T> {
     } else {
       due = (
         title: 'No bills due',
-        words: 'Nothing due in ${monthFormat.format(now)}',
+        words: switch (billsDueEnd(now)) {
+          final end when end.month != now.month =>
+            'Nothing due by ${fmtDateCompact(end)}',
+          _ => 'Nothing due in ${monthFormat.format(now)}',
+        },
         quiet: true,
         onTap: () => isNewLook(context)
             ? goBills(context)

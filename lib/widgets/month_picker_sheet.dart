@@ -31,33 +31,66 @@ Future<DateTime?> _lookMonths(
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
         ),
       ),
-      Flexible(
-        child: ListView.builder(
-          shrinkWrap: true,
-          padding: EdgeInsets.fromLTRB(
-            kLookSide,
-            0,
-            kLookSide,
-            12 + MediaQuery.viewPaddingOf(ctx).bottom,
-          ),
-          itemCount: months.length,
-          itemBuilder: (_, i) {
-            final m = months[i];
-            final on = selected?.year == m.year && selected?.month == m.month;
-            return Semantics(
-              selected: on,
-              child: LookLine(
-                title: fmtMonth(m),
-                trailing: on ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(ctx, m),
-              ),
-            );
-          },
-        ),
-      ),
+      Flexible(child: _LookMonthList(months, selected)),
     ],
   ),
 );
+
+/// Opens with the [selected] month in sight, however far down it is.
+class _LookMonthList extends StatefulWidget {
+  final List<DateTime> months;
+  final DateTime? selected;
+
+  const _LookMonthList(this.months, this.selected);
+
+  @override
+  State<_LookMonthList> createState() => _LookMonthListState();
+}
+
+class _LookMonthListState extends State<_LookMonthList> {
+  final _selected = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    // Before the sheet has slid in.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final line = _selected.currentContext;
+      if (line != null) Scrollable.ensureVisible(line, alignment: 0.4);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    padding: EdgeInsets.fromLTRB(
+      kLookSide,
+      0,
+      kLookSide,
+      12 + MediaQuery.viewPaddingOf(context).bottom,
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final m in widget.months)
+          _line(
+            m,
+            m.year == widget.selected?.year &&
+                m.month == widget.selected?.month,
+          ),
+      ],
+    ),
+  );
+
+  Widget _line(DateTime m, bool on) => Semantics(
+    key: on ? _selected : null,
+    selected: on,
+    child: LookLine(
+      title: fmtMonth(m),
+      trailing: on ? const Icon(Icons.check) : null,
+      onTap: () => Navigator.pop(context, m),
+    ),
+  );
+}
 
 /// Fixed-height frosted sheet listing [months] (as given, normally newest
 /// first); resolves to the tapped month or null when dismissed. A long

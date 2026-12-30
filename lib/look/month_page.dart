@@ -19,22 +19,26 @@ import '../services/weekly_digest.dart';
 import '../services/year_comparison.dart';
 import '../utils/fiscal_year.dart';
 import '../utils/format.dart';
+import '../utils/haptics.dart';
+import '../widgets/chart_popup.dart';
+import '../widgets/info_tip.dart';
 import '../widgets/monthly_recap_card.dart' show paceWords;
 import '../widgets/pdf_export_flow.dart' show exportPeriodPdf;
 import '../widgets/period_picker.dart';
 import '../widgets/spend_comparison_cards.dart';
+import '../widgets/spending_heatmap.dart' show heatmapChoice, heatmapTotalLine;
 import 'compare_page.dart';
 import 'day_grid.dart';
 import 'every_bill.dart' show regularPayments;
 import 'history_page.dart';
 import 'look_charts.dart';
 import 'look_colors.dart';
+import 'look_part.dart';
 import 'look_parts.dart';
 import 'month_layout.dart';
 import 'recap_page.dart';
 import 'split_page.dart';
 import 'trend_map.dart';
-import 'week_page.dart';
 
 part 'trends_page.dart';
 part 'year_page.dart';
@@ -42,19 +46,36 @@ part 'year_page.dart';
 /// The three pages about a stretch of time, one tap apart.
 enum LookMonthView { month, trends, year }
 
+/// Where the Month page was left, while the app runs: the page used last and
+/// how far each of the three was scrolled. Home keeps it.
+class MonthSpot {
+  LookMonthView view = LookMonthView.month;
+
+  /// The places are of this month: another one starts at its top.
+  DateTime? month;
+  final Map<LookMonthView, double> places = {};
+}
+
 /// Opens the Month page on [month], at [part] when given. [heatmap] is what
 /// the day grid shows for this visit, '' for all spending, whatever is
-/// stored.
+/// stored. With [spot] it opens as it was left, on [view] when given.
 void openLookMonth(
   BuildContext context,
   DateTime month, {
-  LookMonthView view = LookMonthView.month,
+  LookMonthView? view,
   MonthPart? part,
   String? heatmap,
+  MonthSpot? spot,
 }) => openLookPage(
   context,
   'month',
-  (_) => LookMonthPage(month: month, view: view, part: part, heatmap: heatmap),
+  (_) => LookMonthPage(
+    month: month,
+    view: view ?? spot?.view ?? LookMonthView.month,
+    part: part,
+    heatmap: heatmap,
+    spot: spot,
+  ),
 );
 
 /// A month's money: its days, categories, names and what only moved; how it
@@ -64,6 +85,7 @@ class LookMonthPage extends StatefulWidget {
   final LookMonthView view;
   final MonthPart? part;
   final String? heatmap;
+  final MonthSpot? spot;
 
   const LookMonthPage({
     super.key,
@@ -71,6 +93,7 @@ class LookMonthPage extends StatefulWidget {
     this.view = LookMonthView.month,
     this.part,
     this.heatmap,
+    this.spot,
   });
 
   @override
@@ -87,14 +110,52 @@ class _LookMonthPageState extends State<LookMonthPage> {
   /// Where a widget's tap lands, shown for this visit though it is hidden.
   final GlobalKey _landing = GlobalKey();
 
-  /// The month under the columns, whose figures show.
+  /// The month of the columns whose figures show beside it.
   DateTime? _picked;
+
+  /// Where each of the three pages stands.
+  late final Map<LookMonthView, double> _places = _placesOf(widget.spot);
+
+  Map<LookMonthView, double> _placesOf(MonthSpot? spot) {
+    if (spot == null) return {};
+    if (spot.month != _month) spot.places.clear();
+    spot.month = _month;
+    return spot.places;
+  }
+
+  late ScrollController _scroll = _scrollOf(_view);
+
+  ScrollController _scrollOf(LookMonthView view) {
+    widget.spot?.view = view;
+    final scroll = ScrollController(initialScrollOffset: _places[view] ?? 0);
+    return scroll..addListener(() => _places[view] = scroll.offset);
+  }
+
+  /// Another of the three pages, as it was left; at its [top] when it is
+  /// about something else now.
+  void _turn(LookMonthView view, {bool top = false}) {
+    if (top) _places.remove(view);
+    if (view == _view) return;
+    final old = _scroll;
+    setState(() {
+      _view = view;
+      _picked = null;
+      _scroll = _scrollOf(view);
+    });
+    // The page it moved is still on screen in this frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   final _comparison = Kept<MonthComparison>();
   final _yearComparison = Kept<YearComparison?>();
   final _names = Kept<List<MerchantSpend>>();
   final _bills = Kept<List<DueBill>>();
-  final _digest = Kept<WeekDigest>();
 
   /// The page under its three choices, built and laid out again only when
   /// something it shows has changed ([_shown]).
@@ -147,6 +208,7 @@ class _LookMonthPageState extends State<LookMonthPage> {
     final finance = context.read<FinanceProvider>();
     final latest = latestMonthWithData(finance, finance.figuresNow);
     if (month.isAfter(latest)) month = latest;
+    widget.spot?.month = month;
     setState(() {
       _month = month;
       _picked = null;
@@ -154,11 +216,36 @@ class _LookMonthPageState extends State<LookMonthPage> {
     AppNav.instance.showDashboardMonth(month);
   }
 
-  void _pick(DateTime? month) => setState(() => _picked = month);
+  /// The figures of [month]'s columns beside the one that was tapped, so
+  /// nothing moves and nothing has to be scrolled to.
+  Future<void> _pick(
+    BuildContext column,
+    DateTime month, {
+    required List<(String, String)> rows,
+  }) async {
+    final box = column.findRenderObject()! as RenderBox;
+    Haptics.tick();
+    setState(() => _picked = month);
+    await showAnchoredBubble(
+      context,
+      anchor: chartAnchor(column, box.size.center(Offset.zero)),
+      maxWidth: kChartPopupWidth,
+      content: (_) => ChartPopup(
+        title: fmtMonth(month),
+        rows: rows,
+        link: InfoLink(
+          label: 'Open ${fmtMonth(month)}',
+          onTap: (_) => _openPicked(month),
+        ),
+        host: context,
+      ),
+    );
+    if (mounted && _picked == month) setState(() => _picked = null);
+  }
 
   /// A column's month as the page's own.
   void _openPicked(DateTime month) {
-    _view = LookMonthView.month;
+    _turn(LookMonthView.month, top: true);
     _show(month);
   }
 
@@ -235,6 +322,7 @@ class _LookMonthPageState extends State<LookMonthPage> {
       body: LayoutBuilder(
         builder: (context, box) => SingleChildScrollView(
           key: ValueKey(_view),
+          controller: _scroll,
           padding: const EdgeInsets.only(bottom: 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -274,10 +362,7 @@ class _LookMonthPageState extends State<LookMonthPage> {
                           fit(name, short),
                           spoken: name,
                           on: view == _view,
-                          onTap: () => setState(() {
-                            _view = view;
-                            _picked = null;
-                          }),
+                          onTap: () => _turn(view),
                         ),
                     ]);
                   },
@@ -408,15 +493,21 @@ class _LookMonthPageState extends State<LookMonthPage> {
     ]),
   );
 
-  Widget _howItCounts(String text) => LookSection(
+  Widget _howItCounts(String text) => LookPart(
+    id: 'counts',
     title: 'How it counts',
-    children: [
-      LookNote(text),
-      LookLine(
-        title: 'A category looks wrong?',
-        sub: 'Set up rules',
-        opens: true,
-        onTap: () => goCockpitRules(context),
+    sub: 'What is in these figures and what is not',
+    children: (_) => [
+      LookSection(
+        children: [
+          LookNote(text),
+          LookLine(
+            title: 'A category looks wrong?',
+            sub: 'Set up rules',
+            opens: true,
+            onTap: () => goCockpitRules(context),
+          ),
+        ],
       ),
     ],
   );
@@ -442,6 +533,23 @@ class _LookMonthPageState extends State<LookMonthPage> {
     );
   }
 
+  /// [part] folded to its answer, or open as it was left.
+  Widget _part(
+    MonthPart part, {
+    String? title,
+    required String sub,
+    bool open = false,
+    required List<Widget> Function() children,
+  }) => LookPart(
+    key: ValueKey(('part', part, _month)),
+    id: part.name,
+    title: title ?? part.label,
+    sub: sub,
+    open: open,
+    visit: part == widget.part && _month == widget.month,
+    children: (_) => children(),
+  );
+
   /// The parts in the order picked for them. Those that are one line stand
   /// together while they follow each other.
   List<Widget> _parts(
@@ -452,7 +560,17 @@ class _LookMonthPageState extends State<LookMonthPage> {
     final out = <Widget>[];
     var lines = <Widget>[];
     void close() {
-      if (lines.isNotEmpty) out.add(LookSection(children: lines));
+      if (lines.isNotEmpty) {
+        out.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: kLookSide),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: lines,
+            ),
+          ),
+        );
+      }
       lines = [];
     }
 
@@ -470,11 +588,7 @@ class _LookMonthPageState extends State<LookMonthPage> {
       }
       final section = switch (part) {
         MonthPart.dayByDay => _dayByDay(finance, settings, now),
-        MonthPart.byCategory => _byCategory(
-          finance.expenseByCategory(_month),
-          key: _month,
-          budgets: finance,
-        ),
+        MonthPart.byCategory => _categoriesPart(finance),
         MonthPart.topNames => _topNames(finance),
         _ => null,
       };
@@ -509,20 +623,49 @@ class _LookMonthPageState extends State<LookMonthPage> {
           );
     // An empty month still has its days; an empty ledger has nothing yet.
     if (!finance.hasTransactions && bills.isEmpty) return null;
-    return LookDayGrid(
-      month: _month,
-      bills: bills,
-      filter: _heatmap ?? settings.heatmapFilter,
-      onFilter: (f) {
-        // A pick is the user's own choice again, and stays.
-        setState(() => _heatmap = null);
-        settings.setHeatmapFilter(f);
-      },
+    final filter = _heatmap ?? settings.heatmapFilter;
+    final choice = heatmapChoice(finance, filter);
+    return _part(
+      MonthPart.dayByDay,
+      sub: [
+        heatmapTotalLine(
+          finance.expenseByDayInMonth(_month, only: choice?.filter),
+        ),
+        ?choice?.label,
+      ].join(', '),
+      open: true,
+      children: () => [
+        LookDayGrid(
+          month: _month,
+          bills: bills,
+          filter: filter,
+          onFilter: (f) {
+            // A pick is the user's own choice again, and stays.
+            setState(() => _heatmap = null);
+            settings.setHeatmapFilter(f);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget? _categoriesPart(FinanceProvider finance) {
+    final spend = finance.expenseByCategory(_month);
+    if (spend.isEmpty) return null;
+    final total = spend.fold(0.0, (s, e) => s + e.value);
+    final MapEntry(key: top, value: most) = spend.first;
+    return _part(
+      MonthPart.byCategory,
+      sub: [
+        '${spend.length} ${spend.length == 1 ? 'category' : 'categories'}',
+        if (total > 0) '${top.label} ${(most / total * 100).round()}%',
+      ].join(', '),
+      children: () => [_byCategory(spend, key: _month, budgets: finance)!],
     );
   }
 
   /// Every category of [spend], largest first. With [budgets], the limit of
-  /// one that has its own.
+  /// one that has its own. The year's has its name over it.
   Widget? _byCategory(
     List<MapEntry<TxCategory, double>> spend, {
     required Object key,
@@ -533,9 +676,10 @@ class _LookMonthPageState extends State<LookMonthPage> {
     final look = LookColors.of(context);
     final total = spend.fold(0.0, (s, e) => s + e.value);
     return LookSection(
-      title: MonthPart.byCategory.label,
-      trailing:
-          '${spend.length} ${spend.length == 1 ? 'category' : 'categories'}',
+      title: yearly ? MonthPart.byCategory.label : '',
+      trailing: yearly
+          ? '${spend.length} ${spend.length == 1 ? 'category' : 'categories'}'
+          : '',
       children: [
         LookShowAll(
           key: ValueKey(('categories', key)),
@@ -550,12 +694,12 @@ class _LookMonthPageState extends State<LookMonthPage> {
             return LookMoneyLine(
               leading: CategoryMark(c),
               title: c.label,
-              sub: [
-                if (total > 0)
-                  '${(v / total * 100).round()}% of the '
-                      '${yearly ? 'year' : 'month'}',
-                if (limit != null) 'budget ${fmtMoneyWhole(limit)}',
-              ].join(', '),
+              sub: shareWords(
+                v,
+                total,
+                of: yearly ? 'year' : 'month',
+                limit: limit,
+              ),
               bar: LookBar(
                 share: total <= 0 ? 0 : v / total,
                 color: blockColor(c.color),
@@ -587,34 +731,39 @@ class _LookMonthPageState extends State<LookMonthPage> {
     });
     // Said rather than left out: an empty start of a month reads as a fault.
     if (names.isEmpty && finance.expenseInMonth(_month) <= 0) return null;
-    return LookSection(
-      title: MonthPart.topNames.label,
-      trailing: names.isEmpty
-          ? ''
-          : '${names.length} ${names.length == 1 ? 'name' : 'names'}',
-      children: [
-        if (names.isEmpty)
-          LookNote(
-            'No identifiable merchants in ${fmtMonth(_month)} yet. Payments '
-            'to phone numbers, VPAs without a name and bank references are '
-            'left out; add a note to a payment to name it.',
-          ),
-        LookShowAll(
-          key: ValueKey(('names', _month)),
-          noun: 'names',
-          count: names.length,
-          line: (i) => LookMoneyLine(
-            title: names[i].label,
-            sub:
-                '${names[i].count} '
-                '${names[i].count == 1 ? 'payment' : 'payments'}',
-            figure: fmtMoneyWhole(names[i].total),
-            onTap: () => openLookHistory(
-              context,
-              HistorySubject.merchant(names[i].key, names[i].label),
-              _month,
+    return _part(
+      MonthPart.topNames,
+      sub: names.isEmpty
+          ? 'No names yet'
+          : '${names.length} ${names.length == 1 ? 'name' : 'names'}, '
+                '${names.first.label} ${fmtMoneyWhole(names.first.total)}',
+      children: () => [
+        LookSection(
+          children: [
+            if (names.isEmpty)
+              LookNote(
+                'No identifiable merchants in ${fmtMonth(_month)} yet. '
+                'Payments to phone numbers, VPAs without a name and bank '
+                'references are left out; add a note to a payment to name it.',
+              ),
+            LookShowAll(
+              key: ValueKey(('names', _month)),
+              noun: 'names',
+              count: names.length,
+              line: (i) => LookMoneyLine(
+                title: names[i].label,
+                sub:
+                    '${names[i].count} '
+                    '${names[i].count == 1 ? 'payment' : 'payments'}',
+                figure: fmtMoneyWhole(names[i].total),
+                onTap: () => openLookHistory(
+                  context,
+                  HistorySubject.merchant(names[i].key, names[i].label),
+                  _month,
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ],
     );
@@ -658,30 +807,6 @@ class _LookMonthPageState extends State<LookMonthPage> {
           '${fmtMoneyWhole(finance.transferOutInMonth(_month))} out, '
           '${fmtMoneyWhole(finance.transferInInMonth(_month))} in',
           () => split(LookSplit.moved),
-        );
-      case MonthPart.week:
-        // Under another month's figures it would read as that month's.
-        final today = weekClock();
-        if (_month != DateTime(today.year, today.month) ||
-            finance.firstTransactionDate == null) {
-          return null;
-        }
-        final d = _digest.of((
-          finance.revision,
-          _day(today),
-        ), () => buildWeekDigest(finance, weekStartOf(today), now: today));
-        final change = d.usual == null ? null : d.spent - d.usual!;
-        return line(
-          part.label,
-          [
-            '${fmtMoneyWhole(d.spent)} so far',
-            if (change != null)
-              negligibleDelta(change)
-                  ? 'about usual'
-                  : '${fmtMoneyWhole(change.abs())} '
-                        '${change > 0 ? 'over' : 'under'} usual',
-          ].join(', '),
-          () => openLookWeek(context, weekStartOf(today)),
         );
       case MonthPart.recap:
         // The month shown once it has ended, else the newest that has.

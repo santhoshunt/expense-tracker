@@ -7,6 +7,7 @@ import '../models/dashboard_layout.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import '../providers/settings_provider.dart';
+import '../services/weekly_digest.dart' show weekClock;
 import '../utils/format.dart';
 import '../widgets/balance_breakdown.dart';
 import '../widgets/motion.dart';
@@ -14,7 +15,9 @@ import 'look_colors.dart';
 import 'look_parts.dart';
 import 'map_layout.dart';
 import 'month_facts.dart';
+import 'month_layout.dart' show MonthPartPage;
 import 'month_player.dart';
+import 'month_tab.dart';
 import 'new_look_note.dart';
 import 'planets_month.dart' show balanceShown;
 import 'space_dress.dart' show spaceCategoryPicture;
@@ -29,9 +32,12 @@ const Duration kMapSettle = Duration(milliseconds: 500);
 
 const double _side = 12;
 
+/// A [LookHeading]'s name.
+const _partStyle = TextStyle(fontSize: 18, fontWeight: FontWeight.w600);
+
 /// This month's money as a map: a block per category sized by what it
 /// spent, a striped one for what the budget has left, and what waits for
-/// an answer.
+/// an answer. Under them the page goes on with [monthTabParts].
 class MapMonth extends StatefulWidget {
   final DateTime month;
 
@@ -73,7 +79,47 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
     widget.player?.addListener(_onDay);
   }
 
-  void _onDay() => setState(() {});
+  final _scroll = ScrollController();
+
+  /// Whether the player's bar was up when it was last heard.
+  bool _open = false;
+
+  void _onDay() {
+    final open = widget.player?.isOpen ?? false;
+    // The month plays on the map: further down the page nothing would show.
+    if (open && !_open && _scroll.hasClients && _scroll.offset > 0) {
+      final time = motionDuration(context, const Duration(milliseconds: 250));
+      time == Duration.zero
+          ? _scroll.jumpTo(0)
+          : _scroll.animateTo(0, duration: time, curve: Curves.easeOutCubic);
+    }
+    setState(() => _open = open);
+  }
+
+  /// What stands under the map, made again only when it can have changed:
+  /// playing the month changes none of it.
+  final _parts = Kept<List<Widget>>();
+
+  List<Widget> _partsOf(FinanceProvider finance, DateTime now) {
+    final settings = context.read<SettingsProvider>();
+    final shown = context.select<SettingsProvider, String>(
+      (s) => !s.isNewLook
+          ? ''
+          : [for (final p in s.monthParts(MonthPartPage.tab)) p.name].join('|'),
+    );
+    if (shown.isEmpty) return const [];
+    DateTime day(DateTime d) => DateTime(d.year, d.month, d.day);
+    return _parts.of(
+      (finance.revision, widget.month, day(now), day(weekClock()), shown),
+      () => monthTabParts(
+        context,
+        finance: finance,
+        settings: settings,
+        month: widget.month,
+        now: now,
+      ),
+    );
+  }
 
   @override
   void didUpdateWidget(MapMonth old) {
@@ -102,6 +148,7 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
     widget.player
       ?..removeListener(_onDay)
       ..settle(picked: true);
+    _scroll.dispose();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -118,21 +165,26 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
     required Size size,
     required double text,
     required double leftLeast,
+    required bool tight,
     required Map<String, double> names,
-  }) => _bend.of((revision, widget.month, size, text, left, leftLeast), () {
-    for (var more = 0.0; more <= 800; more += 40) {
-      final bend = bendFor(
-        rows,
-        left: left,
-        size: Size(size.width, size.height + more),
-        text: text,
-        leftLeast: leftLeast,
-        names: names,
-      );
-      if (bend != null) return (bend, more);
-    }
-    return (MapBend.none, 0);
-  });
+  }) => _bend.of(
+    (revision, widget.month, size, text, left, leftLeast, tight),
+    () {
+      for (var more = 0.0; more <= 800; more += 40) {
+        final bend = bendFor(
+          rows,
+          left: left,
+          size: Size(size.width, size.height + more),
+          text: text,
+          leftLeast: leftLeast,
+          tight: tight,
+          names: names,
+        );
+        if (bend != null) return (bend, more);
+      }
+      return (MapBend.none, 0);
+    },
+  );
 
   /// The month's rows, with no more blocks in the short row than [width] has
   /// room to name: the rest join the "N smaller" line. Nor three in the
@@ -209,6 +261,7 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
     _LeftBlock leftOn(int? day, double spent) =>
         _LeftBlock(look, leftOf(cap: cap, spent: spent, day: day, now: now));
     final leftBlock = leftOn(day, spent);
+    final parts = _partsOf(finance, now);
     // With no budget the striped block is measured against the whole month,
     // so the blocks still grow in it.
     double leftAt(double spent) => cap > 0 ? cap - spent : total * 0.42;
@@ -234,17 +287,37 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
             final tiles = beside ? tileHeight : tileHeight * 2 + 6;
             final leftLeast = leftBlock.leastHeight(context, width, text);
             final moreHeight = more?.heightAt(context, width) ?? 0;
+            final room =
+                box.maxHeight -
+                tiles -
+                12 -
+                (more == null ? 0 : moreHeight + 6) -
+                // The next part's name stays in sight, so the page is seen
+                // to go on.
+                (parts.isEmpty
+                    ? 0
+                    : 18 + lookTextSize(context, 'Budgets', _partStyle).height);
+            final restLeast = day == null
+                ? leftLeast
+                : leftOn(null, total).leastHeight(context, width, text);
+            // For that name the map gives up what its words can
+            // spare: in large text there is no other room.
+            final tight =
+                parts.isNotEmpty &&
+                mapMinHeight(rows, text: text, leftLeast: restLeast) > room;
             double heightFor(double leftLeast) => math.max(
-              mapMinHeight(rows, text: text, leftLeast: leftLeast),
-              box.maxHeight - tiles - 12 - (more == null ? 0 : moreHeight + 6),
+              mapMinHeight(
+                rows,
+                text: text,
+                leftLeast: leftLeast,
+                tight: tight,
+              ),
+              room,
             );
             final names = {
               for (final (e, small) in _MapBoardState._blocksOf(rows))
                 e.key.id: _Block.leastWidth(context, e, small: small),
             };
-            final restLeast = day == null
-                ? leftLeast
-                : leftOn(null, total).leastHeight(context, width, text);
             final (bend, taller) = _bendOf(
               rows,
               revision: finance.revision,
@@ -252,6 +325,7 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
               size: Size(width, heightFor(restLeast)),
               text: text,
               leftLeast: restLeast,
+              tight: tight,
               names: names,
             );
             final mapHeight = heightFor(leftLeast) + taller;
@@ -273,8 +347,8 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
               );
             }
 
-            return SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(_side, 0, _side, 6),
+            final top = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: _side),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -299,6 +373,7 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
                         playing: widget.player?.playsIn(month) ?? false,
                         names: names,
                         bend: bend,
+                        tight: tight,
                         leftBlock: leftBlock,
                         onTap: (id) => widget.onViewCategory(id, month),
                         onSmaller: () => isNewLook(context)
@@ -344,6 +419,27 @@ class _MapMonthState extends State<MapMonth> with MonthFacts<MapMonth> {
                 ],
               ),
             );
+            // All of it at once, not as it comes into sight: the map keeps
+            // its state and every planet its place however far the page goes.
+            return SingleChildScrollView(
+              controller: _scroll,
+              padding: EdgeInsets.only(bottom: parts.isEmpty ? 6 : 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Its own layer: scrolling draws no block again.
+                  RepaintBoundary(child: top),
+                  if (parts.isNotEmpty)
+                    RepaintBoundary(
+                      child: Column(
+                        key: ValueKey(month),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: parts,
+                      ),
+                    ),
+                ],
+              ),
+            );
           },
         ),
       ),
@@ -376,6 +472,7 @@ class _MapBoard extends StatefulWidget {
   final double text;
   final Map<String, double> names;
   final MapBend bend;
+  final bool tight;
   final bool playing;
   final Widget leftBlock;
   final void Function(String categoryId) onTap;
@@ -391,6 +488,7 @@ class _MapBoard extends StatefulWidget {
     required this.text,
     required this.names,
     required this.bend,
+    required this.tight,
     required this.playing,
     required this.leftBlock,
     required this.onTap,
@@ -428,6 +526,7 @@ class _MapBoardState extends State<_MapBoard> {
     grown: d.grown,
     text: widget.text,
     leftLeast: d.leftLeast,
+    tight: widget.tight,
     names: widget.names,
     bend: widget.bend,
   );
@@ -1176,11 +1275,11 @@ class MapTitle extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         const gap = 6.0;
-        final room = box.maxWidth - gap - (canNext ? 96 : 48);
+        final room = box.maxWidth - gap - (canNext ? 96 : 48) - kLookPick;
         double wide(String text, TextStyle style) =>
             lookTextSize(context, text, style).width;
         // The month and the balance share what the arrows leave and shrink
-        // alike in it. Where that would take the balance under 14, first the
+        // alike in it. Where that would take the balance under 13, first the
         // month is written short, then the balance too ("₹1.2M").
         var shownName = name;
         var shownFigure = figure;
@@ -1201,7 +1300,7 @@ class MapTitle extends StatelessWidget {
           shownName = n;
           shownFigure = f;
           figureWidth = width * k;
-          if (MediaQuery.textScalerOf(context).scale(18) * k >= 14) break;
+          if (MediaQuery.textScalerOf(context).scale(18) * k >= 13) break;
         }
         return Row(
           children: [
@@ -1218,15 +1317,23 @@ class MapTitle extends StatelessWidget {
                         onTap: onOpenDetails,
                         child: SizedBox(
                           height: 48,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              shownName,
-                              maxLines: 1,
-                              semanticsLabel: name,
-                              style: nameStyle,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    shownName,
+                                    maxLines: 1,
+                                    semanticsLabel: name,
+                                    style: nameStyle,
+                                  ),
+                                ),
+                              ),
+                              const LookPickMark(),
+                            ],
                           ),
                         ),
                       ),

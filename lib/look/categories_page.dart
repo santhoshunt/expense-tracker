@@ -103,7 +103,12 @@ extension on _CategoriesTabState {
               title: title,
               trailing: '${list.length}',
               children: [
-                CategoryTiles(categories: list, action: 'Edit', onPick: edit),
+                CategoryTiles(
+                  categories: list,
+                  action: 'Edit',
+                  groupOf: group,
+                  onPick: edit,
+                ),
               ],
             );
     }
@@ -178,15 +183,46 @@ extension on _CategoriesTabState {
   }
 }
 
+/// Asks which group [c] goes in, and puts it there, with Undo.
+Future<void> _putInGroup(BuildContext context, TxCategory c) async {
+  final finance = context.read<FinanceProvider>();
+  final messenger = ScaffoldMessenger.of(context);
+  final picked = await showPickerSheet<String>(
+    context: context,
+    title: 'Put ${c.label} in',
+    items: [
+      for (final g in finance.groups)
+        PickerItem(
+          value: g.id,
+          label: g.label,
+          leading: Icon(Icons.workspaces_outlined, color: blockColor(g.color)),
+        ),
+    ],
+  );
+  final group = finance.groups.where((g) => g.id == picked?.value).firstOrNull;
+  if (group == null) return;
+  finance.assignCategoryToGroup(c.id, group.id);
+  showUndoSnackBarOn(messenger, '${c.label} is in ${group.label}', () {
+    // Moved on since: that choice stays.
+    if (finance.groupIdOf(c.id) == group.id) {
+      finance.assignCategoryToGroup(c.id, null);
+    }
+  }, icon: Icons.workspaces_outlined);
+}
+
 extension on GroupsTab {
   Widget _look(BuildContext context, FinanceProvider finance) {
-    List<String> names(String? id) => [
+    List<String> names(String id) => [
       for (final c in allCategories)
-        if (finance.groupIdOf(c.id) == id &&
-            (id != null || finance.isGroupable(c) && !isToSortCategory(c.id)))
-          c.label,
+        if (finance.groupIdOf(c.id) == id) c.label,
     ];
-    final alone = names(null);
+    final alone = [
+      for (final c in allCategories)
+        if (finance.groupIdOf(c.id) == null &&
+            finance.isGroupable(c) &&
+            !isToSortCategory(c.id))
+          c,
+    ];
     return ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
@@ -228,7 +264,7 @@ extension on GroupsTab {
                   'Money-out transfers in a group\'s categories count in it '
                   'too. Only categories for spending, and those that only '
                   'move money, can join one. Budgets do not depend on groups. '
-                  'To put a category in a group, open the category.',
+                  'To move a category to another group, open the category.',
             ),
           ],
         ),
@@ -237,7 +273,14 @@ extension on GroupsTab {
             title: 'In no group',
             trailing: '${alone.length}',
             children: [
-              LookNote('${alone.join(', ')}. These add up under Other.'),
+              const LookNote(
+                'These add up under Other. Tap one to put it in a group.',
+              ),
+              CategoryTiles(
+                categories: alone,
+                action: 'Choose a group for',
+                onPick: (c) => _putInGroup(context, c),
+              ),
             ],
           ),
       ],

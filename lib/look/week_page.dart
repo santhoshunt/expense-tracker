@@ -8,7 +8,8 @@ import '../screens/add_transaction_sheet.dart';
 import '../screens/app_nav.dart';
 import '../screens/transactions_screen.dart'
     show TxFilterRequest, openLookPayments;
-import '../services/recurring_detector.dart' show RecurringHit, detectRecurring;
+import '../services/recurring_detector.dart'
+    show RecurringHit, detectRecurringPatterns;
 import '../services/upcoming_items.dart';
 import '../services/weekly_digest.dart';
 import '../utils/format.dart';
@@ -65,7 +66,7 @@ class _LookWeekPageState extends State<LookWeekPage> {
             finance,
             hits: _hits.of(
               (finance.revision, DateTime(now.year, now.month, now.day)),
-              () => detectRecurring(
+              () => detectRecurringPatterns(
                 finance.countedTransactions,
                 now: now,
                 alias: finance.merchantAlias,

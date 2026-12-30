@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:provider/provider.dart';
 
-import '../look/block_rows.dart';
+import '../look/balance_line.dart';
 import '../look/budget_colour.dart';
 import '../look/day_page.dart';
 import '../look/every_bill.dart';
@@ -572,7 +572,7 @@ class _SubscriptionTile extends StatelessWidget {
         ),
       ],
       if (kind != _SubKind.hidden)
-        (value: 'hide', title: 'Hide', sub: 'Also hides it from Coming up'),
+        (value: 'hide', title: 'Hide', sub: 'Also hides it from the bills due'),
     ],
   );
 
@@ -723,7 +723,7 @@ class _SubscriptionTile extends StatelessWidget {
           () => finance.restorePatternPaid(hit.key, before),
           icon: Icons.undo,
         );
-        await finance.restorePatternPaid(hit.key, null);
+        await finance.restorePatternPaid(hit.key, hitMarkBefore(finance, hit));
       case 'cycle':
         final finance = context.read<FinanceProvider>();
         final current = finance.subscriptionPinOf(hit.key);

@@ -79,7 +79,7 @@ class UpcomingMonitor {
         _hitsDay != day ||
         _hitsAhead != ahead) {
       detections++;
-      _hits = detectRecurring(
+      _hits = detectRecurringPatterns(
         rows,
         now: clock,
         alias: finance.merchantAlias,
@@ -251,16 +251,14 @@ class UpcomingMonitor {
         ));
       }
 
-      for (final h in _recurring(finance, clock)) {
+      for (final h in owedHits(finance, _recurring(finance, clock), clock)) {
         if (settings.hiddenUpcoming.contains(h.key)) continue;
-        // Marked paid by hand: its alert never came, so nothing to remind.
-        if (hitMarkedPaid(finance, h)) continue;
+        final days = h.daysUntil(clock);
+        if (days > recurringWindowDays || days < -_trackedOverdueDays) continue;
         // Its reminder notifies (or, adding itself, needs no reminding).
         if (finance.reminders.any((r) => reminderCoversHit(r, h, clock))) {
           continue;
         }
-        final days = h.daysUntil(clock);
-        if (days > recurringWindowDays) continue;
         final text = notificationText(NoteKind.payment, (
           title: 'Upcoming payment: ${h.label}',
           body: days < 0

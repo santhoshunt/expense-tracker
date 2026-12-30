@@ -29,6 +29,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// v2.15.0: what space draws says the same as the figures beside it, and
@@ -82,6 +83,8 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'look_v1': look.name,
       'theme_mode_v1': 'dark',
+      // The comet's part of Trends open.
+      'collapsed_sections_v1': ['look.opened.comet'],
       'monthly_budget_v1': budget,
       'transactions_v1': jsonEncode([for (final t in waiting) t.toJson()]),
     });
@@ -306,6 +309,13 @@ void main() {
       AppNav.instance.openHomeTab(home(tester), kHomeTabTransactions);
       await settle(tester);
       final marks = {for (final p in painters<PlanetPainter>(tester)) p.id};
+      // The last of them stand below the fold.
+      await tester.drag(
+        find.byType(ScrollablePositionedList),
+        const Offset(0, -300),
+      );
+      await settle(tester);
+      marks.addAll([for (final p in painters<PlanetPainter>(tester)) p.id]);
       expect(marks, containsAll(['shopping', 'food', 'bills', 'transport']));
       await stop(tester);
       // And they look it: the same colour, another world.

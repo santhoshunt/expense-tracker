@@ -1,13 +1,13 @@
 part of '../screens/transactions_screen.dart';
 
-// The new look's Payments: the list by day, its Filter page and its Select
-// mode. It draws the State that Classic draws, so filters, links into the
+// The new look's Payments: the list by day under the month in view, its
+// Filter page and its Select mode. It draws the State that Classic draws, so filters, links into the
 // tab and every action on a selection are the same code.
 
 const _typeLabels = {
   _Filter.all: 'All',
-  _Filter.expense: 'Expenses',
-  _Filter.income: 'Income',
+  _Filter.expense: 'Spent',
+  _Filter.income: 'Came in',
   _Filter.transfers: 'Transfers',
 };
 
@@ -86,16 +86,72 @@ extension _PaymentsPage on _TransactionsScreenState {
     });
   }
 
-  Future<void> _jumpToMonth([DateTime? from]) async {
+  /// The month of the first row in sight.
+  DateTime? _monthAtTop(_PageData page) {
+    if (page.months.isEmpty) return null;
+    final seen = _listPositions[_filter]!.itemPositions.value;
+    if (seen.isEmpty) return page.months.first;
+    final top = seen.fold(page.rowMonths.length - 1, (top, p) {
+      return math.min(top, p.index);
+    });
+    return page.rowMonths[top];
+  }
+
+  /// The list says what it shows, after each frame it moved in: the month
+  /// follows. Only the page's top is drawn again, and only on another month.
+  void _followMonth() {
+    if (!_newLook) return;
+    _listNew = false;
+    // On its way to a month picked, which stands at the top already.
+    if (_jumping.value) return;
+    _monthInView.show(_monthAtTop(_activeData));
+  }
+
+  Future<void> _jumpToMonth() async {
     final months = _activeData.months;
     if (months.isEmpty) return;
     final picked = await showMonthPickerSheet(
       context,
       title: 'Jump to month',
       months: months,
-      selected: from ?? months.first,
+      selected: _monthInView.month,
     );
-    if (picked != null && mounted) _scrollToMonth(picked);
+    if (picked != null && mounted) _goToMonth(picked);
+  }
+
+  /// Brings the first day of [month] in the list to its top; the page's top
+  /// names the month, so its own line in the list stays above it.
+  void _goToMonth(DateTime month) {
+    final list = _listCtrls[_filter]!;
+    final line = _activeData.monthIndexes[month];
+    if (line == null || !list.isAttached) return;
+    final to = line == 0 ? 0 : line + 1;
+    final run = ++_jumpRun;
+    _jumping.value = true;
+    _monthInView.show(month);
+    // The rows it landed on are known at the end of the frame, after what
+    // this adds to it.
+    void landed() => WidgetsBinding.instance
+      ..addPostFrameCallback(
+        (_) => scheduleMicrotask(() {
+          if (!mounted || run != _jumpRun) return;
+          _jumping.value = false;
+          _followMonth();
+        }),
+      )
+      ..ensureVisualUpdate();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      list.jumpTo(index: to);
+      landed();
+    } else {
+      list
+          .scrollTo(
+            index: to,
+            duration: const Duration(milliseconds: 400),
+            curve: Curves.easeOut,
+          )
+          .whenComplete(landed);
+    }
   }
 
   Widget _paymentsPage(
@@ -113,7 +169,33 @@ extension _PaymentsPage on _TransactionsScreenState {
     final all =
         picked.length == page.filtered.length && page.filtered.isNotEmpty;
     final byDate = _sort == _Sort.dateDesc || _sort == _Sort.dateAsc;
-    final waiting = [
+    // Another filter, type or sort is another list, read from its top.
+    final inputs = '${_filter.index}|$_pipelineFingerprint';
+    if (inputs != _listInputs) {
+      _listInputs = inputs;
+      _listRun++;
+      _listNew = true;
+      _jumpRun++;
+      _jumping.value = false;
+    }
+    // Known before the list is drawn: the top never names a month of the
+    // rows that were there before.
+    if (_listNew) {
+      _monthInView.month = page.months.firstOrNull;
+    } else if (!_jumping.value || !page.months.contains(_monthInView.month)) {
+      _monthInView.month = _monthAtTop(page);
+    }
+    // They scroll with the rows and stay while rows are chosen: no row moves
+    // under the finger that holds one.
+    final above = [
+      if (allConfirmed.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(kLookSide, 6, kLookSide, 4),
+          child: LookChoices([
+            for (final MapEntry(key: f, value: label) in _typeLabels.entries)
+              LookChip(label, on: f == _filter, onTap: () => _setFilter(f)),
+          ]),
+        ),
       if (reviews > 0)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: kLookSide),
@@ -126,80 +208,74 @@ extension _PaymentsPage on _TransactionsScreenState {
         ),
       if (finance.unseenCount > 0) _UnseenLine(count: finance.unseenCount),
     ];
+    // The row of four says the type, so it has no chip of its own above.
+    final on = filterChips.length + (_filter == _Filter.all ? 0 : 1);
     return ColoredBox(
       // The page round it has the sky.
       color: look.page,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_selecting)
-            LookHeader(
-              title: '${picked.length} selected',
-              onBack: _endSelection,
-              actions: [
-                LookButton(
-                  all ? 'None' : 'All',
-                  spoken: all ? 'Select none' : 'Select all shown',
-                  onTap: () => _update(() {
-                    if (all) {
-                      _selected.clear();
-                      _selectMode = true;
-                    } else {
-                      _selected.addAll(page.byId.keys);
-                    }
-                  }),
-                ),
-              ],
-            )
-          else
-            LookHeader(
-              title: 'Payments',
+          ListenableBuilder(
+            listenable: _monthInView,
+            builder: (context, _) => _PaymentsTop(
+              month: _monthInView.month,
+              page: page,
+              filters: on,
               onBack: widget.onBack,
-              actions: [
-                LookButton(
-                  filterChips.isEmpty
-                      ? 'Filter'
-                      : 'Filter ${filterChips.length}',
-                  spoken: filterChips.isEmpty
-                      ? 'Filter'
-                      : 'Filter, ${filterChips.length} on',
-                  onTap: _openFilterSheet,
-                ),
-                LookButton('Select', onTap: _enterSelectMode),
-                HomeMenu(tab: _menuTab, withSettings: true),
-              ],
+              onJump: _jumpToMonth,
+              onFilter: _openFilterSheet,
+              onSelect: _enterSelectMode,
+              menuTab: _menuTab,
+              choice: !_selecting
+                  ? null
+                  : (
+                      count: picked.length,
+                      all: all,
+                      onEnd: _endSelection,
+                      onMonth: _selectMonth,
+                      onAll: () => _update(() {
+                        if (all) {
+                          _selected.clear();
+                          _selectMode = true;
+                        } else {
+                          _selected.addAll(page.byId.keys);
+                        }
+                      }),
+                    ),
             ),
+          ),
           _chipStrip(filterChips),
           Expanded(
             // What stands round it comes and goes; without a key the list
             // would be a new one each time, back at its top.
             key: const ValueKey('payments-list'),
             child: page.filtered.isEmpty
-                ? Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ...waiting,
-                      Expanded(child: _emptyPage(allConfirmed)),
+                // As one page: in large text what stands above fills it.
+                ? CustomScrollView(
+                    slivers: [
+                      SliverList.list(children: above),
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _emptyPage(allConfirmed),
+                      ),
                     ],
                   )
                 : ScrollablePositionedList.builder(
                     // One list for all four types: a type is a filter here.
                     itemScrollController: _listCtrls[_filter],
                     itemPositionsListener: _listPositions[_filter],
-                    key: ValueKey(_filter),
+                    key: ValueKey((_filter, _listRun)),
                     itemCount: page.rows.length,
                     padding: const EdgeInsets.only(bottom: 24),
-                    // They scroll with the rows and stay while rows are
-                    // chosen: no row moves under the finger that holds one.
-                    itemBuilder: (_, i) => i > 0 || waiting.isEmpty
+                    // The first month stands at the page's top: its line in
+                    // the list holds what scrolls above the rows.
+                    itemBuilder: (_, i) => i > 0
                         ? _paymentItem(page, i, byDate)
                         : Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              ...waiting,
-                              _paymentItem(page, i, byDate),
-                            ],
+                            children: above,
                           ),
                   ),
           ),
@@ -261,14 +337,7 @@ extension _PaymentsPage on _TransactionsScreenState {
     if (i >= page.rows.length) return const SizedBox.shrink();
     final (month, tx) = page.rows[i];
     if (month != null) {
-      final txs = page.groups[month]!;
-      return _MonthLine(
-        month: month,
-        txs: txs,
-        first: i == 0,
-        onJump: () => _jumpToMonth(month),
-        onSelect: _selecting ? () => _selectMonth(month) : null,
-      );
+      return _MonthLine(month: month, txs: page.groups[month]!);
     }
     final day = page.shapes[i].day;
     return Column(
@@ -425,10 +494,14 @@ extension _PaymentsPage on _TransactionsScreenState {
           builder: builder,
         );
 
-  /// The Filter page over [draft]: every choice open, nothing folded.
+  /// The Filter page over [draft]: a line for each filter, saying what is
+  /// chosen, that opens in its place.
   Widget _filterPage(
     BuildContext ctx, {
     required _Filters draft,
+
+    /// The saved filter the draft still is.
+    required String? loaded,
     required _Filter type,
     required ValueChanged<_Filter> onType,
     required ValueChanged<DateTime?> onMonth,
@@ -460,34 +533,41 @@ extension _PaymentsPage on _TransactionsScreenState {
         draft.month != lastMonth;
     Widget wrap(List<Widget> chips) =>
         Wrap(spacing: 6, runSpacing: 6, children: chips);
-    Widget dot(Color color) => Container(
-      width: 12,
-      height: 12,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(look.isSpace ? 6 : 3),
-      ),
-    );
-    // Both sides have an Other and a To sort: those say which they are.
+    // The chips of one kind under its name; nothing where there are none.
+    List<Widget> kind(String name, List<Widget> chips) => [
+      if (chips.isNotEmpty) ...[
+        Semantics(
+          header: true,
+          child: Text(
+            name,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: look.mute,
+            ),
+          ),
+        ),
+        wrap(chips),
+      ],
+    ];
+    // Both sides have an Other and a To sort: a screen reader, which may not
+    // have read the heading, hears which they are.
     String name(TxCategory c) =>
         !allCategories.any((o) => o.id != c.id && o.label == c.label)
-        ? c.label
-        : c.isTransfer
         ? categoryWords(c)
         : '${c.label}, ${c.type == TxType.income ? 'income' : 'spending'}';
-    // Its colour, and for a transfer the arrows Classic's chips have.
-    Widget mark(TxCategory c, {required bool on}) => Row(
-      mainAxisSize: MainAxisSize.min,
-      spacing: 5,
-      children: [
-        if (look.isSpace)
-          spaceCategoryPicture(context, c, size: 17)
-        else
-          dot(blockColor(c.color)),
-        if (c.isTransfer)
-          Icon(Icons.sync_alt, size: 14, color: on ? look.onMain : look.mute),
-      ],
-    );
+    final categories = orderedCategories(context, [...allCategories]);
+    List<Widget> marked(bool Function(TxCategory) test) => [
+      for (final c in categories)
+        if (test(c))
+          LookChip(
+            c.label,
+            spoken: name(c),
+            leading: CategoryMark(c, size: 24),
+            on: draft.categories.contains(c.id),
+            onTap: () => toggle(draft.categories, c.id),
+          ),
+    ];
     void amounts(double? from, double? to) {
       min.text = from == null ? '' : fmtFieldNumber(from);
       max.text = to == null ? '' : fmtFieldNumber(to);
@@ -524,6 +604,12 @@ extension _PaymentsPage on _TransactionsScreenState {
           ),
         );
 
+    // One chosen by its name, more by how many.
+    String? chosen(Iterable<String> names) => switch (names.length) {
+      0 => null,
+      1 => names.single,
+      final n => '$n chosen',
+    };
     final saved = finance.savedFilters;
     return LookPage(
       title: 'Filter',
@@ -537,284 +623,791 @@ extension _PaymentsPage on _TransactionsScreenState {
           onTap: onShow,
         ),
       ],
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 20),
-        children: [
-          if (saved.isNotEmpty)
-            LookSection(
-              title: 'Saved',
-              children: [
-                for (final f in saved)
-                  LookLine(
-                    key: ValueKey('saved-filter-${f.id}'),
-                    title: f.name,
-                    onTap: () => onLoad(f),
-                    trailing: PopupMenuButton<VoidCallback>(
-                      tooltip: 'Saved filter actions',
-                      icon: const Icon(Icons.more_vert),
-                      onSelected: (run) => run(),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: () => onRename(f),
-                          child: const Text('Rename'),
-                        ),
-                        PopupMenuItem(
-                          value: () => onDelete(f),
-                          child: const Text('Delete'),
-                        ),
-                      ],
-                    ),
+      body: _FilterLines([
+        if (saved.isNotEmpty)
+          (
+            id: 'saved',
+            title: 'Saved',
+            any: '${saved.length}',
+            chosen: loaded,
+            body: () => [
+              for (final f in saved)
+                LookLine(
+                  key: ValueKey('saved-filter-${f.id}'),
+                  title: f.name,
+                  onTap: () => onLoad(f),
+                  trailing: PopupMenuButton<VoidCallback>(
+                    tooltip: 'Saved filter actions',
+                    icon: const Icon(Icons.more_vert),
+                    onSelected: (run) => run(),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: () => onRename(f),
+                        child: const Text('Rename'),
+                      ),
+                      PopupMenuItem(
+                        value: () => onDelete(f),
+                        child: const Text('Delete'),
+                      ),
+                    ],
                   ),
-              ],
-            ),
-          LookSection(
-            title: 'Type',
-            children: [
-              wrap([
-                for (final MapEntry(key: f, value: label)
-                    in _typeLabels.entries)
-                  LookChip(label, on: f == type, onTap: () => onType(f)),
-              ]),
+                ),
             ],
           ),
-          LookSection(
-            title: 'When',
-            children: [
-              wrap([
-                LookChip(
-                  'All time',
-                  on: draft.month == null && draft.range == null,
-                  onTap: () => onMonth(null),
-                ),
-                for (final m in [thisMonth, lastMonth])
-                  LookChip(
-                    monthFormat.format(m),
-                    on: draft.month == m,
-                    onTap: () => onMonth(m),
-                  ),
-                LookChip(
-                  other ? fmtMonth(draft.month!) : 'Pick a month',
-                  on: other,
-                  onTap: pickMonth,
-                ),
-                LookChip(
-                  rangeName ?? 'Pick dates',
-                  on: draft.range != null,
-                  onTap: pickRange,
-                ),
-              ]),
-            ],
-          ),
-          LookSection(
-            title: 'Category',
-            children: [
-              wrap([
-                for (final c in orderedCategories(context, [...allCategories]))
-                  LookChip(
-                    name(c),
-                    spoken: c.isTransfer ? categoryWords(c) : null,
-                    leading: mark(c, on: draft.categories.contains(c.id)),
-                    on: draft.categories.contains(c.id),
-                    onTap: () => toggle(draft.categories, c.id),
-                  ),
-              ]),
-            ],
-          ),
-          LookSection(
-            title: 'Amount',
-            children: [
-              wrap([
-                range('Under ₹500', null, 500),
-                range('₹500 to ₹2,000', 500, 2000),
-                range('Over ₹2,000', 2000, null),
-              ]),
-              const SizedBox(height: 10),
-              Row(
-                spacing: 6,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  amountField(min, 'Min', 'filters-min'),
-                  amountField(max, 'Max', 'filters-max'),
-                ],
+        (
+          id: 'type',
+          title: 'Type',
+          any: _typeLabels[_Filter.all]!,
+          chosen: type == _Filter.all ? null : _typeLabels[type],
+          body: () => [
+            wrap([
+              for (final MapEntry(key: f, value: label) in _typeLabels.entries)
+                LookChip(label, on: f == type, onTap: () => onType(f)),
+            ]),
+          ],
+        ),
+        (
+          id: 'when',
+          title: 'When',
+          any: 'All time',
+          chosen: draft.month == null ? rangeName : fmtMonth(draft.month!),
+          body: () => [
+            wrap([
+              LookChip(
+                'All time',
+                on: draft.month == null && draft.range == null,
+                onTap: () => onMonth(null),
               ),
+              for (final m in [thisMonth, lastMonth])
+                LookChip(
+                  monthFormat.format(m),
+                  on: draft.month == m,
+                  onTap: () => onMonth(m),
+                ),
+              LookChip(
+                other ? fmtMonth(draft.month!) : 'Pick a month',
+                on: other,
+                onTap: pickMonth,
+              ),
+              LookChip(
+                rangeName ?? 'Pick dates',
+                on: draft.range != null,
+                onTap: pickRange,
+              ),
+            ]),
+          ],
+        ),
+        if (finance.accounts.isNotEmpty)
+          (
+            id: 'account',
+            title: 'Account',
+            any: 'Any',
+            chosen: draft.accountId == null
+                ? null
+                : finance.accountById(draft.accountId!)?.displayName,
+            body: () => [
+              // As the Accounts page lists them, debit cards with the cards.
+              for (final (label, types) in const [
+                ('Cash', [AccountType.cash]),
+                ('Banks', [AccountType.bank]),
+                ('Cards', [AccountType.creditCard, AccountType.debitCard]),
+                ('Savings', [AccountType.savings]),
+                ('Wallets', [AccountType.wallet]),
+              ])
+                ...kind(label, [
+                  for (final t in types)
+                    for (final a in finance.accounts)
+                      if (a.type == t)
+                        LookChip(
+                          a.displayName,
+                          on: draft.accountId == a.id,
+                          onTap: () =>
+                              onAccount(draft.accountId == a.id ? null : a.id),
+                        ),
+                ]),
             ],
           ),
-          if (finance.accounts.isNotEmpty)
-            LookSection(
-              title: 'Account',
-              children: [
-                wrap([
-                  for (final a in finance.accounts)
-                    LookChip(
-                      a.displayName,
-                      on: draft.accountId == a.id,
-                      onTap: () =>
-                          onAccount(draft.accountId == a.id ? null : a.id),
-                    ),
-                ]),
-              ],
+        (
+          id: 'category',
+          title: 'Category',
+          any: 'Any',
+          chosen: chosen([
+            for (final c in categories)
+              if (draft.categories.contains(c.id)) c.label,
+          ]),
+          body: () => [
+            ...kind(
+              'Spending',
+              marked((c) => !c.isTransfer && c.type == TxType.expense),
             ),
-          if (finance.allTags.isNotEmpty)
-            LookSection(
-              title: 'Tag',
-              children: [
-                wrap([
-                  for (final u in finance.allTags)
-                    LookChip(
-                      '# ${u.tag}',
-                      spoken: 'Tag ${u.tag}',
-                      leading: switch (finance.tagColor(u.tag)) {
-                        null => null,
-                        final c => dot(blockColor(c)),
-                      },
-                      on: draft.tags.contains(tagKey(u.tag)),
-                      onTap: () => toggle(draft.tags, tagKey(u.tag)),
-                    ),
-                ]),
-              ],
+            ...kind(
+              'Income',
+              marked((c) => !c.isTransfer && c.type == TxType.income),
             ),
-          LookSection(
-            title: 'Group',
-            children: [
-              wrap([
-                for (final g in finance.groups)
-                  LookChip(
-                    g.label,
-                    on: draft.groups.contains(g.id),
-                    onTap: () => toggle(draft.groups, g.id),
-                  ),
+            ...kind('Money that only moves', marked((c) => c.isTransfer)),
+          ],
+        ),
+        (
+          id: 'group',
+          title: 'Group',
+          any: 'Any',
+          chosen: chosen([
+            for (final g in finance.groups)
+              if (draft.groups.contains(g.id)) g.label,
+            if (draft.groups.contains(kUngroupedFilterKey)) 'In no group',
+          ]),
+          body: () => [
+            wrap([
+              for (final g in finance.groups)
                 LookChip(
-                  'In no group',
-                  on: draft.groups.contains(kUngroupedFilterKey),
-                  onTap: () => toggle(draft.groups, kUngroupedFilterKey),
+                  g.label,
+                  on: draft.groups.contains(g.id),
+                  onTap: () => toggle(draft.groups, g.id),
                 ),
+              LookChip(
+                'In no group',
+                on: draft.groups.contains(kUngroupedFilterKey),
+                onTap: () => toggle(draft.groups, kUngroupedFilterKey),
+              ),
+            ]),
+          ],
+        ),
+        if (finance.allTags.isNotEmpty)
+          (
+            id: 'tag',
+            title: 'Tag',
+            any: 'Any',
+            chosen: chosen([
+              for (final u in finance.allTags)
+                if (draft.tags.contains(tagKey(u.tag))) '# ${u.tag}',
+            ]),
+            body: () => [
+              wrap([
+                for (final u in finance.allTags)
+                  LookChip(
+                    '# ${u.tag}',
+                    spoken: 'Tag ${u.tag}',
+                    leading: switch (finance.tagColor(u.tag)) {
+                      null => null,
+                      final c => Container(
+                        width: 12,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: blockColor(c),
+                          borderRadius: BorderRadius.circular(
+                            look.isSpace ? 6 : 3,
+                          ),
+                        ),
+                      ),
+                    },
+                    on: draft.tags.contains(tagKey(u.tag)),
+                    onTap: () => toggle(draft.tags, tagKey(u.tag)),
+                  ),
               ]),
             ],
           ),
-          if (finance.budgets.isNotEmpty)
-            LookSection(
-              title: 'Budget',
-              children: [
-                wrap([
-                  for (final b in finance.budgets)
-                    LookChip(
-                      b.name,
-                      on: draft.budgets.contains(b.id),
-                      onTap: () => toggle(draft.budgets, b.id),
-                    ),
-                ]),
-              ],
-            ),
-          LookSection(
-            title: 'Words',
-            children: [
-              TextField(
-                key: const ValueKey('filters-words'),
-                controller: words,
-                style: TextStyle(fontSize: 17, color: look.ink),
-                decoration: const InputDecoration(
-                  hintText: 'Name, note or account',
-                ),
-                onChanged: (_) => onText(),
-              ),
+        if (finance.budgets.isNotEmpty)
+          (
+            id: 'budget',
+            title: 'Budget',
+            any: 'Any',
+            chosen: chosen([
+              for (final b in finance.budgets)
+                if (draft.budgets.contains(b.id)) b.name,
+            ]),
+            body: () => [
+              wrap([
+                for (final b in finance.budgets)
+                  LookChip(
+                    b.name,
+                    on: draft.budgets.contains(b.id),
+                    onTap: () => toggle(draft.budgets, b.id),
+                  ),
+              ]),
             ],
           ),
-        ],
-      ),
+        (
+          id: 'amount',
+          title: 'Amount',
+          any: 'Any',
+          chosen: draft.min == null && draft.max == null
+              ? null
+              : toBeginningOfSentenceCase(
+                  _TransactionsScreenState._amountChipLabel(
+                    draft.min,
+                    draft.max,
+                  ).substring('Amount '.length),
+                ),
+          body: () => [
+            wrap([
+              range('Under ₹500', null, 500),
+              range('₹500 to ₹2,000', 500, 2000),
+              range('Over ₹2,000', 2000, null),
+            ]),
+            Row(
+              spacing: 6,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                amountField(min, 'Min', 'filters-min'),
+                amountField(max, 'Max', 'filters-max'),
+              ],
+            ),
+          ],
+        ),
+        (
+          id: 'words',
+          title: 'Words',
+          any: 'Any',
+          chosen: chosen([if (words.text.trim().isNotEmpty) words.text.trim()]),
+          body: () => [
+            TextField(
+              key: const ValueKey('filters-words'),
+              controller: words,
+              // Nothing else to do there: typing starts at once.
+              autofocus: true,
+              style: TextStyle(fontSize: 17, color: look.ink),
+              decoration: const InputDecoration(
+                hintText: 'Name, note or account',
+              ),
+              onChanged: (_) => onText(),
+            ),
+          ],
+        ),
+      ]),
     );
   }
 }
 
-/// A month's name and its totals between two months of the list, and its
-/// Select month button while rows are being chosen. A tap on the name jumps
-/// to another month.
-class _MonthLine extends StatelessWidget {
-  final DateTime month;
-  final List<Tx> txs;
+/// One filter of the Filter page: its name, what it says with nothing chosen
+/// ([any]) or what is [chosen], and its choices.
+typedef _FilterPart = ({
+  String id,
+  String title,
+  String any,
+  String? chosen,
+  List<Widget> Function() body,
+});
 
-  /// Right under the page's name.
-  final bool first;
-  final VoidCallback onJump;
-  final VoidCallback? onSelect;
+/// The filters, a line each; a tap opens one in its place and closes the one
+/// that was open.
+class _FilterLines extends StatefulWidget {
+  final List<_FilterPart> parts;
 
-  const _MonthLine({
-    required this.month,
-    required this.txs,
-    required this.first,
-    required this.onJump,
-    required this.onSelect,
-  });
+  const _FilterLines(this.parts);
 
   @override
-  Widget build(BuildContext context) {
-    final look = LookColors.of(context);
-    final (income, expense) = _MonthHeader._totals[txs] ??= _listTotals(
-      txs,
-      context.read<FinanceProvider>(),
+  State<_FilterLines> createState() => _FilterLinesState();
+}
+
+class _FilterLinesState extends State<_FilterLines> {
+  final _scroll = ScrollController();
+  final _parts = <String, GlobalKey>{};
+  final _body = GlobalKey();
+  String? _open;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _toggle(String id) {
+    final at = _scroll.position;
+    int place(String? id) => widget.parts.indexWhere((p) => p.id == id);
+    // What closes above the line takes its height along: the page moves by
+    // as much, and the line stays under the finger.
+    if (_open != null && place(_open) < place(id)) {
+      final gone = _body.currentContext?.size?.height ?? 0;
+      at.jumpTo(math.max(at.minScrollExtent, at.pixels - gone));
+    }
+    FocusScope.of(context).unfocus();
+    holdTaps(Navigator.of(context));
+    setState(() => _open = _open == id ? null : id);
+    if (_open != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(id));
+    }
+  }
+
+  /// Brings the choices just opened up into sight, as far as their own line
+  /// stays there.
+  void _reveal(String id) {
+    final part = _parts[id]?.currentContext?.findRenderObject();
+    if (!mounted || part == null) return;
+    final view = RenderAbstractViewport.of(part);
+    final at = _scroll.position;
+    final to = math.min(
+      math.max(at.pixels, view.getOffsetToReveal(part, 1).offset),
+      view.getOffsetToReveal(part, 0).offset,
     );
-    final masked =
-        income > 0 &&
-        context.select<SettingsProvider, bool>((s) => s.hideIncome);
-    final name = month.year == DateTime.now().year
-        ? monthFormat.format(month)
-        : fmtMonth(month);
-    final totals = [
-      if (expense > 0) '${fmtMoneyWhole(expense)} out',
-      if (income > 0) '${masked ? kMaskedAmount : fmtMoneyWhole(income)} in',
-    ].join(', ');
-    // One line at one height, smaller beside the button: no row below moves
-    // as the button comes and goes.
-    Widget line(String words, TextStyle style) => SizedBox(
-      height: lookTextSize(context, words, style).height,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(words, maxLines: 1, style: style),
+    if ((to - at.pixels).abs() < 1) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      at.jumpTo(to);
+    } else {
+      at.animateTo(
+        to,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    controller: _scroll,
+    padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final p in widget.parts)
+          Column(
+            key: _parts.putIfAbsent(p.id, GlobalKey.new),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _line(context, p),
+              if (p.id == _open)
+                Padding(
+                  key: _body,
+                  padding: const EdgeInsets.only(top: 10, bottom: 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: p.body(),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    ),
+  );
+
+  Widget _line(BuildContext context, _FilterPart p) {
+    final look = LookColors.of(context);
+    final open = p.id == _open;
+    final chosen = p.chosen;
+    final title = Text(
+      p.title,
+      style: TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w500,
+        color: look.ink,
       ),
     );
-    final head = Semantics(
-      button: true,
-      header: true,
-      hint: 'Jump to month',
-      child: InkWell(
-        onTap: onJump,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              line(
-                name,
-                TextStyle(
-                  fontSize: 22,
+    final value = chosen == null
+        ? Text(p.any, style: TextStyle(fontSize: 15, color: look.mute))
+        // Filled, as a choice that is on.
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              color: look.main,
+              borderRadius: BorderRadius.circular(look.isSpace ? 17 : 10),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+              child: Text(
+                chosen,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: look.ink,
+                  color: look.onMain,
                 ),
               ),
-              if (totals.isNotEmpty)
-                line(totals, TextStyle(fontSize: 14, color: look.mute)),
+            ),
+          );
+    // In large text what is chosen goes under the name.
+    final large = MediaQuery.textScalerOf(context).scale(16) / 16 > 1.3;
+    return Semantics(
+      container: true,
+      button: true,
+      expanded: open,
+      label: '${p.title}, ${chosen ?? p.any}',
+      onTap: () => _toggle(p.id),
+      excludeSemantics: true,
+      child: InkWell(
+        key: ValueKey('filter-${p.id}'),
+        onTap: () => _toggle(p.id),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 60),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: look.thin)),
+          ),
+          child: Row(
+            spacing: 10,
+            children: [
+              if (large)
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
+                    children: [title, value],
+                  ),
+                )
+              else ...[
+                title,
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: value,
+                  ),
+                ),
+              ],
+              Icon(
+                open ? Icons.expand_less : Icons.expand_more,
+                color: look.mute,
+              ),
             ],
           ),
         ),
       ),
     );
-    final button = onSelect == null
-        ? null
-        : LookButton('Select month', spoken: 'Select $name', onTap: onSelect);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(kLookSide, first ? 6 : 24, kLookSide, 0),
-      child: Row(
-        spacing: 10,
-        children: [
-          Expanded(child: head),
-          if (button != null)
-            ConstrainedBox(
+  }
+}
+
+/// The month the page's top names. [month] is set while the page itself is
+/// being drawn, [show] when the list has moved.
+class _MonthInView extends ChangeNotifier {
+  DateTime? month;
+
+  void show(DateTime? to) {
+    if (to == month) return;
+    month = to;
+    notifyListeners();
+  }
+}
+
+/// "₹1,450 out, ₹92,000 in" of [txs], or how many there are where none
+/// counts.
+String _monthTotals(BuildContext context, List<Tx> txs) {
+  final (income, expense) = _MonthHeader._totals[txs] ??= _listTotals(
+    txs,
+    context.read<FinanceProvider>(),
+  );
+  final masked =
+      income > 0 && context.select<SettingsProvider, bool>((s) => s.hideIncome);
+  return income <= 0 && expense <= 0
+      ? '${txs.length} payment${txs.length == 1 ? '' : 's'}'
+      : [
+          if (expense > 0) '${fmtMoneyWhole(expense)} out',
+          if (income > 0)
+            '${masked ? kMaskedAmount : fmtMoneyWhole(income)} in',
+        ].join(', ');
+}
+
+/// Payments being chosen, for the page's top.
+typedef _Choice = ({
+  int count,
+  bool all,
+  VoidCallback onEnd,
+  VoidCallback onAll,
+  ValueChanged<DateTime> onMonth,
+});
+
+/// The page's top: the month in view as its name, and under it what went out
+/// and came in then; while payments are chosen how many, and that month to
+/// choose whole. As high in both, so the list under it stays where it is.
+class _PaymentsTop extends StatelessWidget {
+  final DateTime? month;
+  final _PageData page;
+  final int filters;
+  final VoidCallback? onBack;
+  final VoidCallback onJump;
+  final VoidCallback onFilter;
+  final VoidCallback onSelect;
+  final int menuTab;
+  final _Choice? choice;
+
+  const _PaymentsTop({
+    required this.month,
+    required this.page,
+    required this.filters,
+    required this.onBack,
+    required this.onJump,
+    required this.onFilter,
+    required this.onSelect,
+    required this.menuTab,
+    required this.choice,
+  });
+
+  static const _small = TextStyle(fontSize: 15, height: kLookLine);
+
+  /// Whether Select has room beside the shortest name of a month. Where it
+  /// has not, it is in the menu, whichever month is in view.
+  bool _selectFits(BuildContext context) {
+    double wide(String word) =>
+        lookTextSize(
+          context,
+          word,
+          const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
+        ).width +
+        26;
+    final width = MediaQuery.sizeOf(context).width;
+    final buttons = math.min(
+      width * 0.64,
+      wide('Filter 8') + wide('Select') + 48 + 12,
+    );
+    return width - (onBack == null ? 16 : 60) - 16 - buttons >=
+        _MonthName.least(context, page.months);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final month = this.month;
+    final choice = this.choice;
+    final txs = month == null ? null : page.groups[month];
+    // Never under the 40 that a button 48 high needs below the row above.
+    final line = math.max(40.0, lookTextSize(context, '₹0', _small).height + 8);
+    final words = choice != null && month != null
+        ? fmtMonth(month)
+        : txs == null
+        ? ''
+        : _monthTotals(context, txs);
+    // They share one line with a name or a button, as the header's own do.
+    Widget held(WidgetBuilder builder) => MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.3,
+      child: Builder(builder: builder),
+    );
+    return Stack(
+      children: [
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            held(
+              (context) => choice != null
+                  ? LookHeader(
+                      title: '${choice.count} selected',
+                      onBack: choice.onEnd,
+                      actions: [
+                        LookButton(
+                          choice.all ? 'None' : 'All',
+                          spoken: choice.all
+                              ? 'Select none'
+                              : 'Select all shown',
+                          onTap: choice.onAll,
+                        ),
+                      ],
+                    )
+                  : LookHeader(
+                      title: 'Payments',
+                      onBack: onBack,
+                      lead: month == null
+                          ? null
+                          : _MonthName(month, page.months, onTap: onJump),
+                      actions: [
+                        LookButton(
+                          filters == 0 ? 'Filter' : 'Filter $filters',
+                          spoken: filters == 0
+                              ? 'Filter'
+                              : 'Filter, $filters on',
+                          onTap: onFilter,
+                        ),
+                        // Nothing to select in an empty list.
+                        if (month != null && _selectFits(context))
+                          LookButton('Select', onTap: onSelect),
+                        HomeMenu(tab: menuTab, withSettings: true),
+                      ],
+                    ),
+            ),
+            SizedBox(
+              height: line,
+              child: Padding(
+                padding: EdgeInsetsDirectional.fromSTEB(
+                  kLookSide,
+                  0,
+                  choice == null
+                      ? kLookSide
+                      // The button beside it, its edge and a gap.
+                      : MediaQuery.sizeOf(context).width * 0.45 + 18,
+                  8,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    words,
+                    maxLines: 1,
+                    style: _small.copyWith(
+                      color: choice == null ? look.mute : look.ink,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (choice != null && month != null)
+          PositionedDirectional(
+            end: 10,
+            bottom: line - 40,
+            height: 48,
+            child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.sizeOf(context).width * 0.45,
               ),
-              child: button,
+              child: held(
+                (_) => LookLowButton(
+                  'Select month',
+                  spoken: 'Select ${fmtMonth(month)}',
+                  onTap: () => choice.onMonth(month),
+                ),
+              ),
             ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The month in view as the page's name: with its year when that is another
+/// one, in short where the whole does not fit. One size for all of [months],
+/// so it does not change as they go by.
+class _MonthName extends StatelessWidget {
+  final DateTime month;
+  final List<DateTime> months;
+  final VoidCallback onTap;
+
+  const _MonthName(this.month, this.months, {required this.onTap});
+
+  static const _style = TextStyle(
+    fontSize: 25,
+    height: kLookLine,
+    fontWeight: FontWeight.w600,
+  );
+  static const _arrow = 22.0;
+
+  /// Measured once each: every month of the list is asked for as it scrolls.
+  static final _widths = <(String, TextScaler, bool), double>{};
+
+  /// The smallest it gets before it is cut.
+  static const _smallest = 16.0;
+
+  static bool _thisYear(DateTime m) => m.year == DateTime.now().year;
+
+  static String _name(DateTime m, {required bool short}) => _thisYear(m)
+      ? (short ? _MonthHeader._short : monthFormat).format(m)
+      : short
+      ? _MonthHeader._shortYear.format(m)
+      : fmtMonth(m);
+
+  static double _widest(
+    BuildContext context,
+    Iterable<DateTime> months, {
+    required bool short,
+  }) => {for (final m in months) _name(m, short: short)}.fold(
+    0,
+    (wide, name) => math.max(
+      wide,
+      _widths[(
+        name,
+        MediaQuery.textScalerOf(context),
+        MediaQuery.boldTextOf(context),
+      )] ??= lookTextSize(
+        context,
+        name,
+        _style,
+      ).width,
+    ),
+  );
+
+  /// The room the longest of [months] needs, written short and small.
+  static double least(BuildContext context, List<DateTime> months) =>
+      _widest(context, months, short: true) *
+          _smallest /
+          MediaQuery.textScalerOf(context).scale(25) +
+      _arrow;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final ink = LookColors.of(context).ink;
+      final room = box.maxWidth - _arrow;
+      // This year's names and those with a year each fit whole or go short
+      // together.
+      var wide = 0.0;
+      var short = false;
+      for (final thisYear in [true, false]) {
+        final these = months.where((m) => _thisYear(m) == thisYear);
+        final whole = _widest(context, these, short: false);
+        final brief = whole * 0.8 > room;
+        if (thisYear == _thisYear(month)) short = brief;
+        wide = math.max(
+          wide,
+          brief ? _widest(context, these, short: true) : whole,
+        );
+      }
+      final asked = MediaQuery.textScalerOf(context).scale(25);
+      return Semantics(
+        header: true,
+        button: true,
+        label: 'Payments, ${fmtMonth(month)}, jump to month',
+        onTap: onTap,
+        excludeSemantics: true,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    _name(month, short: short),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textScaler: TextScaler.noScaling,
+                    style: _style.copyWith(
+                      color: ink,
+                      fontSize: math.max(
+                        math.min(_smallest, asked),
+                        asked * math.min(1.0, room / wide * kLookHair),
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(Icons.expand_more, size: _arrow, color: ink),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// A month's name and its totals between two months of the list.
+class _MonthLine extends StatelessWidget {
+  final DateTime month;
+  final List<Tx> txs;
+
+  const _MonthLine({required this.month, required this.txs});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kLookSide, 24, kLookSide, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              _MonthName._name(month, short: false),
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                color: look.ink,
+              ),
+            ),
+          ),
+          Text(
+            _monthTotals(context, txs),
+            style: TextStyle(fontSize: 14, color: look.mute),
+          ),
         ],
       ),
     );

@@ -1,7 +1,8 @@
 import '../models/dashboard_layout.dart';
 
-/// The two lists of parts the new look lets the user order and hide.
+/// The lists of parts the new look lets the user order and hide.
 enum MonthPartPage {
+  tab('Under the map'),
   month('Month'),
   trends('Trends');
 
@@ -9,10 +10,13 @@ enum MonthPartPage {
   final String label;
 }
 
-/// A part of the new look's Month page or Trends that can be moved or
-/// hidden. What answers a warning (payments to review, bills due) is not
+/// A part under the map, of the new look's Month page or of Trends that can
+/// be moved or hidden. What answers a warning (payments to review, bills due) is not
 /// here: it always shows.
 enum MonthPart {
+  budgets(MonthPartPage.tab, 'Budgets', [DashboardSection.budgets]),
+  week(MonthPartPage.tab, 'This week', [DashboardSection.week]),
+  owed(MonthPartPage.tab, 'Who owes who', [DashboardSection.owed]),
   dayByDay(MonthPartPage.month, 'Day by day', [DashboardSection.heatmap]),
   byCategory(MonthPartPage.month, 'By category', [
     DashboardSection.donut,
@@ -24,9 +28,7 @@ enum MonthPart {
   moved(MonthPartPage.month, 'Money that only moved', [
     DashboardSection.transfers,
   ]),
-  week(MonthPartPage.month, 'This week', [DashboardSection.week]),
   recap(MonthPartPage.month, "Last month's recap", [DashboardSection.recap]),
-  soFar(MonthPartPage.trends, 'This month so far', [DashboardSection.pace]),
   usual(MonthPartPage.trends, 'This month vs usual', [DashboardSection.usual]),
   categories(MonthPartPage.trends, 'Categories vs usual', [
     DashboardSection.categoryComparison,
@@ -58,7 +60,7 @@ enum MonthPart {
   ];
 }
 
-/// The new look's own order and hidden parts, both pages in one list.
+/// The new look's own order and hidden parts, every page's in one list.
 class MonthLayout {
   final List<MonthPart> order;
   final Set<MonthPart> hidden;

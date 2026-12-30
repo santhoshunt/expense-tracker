@@ -8,7 +8,7 @@ The repo still has `web/` and `ios/` folders from the Flutter template, and the 
 
 Settings, Appearance, Look picks one. All three share the same data and the same money rules.
 
-- **Map** is the one a new install starts with. The Month page shows each category as a block sized by what was spent, beside what is left of the budget, and can play the month day by day. Its bottom bar holds Month, Payments, Add, Search and Accounts. Payments lists each payment with its category under the name, a tap on which changes it, and the amount alone at the right. Accounts, budgets, bills, people, trends, rules and settings have pages of their own.
+- **Map** is the one a new install starts with. The Month page shows each category as a block sized by what was spent, beside what is left of the budget, and can play the month day by day. Scroll down for budgets with what is left of each, this week, and who owes who. Its bottom bar holds Month, Payments, Add, Search and Accounts. Payments is headed by the month in view with its totals, a tap on which jumps to another month, and lists each payment with its category under the name and the amount alone at the right. Filter has one line for each filter. Accounts are listed by kind: cash, banks, cards, savings and wallets. Budgets, bills, people, trends, rules and settings have pages of their own. Bills lists what is due up to the end of the month or 7 days ahead, whichever is later, EMIs included.
 - **Space** has the same pages under a night sky, always dark, with a planet for each category. Trends draws the month as a comet against last month, a usual month or last year, and Who owes who is a see-saw of planets.
 - **Classic** is the dashboard with tabs described under What it does.
 

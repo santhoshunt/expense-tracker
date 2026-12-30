@@ -185,6 +185,8 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'look_v1': look.name,
       'theme_mode_v1': 'dark',
+      // The comet's part of Trends open.
+      'collapsed_sections_v1': ['look.opened.comet'],
       'monthly_budget_v1': 60000.0,
       'transactions_v1': jsonEncode([
         Tx(

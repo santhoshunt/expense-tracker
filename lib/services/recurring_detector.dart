@@ -39,6 +39,14 @@ class RecurringHit {
   /// [cycle] after it for a marked merchant.
   final DateTime nextDue;
 
+  /// [nextDue] as the last payment alone predicts it, on a copy whose
+  /// [nextDue] has moved past dates paid some other way ([owedFrom]); null
+  /// on a hit as detected.
+  final DateTime? predicted;
+
+  /// The first date after the last payment, paid some other way or not.
+  DateTime get firstDue => predicted ?? nextDue;
+
   /// Every occurrence the pattern is built from, one per day, oldest first
   /// — what a price rise is read from.
   final List<({DateTime date, double amount})> history;
@@ -60,7 +68,28 @@ class RecurringHit {
     required this.nextDue,
     this.history = const [],
     this.cycle,
+    this.predicted,
   });
+
+  /// The payment after one due on [due].
+  DateTime after(DateTime due) =>
+      cycle?.nextAfter(due) ??
+      DateTime(due.year, due.month, due.day + intervalDays);
+
+  /// This payment with [due] as its next date: those before it are paid.
+  RecurringHit owedFrom(DateTime due) => RecurringHit(
+    key: key,
+    label: label,
+    categoryId: categoryId,
+    type: type,
+    expectedAmount: expectedAmount,
+    lastDate: lastDate,
+    intervalDays: intervalDays,
+    nextDue: due,
+    history: history,
+    cycle: cycle,
+    predicted: firstDue,
+  );
 
   /// Calendar days from [now] to [nextDue]; negative = overdue.
   int daysUntil(DateTime now) => calendarDaysBetween(now, nextDue);
@@ -197,7 +226,9 @@ typedef MerchantAliasLookup = String? Function(String identity);
 /// Scans [confirmed] (any order) for monthly patterns as of [now], limited
 /// to those whose predicted date is within 14 days ahead or 7 days past
 /// (older misses mean the pattern likely ended), sorted soonest first. The
-/// Upcoming card and the reminder monitor read this.
+/// app's lists read [detectRecurringPatterns] and cut it to days themselves,
+/// once dates paid some other way are passed.
+@visibleForTesting
 List<RecurringHit> detectRecurring(
   List<Tx> confirmed, {
   required DateTime now,

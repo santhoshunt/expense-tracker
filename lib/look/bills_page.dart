@@ -1,14 +1,15 @@
 part of '../screens/cockpit_tabs.dart';
 
-// The new look's Bills: what is coming up with the lowest point of the
-// balance, subscriptions, card EMIs, every reminder, the big bills and the
+// The new look's Bills: what is coming up with the balance of the next 31
+// days, subscriptions, card EMIs, every reminder, the big bills and the
 // calendar. What is due, the balance and every mark come from Classic's code.
 
 /// The parts of the Bills page.
 enum LookBills {
-  coming('Coming up'),
+  coming('Due'),
   subscriptions('Subscriptions'),
-  emis('EMIs');
+  emis('EMIs'),
+  reminders('Reminders');
 
   final String label;
   const LookBills(this.label);
@@ -18,15 +19,9 @@ enum LookBills {
 void openLookBills(BuildContext context, [LookBills view = LookBills.coming]) =>
     openLookPage(context, 'bills', (_) => LookBillsPage(view: view));
 
-/// "Today", "Wed 13 Jan": no year on a day close by, though it is another.
-String _billDay(DateTime d, {required DateTime now}) =>
-    calendarDaysBetween(now, d).abs() > 1 &&
-        calendarDaysBetween(now, d).abs() < 90
-    ? fmtCountIn(DateTime(d.year, d.month, d.day))
-    : fmtDayHeading(d, now: now);
-
-/// One line of Bills. [covered]: a reminder whose bill is listed already, as
-/// its card's own or as a payment waiting for review.
+/// One line of Bills. [covered]: its bill is listed already: a reminder's as
+/// its card's own or as a payment waiting for review, a card's as the
+/// reminder about it.
 typedef _BillRow = ({
   DueBill bill,
   ForwardKind kind,
@@ -44,21 +39,22 @@ class _BillsAhead {
   /// What a detected payment's actions are looked up in.
   final List<RecurringHit> hits;
 
-  /// The map's bills tile: every bill still due this month.
-  final List<DueBill> month;
+  /// The map's bills tile: every bill due by [end].
+  final List<DueBill> due;
 
-  /// Due by the month's end and not in [month]: money in, savings, and
-  /// reminders [month] leaves out because their bill is there already.
+  /// Due by [end] and not in [due]: money in, savings, and reminders [due]
+  /// leaves out because their bill is there already.
   final List<_BillRow> also;
 
-  /// After the month's end.
+  /// After [end].
   final List<_BillRow> later;
 
   /// Cards whose bill is paid or has not come yet.
   final List<UpcomingItem> cards;
 
-  /// Each card EMI plan's whole bill, by [idOf] of its charges in [month].
-  final Map<String, double> instalments;
+  /// What a card EMI's bill takes off the balance ahead, by [idOf]: less
+  /// than the bill where the card owes less than its EMI not billed yet.
+  final Map<String, double> emiSteps;
 
   const _BillsAhead._({
     required this.now,
@@ -66,11 +62,11 @@ class _BillsAhead {
     required this.headline,
     required this.waiting,
     required this.hits,
-    required this.month,
+    required this.due,
     required this.also,
     required this.later,
     required this.cards,
-    required this.instalments,
+    required this.emiSteps,
   });
 
   static DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
@@ -112,51 +108,51 @@ class _BillsAhead {
       hidden: hidden,
       now: now,
     );
-    // The bills do not depend on the cap, but without one there is no answer
-    // at all.
-    final counted = computeSafeToSpend(
+    final due = everyBillDue(
       finance,
-      cap: 1,
       patterns: patterns,
       hidden: hidden,
       now: now,
-    )!.bills;
-    final month = everyBillThisMonth(finance, counted, now);
-    final monthEnd = DateTime(now.year, now.month + 1, 0);
-    bool soon(DueBill b) => !_day(b.due).isAfter(monthEnd);
+      series: series,
+    );
+    final end = billsDueEnd(now);
+    bool soon(DueBill b) => !_day(b.due).isAfter(end);
     final items = series.days.expand((d) => d.items).toList();
-    // By the same rules, what comes after the month: the cards' bills that
-    // are out, and the reminders no card's bill stands for.
+    final listed = {for (final b in due) idOf(b)};
+    // A card's bill after [end] whose reminder stands in [due].
+    final reminded = <String>{};
+    // By the same rules, what comes after.
     final next = [
-      for (final b in everyBillThisMonth(
+      for (final b in everyBillDue(
         finance,
-        [
-          ...counted,
-          for (final i in items)
-            if (i.kind == ForwardKind.spend &&
-                i.bill.reminderId != null &&
-                !soon(i.bill))
-              i.bill,
-        ],
-        now,
+        patterns: patterns,
+        hidden: hidden,
+        now: now,
         till: series.last.date,
+        series: series,
+        onCardsOwn: (b, card) {
+          if (listed.contains(idOf(b))) reminded.add(card);
+        },
       ))
         if (!soon(b)) b,
     ];
     final own = {
-      for (final b in [...month, ...next]) idOf(b),
+      for (final b in [...due, ...next]) idOf(b),
     };
-    final listed = {for (final b in month) idOf(b)};
-    final instalments = <String, double>{};
+    final emiSteps = {
+      for (final i in items)
+        if (i.bill.emiPlanId != null) idOf(i.bill): i.bill.amount,
+    };
     final rest = <_BillRow>[];
     void add(DueBill b, ForwardKind kind, String? categoryId) => rest.add((
       bill: b,
       kind: kind,
       categoryId: categoryId,
       covered:
+          reminded.contains(b.cardId) ||
           b.reminderId != null &&
-          kind != ForwardKind.income &&
-          !own.contains(idOf(b)),
+              kind != ForwardKind.income &&
+              !own.contains(idOf(b)),
     ));
     // As the balance ahead has it: a card's bill saves nothing.
     ForwardKind kindOf(String? categoryId) =>
@@ -165,19 +161,16 @@ class _BillsAhead {
             isTransferCategory(categoryId)
         ? ForwardKind.savings
         : ForwardKind.spend;
-    for (final item in items) {
-      final id = idOf(item.bill);
-      if (listed.add(id)) {
-        add(item.bill, item.kind, item.categoryId);
-      } else if (item.bill.emiPlanId != null) {
-        instalments[id] = item.bill.amount;
-      }
-    }
     final marks = BillMarks(finance, now);
     for (final b in next) {
       if (!listed.add(idOf(b))) continue;
       final category = marks.reminderOf(b)?.categoryId;
       add(b, kindOf(category), category);
+    }
+    for (final item in items) {
+      if (listed.add(idOf(item.bill))) {
+        add(item.bill, item.kind, item.categoryId);
+      }
     }
     final cards = <UpcomingItem>[];
     for (final u in buildUpcomingItems(
@@ -218,16 +211,18 @@ class _BillsAhead {
         ...patterns,
         for (final i in cachedSubscriptions(finance, hidden).active) i.hit,
       ],
-      month: month,
+      due: due,
       also: rest.where((r) => soon(r.bill)).toList(),
       later: rest.where((r) => !soon(r.bill)).toList(),
       cards: cards,
-      instalments: instalments,
+      emiSteps: emiSteps,
     );
   }
 
   DateTime get today => _day(now);
-  DateTime get monthEnd => DateTime(now.year, now.month + 1, 0);
+
+  /// The last day [due] looks at.
+  DateTime get end => billsDueEnd(now);
 
   /// The balance after [b]'s day, when [b] is part of it.
   double? after(DueBill b) {
@@ -263,7 +258,7 @@ class _LookBillsPageState extends State<LookBillsPage> {
     return LookPage(
       title: 'Bills',
       actions: [
-        if (_view == LookBills.coming)
+        if (_view == LookBills.coming || _view == LookBills.reminders)
           LookButton(
             'Add',
             spoken: 'Add a bill',
@@ -294,6 +289,7 @@ class _LookBillsPageState extends State<LookBillsPage> {
             LookBills.coming => const _ComingBills(),
             LookBills.subscriptions => const _LookSubscriptions(),
             LookBills.emis => _LookEmis(cards: cards),
+            LookBills.reminders => const _LookReminders(),
           },
         ],
       ),
@@ -301,18 +297,18 @@ class _LookBillsPageState extends State<LookBillsPage> {
   }
 }
 
-/// This month's bills, each with Paid, and Undo while its mark stands.
-/// Bills and its calendar both list them.
-class _MonthBills extends StatefulWidget {
+/// The bills due, each with Paid, and Undo while its mark stands. Bills and
+/// its calendar both list them.
+class _BillsDue extends StatefulWidget {
   final _BillsAhead ahead;
 
-  const _MonthBills(this.ahead);
+  const _BillsDue(this.ahead);
 
   @override
-  State<_MonthBills> createState() => _MonthBillsState();
+  State<_BillsDue> createState() => _BillsDueState();
 }
 
-class _MonthBillsState extends State<_MonthBills> {
+class _BillsDueState extends State<_BillsDue> {
   /// Marked paid on this visit.
   final List<({DueBill bill, BillUndo undo})> _paid = [];
 
@@ -353,10 +349,13 @@ class _MonthBillsState extends State<_MonthBills> {
       for (final p in _paid)
         if (p.undo.current()) p,
     ];
-    final month = ahead.month;
-    final total = month.fold(0.0, (s, b) => s + b.amount);
+    final due = ahead.due;
+    final total = due.fold(0.0, (s, b) => s + b.amount);
+    final budget = context.select<SettingsProvider, bool>(
+      (s) => s.monthlyBudget > 0,
+    );
     final rows = <(DateTime, Widget)>[
-      for (final b in month)
+      for (final b in due)
         (
           b.due,
           _BillLine(
@@ -367,8 +366,8 @@ class _MonthBillsState extends State<_MonthBills> {
               categoryId: null,
               covered: false,
             ),
-            // Add it for me and card EMI charges record their own payment on
-            // the day: marking them paid would skip that.
+            // Add it for me records its own payment on the day: marking it
+            // paid would skip that. A card EMI is paid with its card's bill.
             onPaid:
                 b.emiPlanId != null ||
                     (marks.reminderOf(b)?.autoAdd ?? false) ||
@@ -396,13 +395,22 @@ class _MonthBillsState extends State<_MonthBills> {
           ),
         ),
     ]..sort((a, b) => a.$1.compareTo(b.$1));
-    final by = fmtDateCompact(ahead.monthEnd);
+    final by = fmtDateCompact(ahead.end);
+    final monthEnd = DateTime(ahead.now.year, ahead.now.month + 1, 0);
     return LookSection(
-      title: month.isEmpty
+      title: due.isEmpty
           ? 'No bills due by $by'
-          : '${month.length} ${month.length == 1 ? 'bill' : 'bills'} due by $by',
+          : '${due.length} ${due.length == 1 ? 'bill' : 'bills'} due by $by',
       trailing: total == 0 ? '' : fmtMoneyWhole(total),
-      children: [for (final (_, w) in rows) w],
+      children: [
+        for (final (_, w) in rows) w,
+        // The map says what is left once the budget's bills are paid.
+        if (budget && rows.any((r) => _BillsAhead._day(r.$1).isAfter(monthEnd)))
+          LookNote(
+            'The monthly budget counts only the bills of '
+            '${monthFormat.format(ahead.now)}.',
+          ),
+      ],
     );
   }
 }
@@ -429,12 +437,14 @@ class _BillLine extends StatelessWidget {
     final marks = BillMarks(finance, ahead.now);
     final reminder = marks.reminderOf(b);
     final due = _BillsAhead._day(b.due);
-    final late = due.isBefore(ahead.today);
+    final emi = b.emiPlanId != null;
+    // Charges the app has still to record are nothing to pay late.
+    final late = !emi && due.isBefore(ahead.today);
     // A detected payment's date is the app's guess.
     final guess = b.patternKey != null;
-    final day = _billDay(due, now: ahead.now);
+    final day = billDay(due, now: ahead.now);
     final after = ahead.after(b);
-    final instalment = ahead.instalments[_BillsAhead.idOf(b)];
+    final step = ahead.emiSteps[_BillsAhead.idOf(b)];
     final account = finance.accountById(reminder?.accountId ?? '');
     final card = finance.accountById(b.cardId ?? '');
     final facts = [
@@ -451,12 +461,15 @@ class _BillLine extends StatelessWidget {
       else
         ?marks.payFirstFor(b),
       if (row.kind == ForwardKind.savings) 'To savings',
-      // On this month's list an EMI is its charges alone.
-      if (b.emiPlanId != null && ahead.month.contains(b))
-        instalment == null
-            ? 'Charges, added for you'
-            : 'Charges on the ${fmtMoneyWhole(instalment)} instalment, added '
-                  'for you',
+      if (emi && !due.isAfter(ahead.today))
+        'Charges, added for you'
+      else if (emi) ...[
+        'Goes on the card, paid with its next bill',
+        if (step == null)
+          'Not in the balance ahead'
+        else if (fmtMoneyWhole(step) != fmtMoneyWhole(b.amount))
+          '${fmtMoneyWhole(step)} of it is in the balance ahead',
+      ],
       if (reminder?.autoAdd ?? false)
         'Added for you on the day'
             '${account == null ? ', on no account' : ' from ${account.displayName}'}',
@@ -469,8 +482,11 @@ class _BillLine extends StatelessWidget {
       else if (after != null)
         '${fmtMoneyWhole(after)} after',
     ];
+    final plan = emi ? finance.emiPlanById(b.emiPlanId!) : null;
     final open = b.cardId != null
         ? () => showLookAccount(context, b.cardId!)
+        : plan != null
+        ? () => showEmiPlanEditor(context, card: plan.card, existing: plan.plan)
         : billOpens(
             context,
             finance,
@@ -517,7 +533,6 @@ class _ComingBills extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final finance = context.watch<FinanceProvider>();
     final hideIncome = context.select<SettingsProvider, bool>(
       (s) => s.hideIncome,
     );
@@ -527,7 +542,7 @@ class _ComingBills extends StatelessWidget {
     final last = series.last;
     final navigator = Navigator.of(context);
     String on(DateTime d) =>
-        d == ahead.today ? 'today' : 'on ${_billDay(d, now: ahead.now)}';
+        d == ahead.today ? 'today' : 'on ${billDay(d, now: ahead.now)}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -535,14 +550,17 @@ class _ComingBills extends StatelessWidget {
           art: LookArt.comet,
           figure: fmtMoneyWhole(lowest.balance),
           bad: asShown(lowest.balance, fmtMoneyWhole) < 0,
-          sub:
-              'is the lowest your balance gets, ${on(lowest.date)}. It is '
-              '${fmtMoneyWhole(last.balance)} ${on(last.date)}.',
+          sub: balanceStays(series)
+              ? 'is what your balance stays at till '
+                    '${billDay(last.date, now: ahead.now)}.'
+              : 'is the lowest your balance gets, ${on(lowest.date)}. It is '
+                    '${fmtMoneyWhole(last.balance)} ${on(last.date)}.',
         ),
-        _MonthBills(ahead),
+        LookBalanceLine(series: series, now: ahead.now, hideIncome: hideIncome),
+        _BillsDue(ahead),
         if (ahead.also.isNotEmpty)
           LookSection(
-            title: 'Also by ${fmtDateCompact(ahead.monthEnd)}',
+            title: 'Also by ${fmtDateCompact(ahead.end)}',
             children: [
               for (final r in ahead.also) _BillLine(ahead: ahead, row: r),
             ],
@@ -562,9 +580,9 @@ class _ComingBills extends StatelessWidget {
                 LookMoneyLine(
                   title: u.label,
                   sub: u.paid
-                      ? 'Paid. Next due ${_billDay(u.due, now: ahead.now)}'
-                      : 'Comes ${_billDay(u.cardStatus!.statementDate!, now: ahead.now)}, '
-                            'due ${_billDay(u.due, now: ahead.now)}',
+                      ? 'Paid. Next due ${billDay(u.due, now: ahead.now)}'
+                      : 'Comes ${billDay(u.cardStatus!.statementDate!, now: ahead.now)}, '
+                            'due ${billDay(u.due, now: ahead.now)}',
                   figure: fmtMoneyWhole(u.amount!),
                   onTap: () => showLookAccount(context, u.card!.id),
                   button: u.paid
@@ -592,16 +610,6 @@ class _ComingBills extends StatelessWidget {
               ),
             ),
             LookLine(
-              title: 'All reminders',
-              sub: finance.reminders.isEmpty
-                  ? 'None yet'
-                  : '${finance.reminders.length}, those further ahead too',
-              opens: true,
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const _LookReminders()),
-              ),
-            ),
-            LookLine(
               title: 'Big bills ahead',
               sub: 'The ones that come every 3, 6 or 12 months',
               opens: true,
@@ -622,7 +630,7 @@ class _ComingBills extends StatelessWidget {
               if (series.cardEmi > 0) ('Card EMIs', -series.cardEmi),
               if (series.savings > 0) ('To savings', -series.savings),
               if (series.income > 0) ('Money in', series.income),
-              ('On ${_billDay(last.date, now: ahead.now)}', last.balance),
+              ('On ${billDay(last.date, now: ahead.now)}', last.balance),
             ])
               LookMoneyLine(
                 title: name,
@@ -660,7 +668,7 @@ class _LookBillsCalendar extends StatelessWidget {
     final ahead = _BillsAhead.of(context);
     final byDay = <DateTime, List<DueBill>>{};
     for (final b in [
-      ...ahead.month,
+      ...ahead.due,
       for (final r in [...ahead.also, ...ahead.later])
         if (r.kind != ForwardKind.income && !r.covered) r.bill,
     ]) {
@@ -705,7 +713,7 @@ class _LookBillsCalendar extends StatelessWidget {
       return LookBlock(
         color: picture == null ? color : Colors.transparent,
         label: [
-          _billDay(d, now: ahead.now),
+          billDay(d, now: ahead.now),
           if (bills == null)
             'nothing due'
           else ...[
@@ -840,7 +848,7 @@ class _LookBillsCalendar extends StatelessWidget {
               ),
             ],
           ),
-          _MonthBills(ahead),
+          _BillsDue(ahead),
         ],
       ),
     );
@@ -860,64 +868,65 @@ class _LookReminders extends StatelessWidget {
     final now = finance.figuresNow;
     final navigator = Navigator.of(context);
     const section = _RemindersSection();
-    return LookPage(
-      title: 'All reminders',
-      actions: [
-        LookButton(
-          'Add',
-          spoken: 'Add a bill',
-          onTap: () => showReminderEditor(context),
+    final n = finance.reminders.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LookSection(
+          title: n == 0
+              ? 'No reminders yet'
+              : '$n ${n == 1 ? 'reminder' : 'reminders'}',
+          children: [
+            for (final r in finance.reminders)
+              LookMoneyLine(
+                key: ValueKey('reminder-${r.id}'),
+                leading: CategoryMark(categoryById(r.categoryId)),
+                title: r.name,
+                sub: [
+                  reminderCycleLabel(r),
+                  if (r.autoAdd) 'Added for you',
+                  if (reminderFinished(r, now))
+                    'Done'
+                  else ...[
+                    if (reminderPaidThisPeriod(r, now)) 'Paid',
+                    'Next ${billDay(reminderNextDue(r, now), now: now)}',
+                  ],
+                ].join('. '),
+                figure: r.expectedAmount == null
+                    ? ''
+                    : hideIncome && reminderIsIncome(r)
+                    ? kMaskedAmount
+                    : fmtMoneyTidy(r.expectedAmount!),
+                onTap: () =>
+                    showReminderEditor(context, existing: r, allowDelete: true),
+                button: _RemindersSection._markedPaid(r, now)
+                    ? LookButton(
+                        'Mark unpaid',
+                        spoken: 'Mark ${r.name} unpaid',
+                        onTap: () {
+                          holdTaps(navigator);
+                          section._markUnpaid(context, r);
+                        },
+                      )
+                    : null,
+              ),
+          ],
+        ),
+        LookSection(
+          children: [
+            const LookNote(
+              'Bills the app cannot detect from SMS: cash, a new payee, money '
+              'to send home. You are told from 2 days before they are due, '
+              'while Payment reminders is on.',
+            ),
+            LookLine(
+              title: 'Notification settings',
+              opens: true,
+              onTap: () => goNotificationSettings(context),
+            ),
+          ],
         ),
       ],
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 24),
-        children: [
-          const LookNote(
-            'Bills the app cannot detect from SMS: cash, a new payee, money '
-            'to send home. You are told from 2 days before they are due, '
-            'while Payment reminders is on.',
-          ),
-          LookLine(
-            title: 'Notification settings',
-            opens: true,
-            onTap: () => goNotificationSettings(context),
-          ),
-          if (finance.reminders.isEmpty) const LookNote('No reminders yet.'),
-          for (final r in finance.reminders)
-            LookMoneyLine(
-              key: ValueKey('reminder-${r.id}'),
-              leading: CategoryMark(categoryById(r.categoryId)),
-              title: r.name,
-              sub: [
-                reminderCycleLabel(r),
-                if (r.autoAdd) 'Added for you',
-                if (reminderFinished(r, now))
-                  'Done'
-                else if (reminderPaidThisPeriod(r, now))
-                  'Paid'
-                else
-                  'Next ${_billDay(reminderNextDue(r, now), now: now)}',
-              ].join('. '),
-              figure: r.expectedAmount == null
-                  ? ''
-                  : hideIncome && reminderIsIncome(r)
-                  ? kMaskedAmount
-                  : fmtMoneyTidy(r.expectedAmount!),
-              onTap: () =>
-                  showReminderEditor(context, existing: r, allowDelete: true),
-              button: _RemindersSection._markedPaid(r, now)
-                  ? LookButton(
-                      'Mark unpaid',
-                      spoken: 'Mark ${r.name} unpaid',
-                      onTap: () {
-                        holdTaps(navigator);
-                        section._markUnpaid(context, r);
-                      },
-                    )
-                  : null,
-            ),
-        ],
-      ),
     );
   }
 }
@@ -960,7 +969,7 @@ class _LookBigBills extends StatelessWidget {
                   title: b.label,
                   sub:
                       '${b.cycle.label}, next '
-                      '${_billDay(b.nextDue, now: ahead.now)}. '
+                      '${billDay(b.nextDue, now: ahead.now)}. '
                       '${fmtMoneyWhole(b.monthly)} a month',
                   figure: fmtMoneyWhole(b.amount),
                   onTap: switch (finance.reminders
@@ -1006,15 +1015,16 @@ class _LookSubscriptions extends StatelessWidget {
             .toLowerCase();
 
     Widget line(SubscriptionItem i, _SubKind kind) => LookMoneyLine(
+      key: ValueKey('subscription-${i.hit.key}'),
       leading: CategoryMark(category(i)),
       title: i.hit.label,
       sub: [
         if (kind == _SubKind.active)
-          '${_billDay(i.hit.nextDue, now: now)}, ${cycle(i)}'
+          '${billDay(i.hit.nextDue, now: now)}, ${cycle(i)}'
         else if (i.hit.type == TxType.expense)
-          'Last paid ${_billDay(i.hit.lastDate, now: now)}'
+          'Last paid ${billDay(i.hit.lastDate, now: now)}'
         else
-          'Last received ${_billDay(i.hit.lastDate, now: now)}',
+          'Last received ${billDay(i.hit.lastDate, now: now)}',
         if (kind == _SubKind.active)
           if (i.priceRise case final rise?)
             'Up ${fmtMoneyTidy(rise.amount)} since '
@@ -1050,28 +1060,6 @@ class _LookSubscriptions extends StatelessWidget {
                   'savings, ${fmtMoneyTidy(summary.savingsYearlyTotal)} a year',
           ].join('. '),
         ),
-        const SizedBox(height: 14),
-        LookBlocks([
-          for (final i in summary.active)
-            (
-              key: ValueKey('subscription-${i.hit.key}'),
-              name: i.hit.label,
-              figure: fmtMoneyTidy(i.hit.expectedAmount),
-              // Sized by what it costs a month: a yearly figure says so.
-              sub:
-                  // One word, or a narrow block breaks the date.
-                  '${_billDay(i.hit.nextDue, now: now).replaceAll(' ', '\u{00A0}')}'
-                  '${cycle(i) == 'monthly' ? '' : ', ${cycle(i)}'}',
-              weight: i.monthly,
-              color: blockColor(category(i).color),
-              planet: category(i).id,
-              striped: false,
-              spoken:
-                  '${i.hit.label}, ${fmtMoneyTidy(i.hit.expectedAmount)} '
-                  '${cycle(i)}',
-              onTap: () => open(i, _SubKind.active),
-            ),
-        ]),
         if (summary.active.isEmpty)
           const LookSection(
             children: [LookNote('No regular payments spotted yet.')],
@@ -1104,7 +1092,7 @@ class _LookSubscriptions extends StatelessWidget {
               '3 or more payments to the same shop about a month apart, and '
               'the ones you mark as a subscription on a payment. More than a '
               'week past its date, one moves to Stopped. Hiding one also '
-              'hides it from Coming up.',
+              'hides it from Due.',
             ),
           ],
         ),

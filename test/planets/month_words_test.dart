@@ -157,7 +157,7 @@ void main() {
   testWidgets('this month, with bills to come', (tester) async {
     await same(
       tester,
-      says: ['left of ₹60,000 this month', 'All reviewed', '2 bills due'],
+      says: ['left, ₹35,600 spent of ₹60,000', 'All reviewed', '2 bills due'],
     );
   });
 
@@ -165,7 +165,7 @@ void main() {
     await same(
       tester,
       budget: 20000,
-      says: ['over the ₹20,000 budget', 'All reviewed', '2 bills due'],
+      says: ['over, ₹35,600 spent of ₹20,000', 'All reviewed', '2 bills due'],
     );
   });
 
@@ -193,7 +193,11 @@ void main() {
     await same(
       tester,
       shown: before,
-      says: ['was left of ₹60,000', 'All reviewed', '2 bills due'],
+      says: [
+        'was left, ₹6,000 spent of ₹60,000',
+        'All reviewed',
+        '2 bills due',
+      ],
     );
   });
 
@@ -219,7 +223,7 @@ void main() {
       tester,
       fill: nothing,
       prefs: rows([waiting()]),
-      says: ['left of ₹60,000', '1 to review', 'No bills due'],
+      says: ['left, ₹0 spent of ₹60,000', '1 to review', 'No bills due'],
     );
   });
 

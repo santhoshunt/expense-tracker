@@ -102,6 +102,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
   /// The sheet has listed something since it opened: once empty again it
   /// closes. Opened empty, it stays open on the empty state.
   bool _hadItems = false;
+
+  /// The line that says how to save has shown: it stays, or the rows would
+  /// move up under the finger as the last of them is answered.
+  bool _saidHow = false;
   bool _closing = false;
 
   /// Suspected spam unfolded by hand. Not persisted.
@@ -119,6 +123,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
   /// [_answerRest] after.
   bool _answering = false;
   Timer? _rested;
+
+  /// The rows that came with no category: they keep their tiles while the
+  /// one tapped is saved, so nothing changes shape under the finger.
+  final _tiled = <String>{};
   static const _answerRest = Duration(milliseconds: 300);
 
   /// Runs an answer. On the new look's page one at a time: the rows move up
@@ -307,6 +315,11 @@ class _ReviewSheetState extends State<_ReviewSheet> {
     );
     final q = _finance.reviewQueue(_settings.dismissedPairSuggestions);
     if (!q.isEmpty) _hadItems = true;
+    if (widget.page) {
+      for (final t in q.pending) {
+        if (isToSortCategory(t.categoryId)) _tiled.add(t.id);
+      }
+    }
     if (_hadItems && q.isEmpty && !_closing) {
       _closing = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _close());
@@ -423,6 +436,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             tx: tx,
             sameRef: q.sameRefAs[tx.id],
             answers: answers(reason),
+            tiled: _tiled.contains(tx.id),
             offerUndo: _offerUndo,
           ),
       ];
@@ -476,6 +490,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
               tx: tx,
               accountName: _finance.accountForKey(tx.acctKey)?.displayName,
               answers: answers(HoldReason.closedAccount),
+              tiled: _tiled.contains(tx.id),
               offerUndo: _offerUndo,
             ),
           Padding(
@@ -588,6 +603,22 @@ class _ReviewSheetState extends State<_ReviewSheet> {
                       ),
                     ),
                     tip: tip,
+                  ),
+                ),
+              // Not for possible duplicates alone: they are kept or not.
+              if (_saidHow =
+                  _saidHow ||
+                  q.held.entries.any(
+                    (h) => h.key != HoldReason.duplicate && h.value.isNotEmpty,
+                  ))
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Tap a category to save',
+                    style: text.bodyMedium?.copyWith(
+                      color: LookColors.of(context).ink,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               Expanded(child: body),
@@ -1192,6 +1223,9 @@ class _ReviewRow extends StatelessWidget {
   /// How the new look's page answers it; null in Classic.
   final _RowAnswers? answers;
 
+  /// There, it is answered with tiles, not with the category it has.
+  final bool tiled;
+
   const _ReviewRow({
     required this.tx,
     required this.offerUndo,
@@ -1199,6 +1233,7 @@ class _ReviewRow extends StatelessWidget {
     this.sameRef,
     this.accountName,
     this.answers,
+    this.tiled = false,
   });
 
   /// "the sender" part of a toast: the SMS sender, or "SMS".

@@ -230,19 +230,27 @@ class PlanetsTitle extends StatelessWidget {
               onTap: onOpenDetails,
               child: SizedBox(
                 height: 48,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    semanticsLabel: name,
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      color: look.ink,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          semanticsLabel: name,
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w600,
+                            color: look.ink,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                    const LookPickMark(),
+                  ],
                 ),
               ),
             ),

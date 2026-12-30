@@ -4,8 +4,9 @@ part of '../widgets/review_sheet.dart';
 // answers under it, and the imports that counted without asking. The groups,
 // the suggestions and every action are the Classic sheet's.
 
-/// How a waiting row is answered: a tap on a category, its own ringed; or,
-/// for a row that may not be a payment of its own, keep it or discard it.
+/// How a waiting row is answered: with a tap on a category, the one it has
+/// or, while it has none, one of the tiles; or, for a row that may not be a
+/// payment of its own, by keeping or discarding it.
 enum _RowAnswers { tiles, fewTiles, keepOrDrop }
 
 extension _LookGroupHeader on _GroupHeader {
@@ -32,15 +33,27 @@ extension _LookReviewRow on _ReviewRow {
     String name,
     String? sameRef,
   ) {
-    final tiles = answers != _RowAnswers.keepOrDrop;
+    final asks = answers != _RowAnswers.keepOrDrop;
+    final tiles = asks && tiled;
     void answer(FutureOr<void> Function() run) => _answerOn(context, run);
+    void more() => answer(() async {
+      final picked = await pickCategoryTile(
+        context,
+        title: 'Save $name as',
+        categories: _choices(context),
+        selected: tx.categoryId,
+      );
+      if (picked != null && context.mounted) {
+        await _saveAs(context, picked, name);
+      }
+    });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LookPaymentRow(
           tx: tx,
-          // With no tiles under it the row says where it would go.
-          matchNote: tiles
+          // With no category to tap under it the row says where it would go.
+          matchNote: asks
               ? sameRef
               : [
                   ?sameRef,
@@ -61,33 +74,57 @@ extension _LookReviewRow on _ReviewRow {
               : const SizedBox.shrink(),
           // Undo offers made as the payment's page closes go through this
           // page's routing too.
-          onTap: () => showAddTransactionSheet(
-            context,
-            existing: tx,
-            onUndoable: offerUndo,
-          ),
+          onTap: () {
+            // Not while an answer is saved: the rows are about to move.
+            final page = context.findAncestorStateOfType<_ReviewSheetState>();
+            if (page?._answering ?? false) return;
+            showAddTransactionSheet(
+              context,
+              existing: tx,
+              onUndoable: offerUndo,
+            );
+          },
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-          child: tiles
+          padding: EdgeInsets.fromLTRB(16, 8, 16, tiles ? 14 : 10),
+          child: asks && !tiles
+              // Its category is most often right: one tap agrees with it.
+              ? Row(
+                  spacing: 6,
+                  children: [
+                    Expanded(
+                      flex: 4,
+                      child: LookButton(
+                        shortCategoryName(tx.category),
+                        main: true,
+                        spoken: 'Save $name as ${categoryWords(tx.category)}',
+                        onTap: () => answer(() => _confirm(context)),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 3,
+                      child: LookButton(
+                        'Change',
+                        spoken: 'Save $name as another category',
+                        onTap: more,
+                      ),
+                    ),
+                    Expanded(
+                      flex: 3,
+                      child: LookButton(
+                        'Discard',
+                        spoken: 'Discard $name',
+                        onTap: () => answer(() => _discard(context)),
+                      ),
+                    ),
+                  ],
+                )
+              : tiles
               ? CategoryTiles(
                   categories: _choices(context),
-                  selected: isToSortCategory(tx.categoryId)
-                      ? null
-                      : tx.categoryId,
                   action: 'Save $name as',
                   most: answers == _RowAnswers.fewTiles ? 4 : 8,
-                  onMore: () => answer(() async {
-                    final picked = await pickCategoryTile(
-                      context,
-                      title: 'Save $name as',
-                      categories: _choices(context),
-                      selected: tx.categoryId,
-                    );
-                    if (picked != null && context.mounted) {
-                      await _saveAs(context, picked, name);
-                    }
-                  }),
+                  onMore: more,
                   onPick: (c) => answer(() => _saveAs(context, c, name)),
                 )
               : Row(
@@ -118,6 +155,7 @@ extension _LookReviewRow on _ReviewRow {
   /// with, then the rest of its side.
   List<TxCategory> _choices(BuildContext context) {
     final all = categoriesForRow(context, tx);
+    if (tiled) return all;
     return [
       for (final c in all)
         if (c.id == tx.categoryId) c,

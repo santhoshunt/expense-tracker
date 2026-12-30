@@ -51,13 +51,15 @@ extension _Year on _LookMonthPageState {
         onIncome: rows(type: TxType.income),
         onSaved: rows(categoryId: kSavingsTransferCategoryId),
       ),
-      _monthColumns(
-        finance,
-        settings,
-        now,
-        yearMonths(year, sm),
+      LookSection(
         title: 'Months of ${yearLabel(year, sm)}',
+        trailing: switch (_average(finance, yearMonths(year, sm), now)) {
+          null => '',
+          final average => '${fmtMoneyCompact(average)} a month',
+        },
+        children: const [],
       ),
+      ..._monthColumns(finance, settings, yearMonths(year, sm)),
       if (shows(MonthPart.years) &&
           compared != null &&
           !(compared.total.empty && compared.categories.isEmpty))

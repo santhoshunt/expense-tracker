@@ -73,24 +73,29 @@ extension _Trends on _LookMonthPageState {
         if (e.actual > 0) e,
     ]..sort((a, b) => b.actual.compareTo(a.actual));
     final rest = spent.skip(kTrendBlocks).toList();
+    final average = _average(finance, months, now);
     final parts = [
       for (final part in settings.monthParts(MonthPartPage.trends))
         ?switch (part) {
-          MonthPart.soFar => _soFar(c, words),
           MonthPart.usual => _usual(c),
           MonthPart.categories => _categories(c, settings),
-          MonthPart.sixMonths => _monthColumns(
-            finance,
-            settings,
-            now,
-            months,
+          MonthPart.sixMonths => _part(
+            part,
             title: _month == DateTime(now.year, now.month)
-                ? part.label
+                ? null
                 : '6 months till ${fmtMonth(_month)}',
+            sub: average == null
+                ? 'What each month cost'
+                : '${fmtMoneyWhole(average)} a month on average',
+            children: () => [
+              const SizedBox(height: 14),
+              ..._monthColumns(finance, settings, months),
+            ],
           ),
           _ => null,
         },
     ];
+    final space = LookColors.of(context).isSpace && spent.isNotEmpty;
     return [
       LookFigure(
         art: LookArt.system,
@@ -104,14 +109,29 @@ extension _Trends on _LookMonthPageState {
         ),
       const SizedBox(height: 14),
       // In space the month as a comet against another one, over the map.
-      if (LookColors.of(context).isSpace && spent.isNotEmpty) ...[
-        LookDayByDay(
-          key: ValueKey(('day by day', _month)),
-          month: _month,
-          withFigure: false,
+      if (space) ...[
+        LookPart(
+          id: 'comet',
+          open: true,
+          title: 'Day by day',
+          // What is not on record yet is not promised.
+          sub: 'Each day, beside another month',
+          children: (_) => [
+            LookDayByDay(
+              key: ValueKey(('day by day', _month)),
+              month: _month,
+              withFigure: false,
+            ),
+          ],
         ),
         const SizedBox(height: 18),
       ],
+      // The large figure is against last month: these are not.
+      if (spent.isNotEmpty && hasUsual)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(kLookSide, 0, kLookSide, 6),
+          child: LookNote('In each block: against your usual'),
+        ),
       if (spent.isEmpty)
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: kLookSide),
@@ -168,16 +188,14 @@ extension _Trends on _LookMonthPageState {
             onTap: () => openLookCompare(context, _month),
           ),
           // Here and nowhere else: the parts it leaves empty are left out.
-          if (spent.isNotEmpty || !hasUsual)
+          if ((spent.isNotEmpty && months.length > 1) || !hasUsual)
             LookNote(
               [
                 if (spent.isNotEmpty && months.length > 1)
                   'Each line runs from ${monthFormat.format(months.first)} to '
                       '${monthFormat.format(_month)}, from ₹0 to that '
                       "category's highest month.",
-                hasUsual
-                    ? 'The small figure is against your usual$by.'
-                    : usualShortfallNote(c.usualMonths),
+                if (!hasUsual) usualShortfallNote(c.usualMonths),
               ].join(' '),
             ),
         ],
@@ -195,74 +213,51 @@ extension _Trends on _LookMonthPageState {
     ];
   }
 
-  Widget _soFar(
-    MonthComparison c,
-    ({String window, String? note, bool marked, String? full}) words,
-  ) {
-    final prev = c.vsPrevious;
-    final compared = prev.state != CompareState.notEnoughHistory;
-    final top = compared && prev.reference > prev.actual
-        ? prev.reference
-        : prev.actual;
-    final look = LookColors.of(context);
-    Widget month(DateTime m, double v, Color color) => LookMoneyLine(
-      title: monthFormat.format(m),
-      figure: fmtMoneyWhole(v),
-      bar: LookBar(share: top <= 0 ? 0 : v / top, color: color),
-    );
-    return LookSection(
-      title: c.partial
-          ? MonthPart.soFar.label
-          : '${monthFormat.format(c.month)} and the month before',
-      children: [
-        LookNote(words.window),
-        month(c.month, prev.actual, kLookViolet),
-        if (compared) month(c.previousMonth, prev.reference, look.line),
-        if (words.note case final note?)
-          words.marked ? LookChange(note, prev.delta) : LookNote(note),
-        if (words.full case final full?) LookNote(full),
-      ],
-    );
-  }
-
   Widget? _usual(MonthComparison c) {
     final u = c.vsUsual;
     if (u.state == CompareState.notEnoughHistory) return null;
     final words = usualWords(c);
     final top = u.actual > u.reference ? u.actual : u.reference;
-    return LookSection(
-      title: MonthPart.usual.label,
-      children: [
-        LookNote(usualSource(c.usualMonths)),
-        if (!u.empty) ...[
-          LookMoneyLine(
-            title: monthFormat.format(c.month),
-            figure: fmtMoneyWhole(u.actual),
-            bar: LookBar(
-              share: top <= 0 ? 0 : u.actual / top,
-              color: kLookViolet,
-            ),
-          ),
-          if (u.reference > 0)
-            LookMoneyLine(
-              title: c.partial ? 'Usual by this day' : 'Usual month',
-              figure: fmtMoneyWhole(u.reference),
-              bar: LookBar(
-                share: u.reference / top,
-                color: LookColors.of(context).line,
+    return _part(
+      MonthPart.usual,
+      sub: u.state == CompareState.ok && !u.empty
+          ? deltaPhrase(u, than: ' than usual')
+          : words.line,
+      children: () => [
+        LookSection(
+          children: [
+            LookNote(usualSource(c.usualMonths)),
+            if (!u.empty) ...[
+              LookMoneyLine(
+                title: monthFormat.format(c.month),
+                figure: fmtMoneyWhole(u.actual),
+                bar: LookBar(
+                  share: top <= 0 ? 0 : u.actual / top,
+                  color: kLookViolet,
+                ),
               ),
+              if (u.reference > 0)
+                LookMoneyLine(
+                  title: c.partial ? 'Usual by this day' : 'Usual month',
+                  figure: fmtMoneyWhole(u.reference),
+                  bar: LookBar(
+                    share: u.reference / top,
+                    color: LookColors.of(context).line,
+                  ),
+                ),
+            ],
+            if (u.state == CompareState.ok && !u.empty)
+              LookChange(deltaPhrase(u), u.delta)
+            else
+              LookNote(words.line),
+            if (words.full case final full?) LookNote(full),
+            LookLine(
+              title: 'Day by day against a usual month',
+              opens: true,
+              onTap: () =>
+                  openLookCompare(context, _month, against: LookAgainst.usual),
             ),
-        ],
-        if (u.state == CompareState.ok && !u.empty)
-          LookChange(deltaPhrase(u), u.delta)
-        else
-          LookNote(words.line),
-        if (words.full case final full?) LookNote(full),
-        LookLine(
-          title: 'Day by day against a usual month',
-          opens: true,
-          onTap: () =>
-              openLookCompare(context, _month, against: LookAgainst.usual),
+          ],
         ),
       ],
     );
@@ -271,30 +266,45 @@ extension _Trends on _LookMonthPageState {
   Widget? _categories(MonthComparison c, SettingsProvider settings) {
     if (c.usualMonths < kMinUsualMonths) return null;
     if (c.categories.isEmpty) {
-      return LookSection(
-        title: MonthPart.categories.label,
-        children: const [LookNote('No category spending to compare yet.')],
+      return _part(
+        MonthPart.categories,
+        sub: 'Nothing to compare yet',
+        children: () => const [
+          LookSection(
+            children: [LookNote('No category spending to compare yet.')],
+          ),
+        ],
       );
     }
     final sort = settings.categorySort;
     final rows = sortCategoryCompares(c.categories, sort);
-    return LookSection(
-      title: MonthPart.categories.label,
-      children: [
-        LookChoices([
-          for (final s in CategorySort.values)
-            LookChip(
-              s.label,
-              on: s == sort,
-              onTap: () => settings.setCategorySort(s),
+    // As the comparison has them: the biggest change first.
+    final most = c.categories.first;
+    return _part(
+      MonthPart.categories,
+      sub: most.negligible
+          ? 'All about as usual'
+          : '${most.category.label} changed most, '
+                '${signedMoney(most.delta)}',
+      children: () => [
+        LookSection(
+          children: [
+            LookChoices([
+              for (final s in CategorySort.values)
+                LookChip(
+                  s.label,
+                  on: s == sort,
+                  onTap: () => settings.setCategorySort(s),
+                ),
+            ]),
+            LookNote(sort.subtitle),
+            LookShowAll(
+              key: ValueKey(('compared', _month)),
+              noun: 'categories',
+              count: rows.length,
+              line: (i) => _compareLine(rows[i], usualLine(rows[i])),
             ),
-        ]),
-        LookNote(sort.subtitle),
-        LookShowAll(
-          key: ValueKey(('compared', _month)),
-          noun: 'categories',
-          count: rows.length,
-          line: (i) => _compareLine(rows[i], usualLine(rows[i])),
+          ],
         ),
       ],
     );
@@ -320,88 +330,67 @@ extension _Trends on _LookMonthPageState {
     );
   }
 
+  /// The average of the finished ones of [months].
+  double? _average(
+    FinanceProvider finance,
+    List<DateTime> months,
+    DateTime now,
+  ) => averageOfFinishedMonths(
+    finance,
+    months,
+    thisMonth: DateTime(now.year, now.month),
+  );
+
   /// Money out of each month, and in unless it is hidden. A tap on one says
-  /// its figures under them.
-  Widget _monthColumns(
+  /// its figures beside it.
+  List<Widget> _monthColumns(
     FinanceProvider finance,
     SettingsProvider settings,
-    DateTime now,
-    List<DateTime> months, {
-    required String title,
-  }) {
+    List<DateTime> months,
+  ) {
     final hide = settings.hideIncome;
-    final average = averageOfFinishedMonths(
-      finance,
-      months,
-      thisMonth: DateTime(now.year, now.month),
-    );
     final picked = _picked;
     double out(DateTime m) => finance.expenseInMonth(m);
     double came(DateTime m) => finance.incomeInMonth(m);
-    final none = months.every((m) => out(m) <= 0 && (hide || came(m) <= 0));
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        LookSection(
-          title: title,
-          trailing: average == null
-              ? ''
-              : '${fmtMoneyCompact(average)} a month',
-          children: [if (none) const LookNote('No payments in these months')],
+    if (months.every((m) => out(m) <= 0 && (hide || came(m) <= 0))) {
+      return const [
+        LookSection(children: [LookNote('No payments in these months')]),
+      ];
+    }
+    List<(String, String)> rows(DateTime m) {
+      final left = came(m) - out(m);
+      return [
+        ('Spent', fmtMoneyWhole(out(m))),
+        ('Came in', hide ? kMaskedAmount : fmtMoneyWhole(came(m))),
+        (
+          'Left over',
+          hide
+              ? kMaskedAmount
+              : '${left < 0 ? '−' : ''}${fmtMoneyWhole(left.abs())}',
         ),
-        if (!none) ...[
-          LookColumns([
-            for (final m in months)
-              LookColumn(
-                label: shortMonthFormat.format(m),
-                figure: fmtMoneyCompact(out(m)),
-                value: out(m),
-                income: hide ? null : came(m),
-                on: picked == null ? null : m == picked,
-                spoken: [
-                  fmtMonth(m),
-                  if (!hide) 'came in ${fmtMoneyWhole(came(m))}',
-                  'spent ${fmtMoneyWhole(out(m))}',
-                ].join(', '),
-                onTap: () => _pick(m == picked ? null : m),
-              ),
-          ]),
-          LookSection(
-            children: [
-              if (picked == null)
-                LookNote(
-                  hide
-                      ? 'Spending by month. Tap one for its figures.'
-                      : 'Violet went out, mint came in. Tap a month for its '
-                            'figures.',
-                )
-              else ...[
-                LookMoneyLine(
-                  title: 'Spent in ${fmtMonth(picked)}',
-                  figure: fmtMoneyWhole(out(picked)),
-                ),
-                LookMoneyLine(
-                  title: 'Came in',
-                  figure: hide ? kMaskedAmount : fmtMoneyWhole(came(picked)),
-                ),
-                LookMoneyLine(
-                  title: 'Left over',
-                  figure: hide
-                      ? kMaskedAmount
-                      : '${came(picked) < out(picked) ? '−' : ''}'
-                            '${fmtMoneyWhole((came(picked) - out(picked)).abs())}',
-                ),
-                LookLine(
-                  title: 'Open ${fmtMonth(picked)}',
-                  opens: true,
-                  onTap: () => _openPicked(picked),
-                ),
-              ],
-            ],
+      ];
+    }
+
+    return [
+      LookColumns([
+        for (final m in months)
+          LookColumn(
+            label: shortMonthFormat.format(m),
+            figure: fmtMoneyCompact(out(m)),
+            value: out(m),
+            income: hide ? null : came(m),
+            on: picked == null ? null : m == picked,
+            spoken: [
+              fmtMonth(m),
+              if (!hide) 'came in ${fmtMoneyWhole(came(m))}',
+              'spent ${fmtMoneyWhole(out(m))}',
+            ].join(', '),
+            onTapAt: (column) => _pick(column, m, rows: rows(m)),
           ),
-        ],
-      ],
-    );
+      ]),
+      LookColumnsKey(withIncome: !hide),
+      const LookSection(children: [LookNote('Tap a month for its figures.')]),
+    ];
   }
 }
 

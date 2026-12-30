@@ -388,7 +388,7 @@ class AppNav {
         case kCockpitTabBudgets:
           return openLookBudgets(context);
         case kCockpitTabReminders:
-          return openLookBills(context);
+          return openLookBills(context, LookBills.reminders);
         case kCockpitTabSubscriptions:
           return openLookBills(context, LookBills.subscriptions);
         case kCockpitTabEmis:
@@ -509,6 +509,9 @@ void goNotificationSettings(BuildContext c) => Navigator.of(
 
 /// The new look's Bills, on what is coming up.
 void goBills(BuildContext c) => openLookBills(c);
+
+/// The new look's Bills, on every reminder.
+void goReminders(BuildContext c) => openLookBills(c, LookBills.reminders);
 
 /// Who owes who, pushed over whatever is open.
 void goPeople(BuildContext c) => Navigator.of(c).push(

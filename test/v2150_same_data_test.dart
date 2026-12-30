@@ -163,7 +163,8 @@ void main() {
     // Review: another category files the row.
     LaunchActions.instance.pending.value = LaunchAction.openReview;
     await h.pass(2.4);
-    await press(find.bySemanticsLabel('Save Test alert as Food & Dining'));
+    await press(find.bySemanticsLabel('Save Test alert as another category'));
+    await press(find.bySemanticsLabel('Food & Dining').last);
     await h.pass(6);
     if (find.text('To review').evaluate().isNotEmpty) await h.back();
 

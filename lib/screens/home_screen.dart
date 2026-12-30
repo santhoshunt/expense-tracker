@@ -433,12 +433,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _mapTab = MapMonth(
         month: _mapMonth,
         player: _player,
-        onOpenDetails: ({section}) => openLookMonth(context, _mapMonth),
+        onOpenDetails: ({section}) => _openMonth(),
         onViewCategory: _openCategory,
       );
     }
     return _mapTab!;
   }
+
+  /// Where the Month page was left, for coming back to it from another tab.
+  final _monthSpot = MonthSpot();
+
+  /// The Month page of the map's month as it was left, or on [view].
+  void _openMonth([LookMonthView? view]) =>
+      openLookMonth(context, _mapMonth, view: view, spot: _monthSpot);
 
   void _openCategory(String categoryId, DateTime month) => openLookHistory(
     context,
@@ -498,6 +505,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           label: 'Play the burst again',
           onTap: _planetsHand.replay,
         ),
+      PageMenuAction(
+        icon: Icons.trending_up,
+        label: 'Trends',
+        onTap: () => _openMonth(LookMonthView.trends),
+      ),
+      PageMenuAction(
+        icon: Icons.date_range,
+        label: 'Year',
+        onTap: () => _openMonth(LookMonthView.year),
+      ),
       PageMenuAction(
         icon: Icons.calendar_view_week,
         label: 'This week',
@@ -1949,13 +1966,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? PlanetsTitle(
                   month: _mapMonth,
                   onMonth: _showMapMonth,
-                  onOpenDetails: () => openLookMonth(context, _mapMonth),
+                  onOpenDetails: _openMonth,
                 )
               : month
               ? MapTitle(
                   month: _mapMonth,
                   onMonth: _showMapMonth,
-                  onOpenDetails: () => openLookMonth(context, _mapMonth),
+                  onOpenDetails: _openMonth,
                 )
               : tab == kHomeTabDashboard
               ? const DashboardMonthTitle()

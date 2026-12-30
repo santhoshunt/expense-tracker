@@ -2,6 +2,7 @@ import '../models/subscription_cycle.dart';
 import '../models/transaction.dart';
 import '../providers/finance_provider.dart';
 import 'recurring_detector.dart';
+import 'upcoming_items.dart' show owedHits;
 
 /// Past its predicted date by more than this, a payment counts as stopped.
 /// The Upcoming card drops a pattern at the same point.
@@ -73,23 +74,26 @@ class SubscriptionSummary {
   bool get isEmpty => active.isEmpty && stopped.isEmpty && hidden.isEmpty;
 }
 
+/// [owed] moves each payment to its first date still owed ([owedHits]).
 SubscriptionSummary buildSubscriptions(
   List<Tx> confirmed, {
   required DateTime now,
   MerchantAliasLookup? alias,
   Set<String> hidden = const {},
   Map<String, SubscriptionCycle> pinned = const {},
+  List<RecurringHit> Function(List<RecurringHit> hits)? owed,
 }) {
   final active = <SubscriptionItem>[];
   final stopped = <SubscriptionItem>[];
   final hiddenItems = <SubscriptionItem>[];
-  for (final h in detectRecurringPatterns(
+  final hits = detectRecurringPatterns(
     confirmed,
     now: now,
     alias: alias,
     pinned: pinned,
     transfers: true,
-  )) {
+  );
+  for (final h in owed?.call(hits) ?? hits) {
     final isHidden = hidden.contains(h.key);
     // Income is never a subscription, but one hidden from Upcoming joins
     // the Hidden list so it can be unhidden there.
@@ -152,6 +156,7 @@ SubscriptionSummary cachedSubscriptions(
     alias: finance.merchantAlias,
     hidden: hidden,
     pinned: finance.subscriptionPins,
+    owed: (hits) => owedHits(finance, hits, now),
   );
   _cache = (
     rev: finance.revision,

@@ -45,14 +45,19 @@ extension on _RulesTabState {
 
     Widget row(ClassifierRule r) {
       final sibling = siblingOf[r.id];
-      return _LookRuleRow(
+      return Builder(
         key: ValueKey(r.id),
-        rule: r,
-        sibling: sibling,
-        use: uses.isEmpty ? null : _ruleUseOf(uses, r, sibling),
-        now: now,
-        checked: picking ? _selected.contains(r.id) : null,
-        onPick: () => _toggle(r, sibling),
+        builder: (here) => _LookRuleRow(
+          rule: r,
+          sibling: sibling,
+          use: uses.isEmpty ? null : _ruleUseOf(uses, r, sibling),
+          now: now,
+          checked: picking ? _selected.contains(r.id) : null,
+          onPick: () {
+            _toggle(r, sibling);
+            if (!picking) _keepInView(here);
+          },
+        ),
       );
     }
 
@@ -88,17 +93,11 @@ extension on _RulesTabState {
             'past payments as they are.',
           ),
         ),
-      if (picking)
-        const _Sided(
-          LookNote(
-            'Rules with the same category can be merged into one. Pick two '
-            'or more.',
-          ),
-        ),
       if (rows.isEmpty && searching)
         const _Sided(LookNote('Nothing matches your search.')),
       if (!builtin && (own.isNotEmpty || !searching))
         LookSection(
+          key: const ValueKey('rules-own'),
           title: 'Your rules',
           trailing: own.isEmpty ? '' : '${own.length}',
           children: [
@@ -119,6 +118,7 @@ extension on _RulesTabState {
         ),
       if (builtins.isNotEmpty)
         LookSection(
+          key: const ValueKey('rules-built-in'),
           title: builtin ? '' : 'Built-in rules',
           trailing: builtin ? '' : '${builtins.length}',
           children: [
@@ -134,7 +134,9 @@ extension on _RulesTabState {
             ...builtins.map(row),
           ],
         ),
-      if (!builtin && !searching && !picking)
+      // These stay while rules are picked: nothing in the list may come or go
+      // then, or the page would move.
+      if (!builtin && !searching)
         LookSection(
           children: [
             LookLine(
@@ -172,7 +174,7 @@ extension on _RulesTabState {
             ),
           ],
         ),
-      if (builtin && !searching && !picking)
+      if (builtin && !searching)
         LookSection(
           children: [
             LookLine(
@@ -221,13 +223,46 @@ extension on _RulesTabState {
             ),
           ],
         ],
-        body: ListView.builder(
-          padding: const EdgeInsets.only(bottom: 24),
-          itemCount: children.length,
-          itemBuilder: (_, i) => children[i],
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // All of it built, so the page keeps its place whatever changes.
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: children,
+                ),
+              ),
+            ),
+            // Over the buttons, not in the list, which would move down.
+            if (picking)
+              const _Sided(
+                LookNote(
+                  'Rules with the same category can be merged into one. Pick '
+                  'two or more.',
+                ),
+              ),
+          ],
         ),
       ),
     );
+  }
+
+  /// The buttons that come up below cover a [row] held near the bottom: it
+  /// moves up just enough to be seen.
+  void _keepInView(BuildContext row) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!row.mounted) return;
+      Scrollable.ensureVisible(
+        row,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        duration: MediaQuery.disableAnimationsOf(row)
+            ? Duration.zero
+            : const Duration(milliseconds: 200),
+      );
+    });
   }
 }
 
@@ -265,7 +300,6 @@ class _LookRuleRow extends StatelessWidget {
   final VoidCallback onPick;
 
   const _LookRuleRow({
-    super.key,
     required this.rule,
     required this.sibling,
     required this.use,

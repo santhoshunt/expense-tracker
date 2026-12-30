@@ -32,6 +32,10 @@ class LookColumn {
   final String spoken;
   final VoidCallback? onTap;
 
+  /// In [onTap]'s place, with the column that was tapped: what opens points
+  /// at it.
+  final void Function(BuildContext column)? onTapAt;
+
   const LookColumn({
     required this.label,
     required this.figure,
@@ -40,6 +44,7 @@ class LookColumn {
     this.on,
     required this.spoken,
     this.onTap,
+    this.onTapAt,
   });
 }
 
@@ -194,17 +199,66 @@ class LookColumns extends StatelessWidget {
         ],
       ),
     );
-    return Semantics(
-      container: true,
-      button: c.onTap != null,
-      selected: c.on,
-      label: c.spoken,
-      onTap: c.onTap,
-      excludeSemantics: true,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(kLookRadius),
-        onTap: c.onTap,
-        child: child,
+    return Builder(
+      builder: (context) {
+        final onTap = switch (c.onTapAt) {
+          null => c.onTap,
+          final at => () => at(context),
+        };
+        return Semantics(
+          container: true,
+          button: onTap != null,
+          selected: c.on,
+          label: c.spoken,
+          onTap: onTap,
+          excludeSemantics: true,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(kLookRadius),
+            onTap: onTap,
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// What the colours of [LookColumns] with money in are, and which of the two
+/// the figure over them is. It stays whatever month is picked.
+class LookColumnsKey extends StatelessWidget {
+  final bool withIncome;
+
+  const LookColumnsKey({super.key, required this.withIncome});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    Widget key(Color color, String words) => Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 6,
+      children: [
+        Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ),
+        Flexible(
+          child: Text(words, style: TextStyle(fontSize: 14, color: look.mute)),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(kLookSide, 8, kLookSide, 0),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 4,
+        children: [
+          key(kLookViolet, 'Spent, with its figure on top'),
+          if (withIncome) key(kLookMint, 'Came in'),
+        ],
       ),
     );
   }

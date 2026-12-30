@@ -21,9 +21,9 @@ TxFilterRequest budgetRequest(
   ),
 };
 
-/// Opens Budgets.
-void openLookBudgets(BuildContext context) =>
-    openLookPage(context, 'budgets', (_) => const LookBudgetsPage());
+/// Opens Budgets, on [month] or this month.
+void openLookBudgets(BuildContext context, {DateTime? month}) =>
+    openLookPage(context, 'budgets', (_) => LookBudgetsPage(month: month));
 
 /// Opens the budget [id], or the monthly one, on [month] or this month.
 void openLookBudget(BuildContext context, {String? id, DateTime? month}) =>
@@ -46,8 +46,316 @@ String _whatCounts(SpendBudget b) {
   return '${b.mode == BudgetMode.include ? 'Only' : 'All except'} $names';
 }
 
-class LookBudgetsPage extends StatelessWidget {
-  const LookBudgetsPage({super.key});
+/// From this share of its limit on, a budget is said to be nearly used up:
+/// the second of the two alerts before it is over.
+const double kBudgetNearly = 0.9;
+
+/// The budgets of a month: the trips running now, then the monthly ones and
+/// the other trips, the one nearest its limit first.
+typedef MonthBudgets = ({List<SpendBudget> trips, List<SpendBudget> others});
+
+/// The budgets to show for [month], as Classic's Overview picks them: a trip
+/// under this month from the day it is planned till a week after it ended,
+/// under another one while its days touch it.
+MonthBudgets monthBudgets(
+  FinanceProvider finance,
+  DateTime month,
+  DateTime now,
+) {
+  final thisMonth = month.year == now.year && month.month == now.month;
+  final shown = [
+    for (final b in finance.budgets)
+      if (b.range == null ||
+          (b.stageOn(now) != TripStage.gone &&
+              (thisMonth || b.touchesMonth(month))))
+        b,
+  ];
+  double used(SpendBudget b) =>
+      b.limit <= 0 ? 0 : finance.budgetSpentFor(b, month) / b.limit;
+  bool running(SpendBudget b) => b.stageOn(now) == TripStage.running;
+  final shares = {for (final b in shown) b: used(b)};
+  return (
+    trips: [
+      for (final b in shown)
+        if (running(b)) b,
+    ],
+    others: [
+      for (final b in shown)
+        if (!running(b)) b,
+    ]..sort((a, b) => shares[b]!.compareTo(shares[a]!)),
+  );
+}
+
+/// "2 over, 1 nearly used up" of [month]'s budgets; empty when none is. A
+/// trip that is over or has not begun has nothing to watch.
+String budgetsWatched(FinanceProvider finance, DateTime month, DateTime now) {
+  final all = monthBudgets(finance, month, now);
+  return _watched([
+    for (final b in [
+      ...all.trips,
+      for (final b in all.others)
+        if (b.range == null) b,
+    ])
+      (finance.budgetSpentFor(b, month), b.limit),
+  ]);
+}
+
+/// The same of any budgets, each as what is spent and its limit.
+String _watched(List<(double, double)> budgets) {
+  var over = 0, nearly = 0;
+  for (final (spent, limit) in budgets) {
+    if (asShown(limit - spent, fmtMoneyWhole) < 0) {
+      over++;
+    } else if (limit > 0 && spent / limit >= kBudgetNearly) {
+      nearly++;
+    }
+  }
+  return [
+    if (over > 0) '$over over',
+    if (nearly > 0) '$nearly nearly used up',
+  ].join(', ');
+}
+
+/// "₹568 left" or "₹854 over".
+String _budgetFigure(double spent, double limit) {
+  final left = asShown(limit - spent, fmtMoneyWhole);
+  return '${fmtMoneyWhole(left.abs())} ${left < 0 ? 'over' : 'left'}';
+}
+
+/// "₹13,432 of ₹14,000, 96%", and what no colour alone should say.
+String _budgetWords(double spent, double limit, {String what = ''}) {
+  final share = limit <= 0 ? 0.0 : spent / limit;
+  final left = asShown(limit - spent, fmtMoneyWhole);
+  return [
+    '${fmtMoneyWhole(spent)} of ${fmtMoneyWhole(limit)}, '
+        '${(share * 100).round()}%',
+    if (left >= 0 && share >= kBudgetNearly)
+      left == 0 ? 'Used\u{00A0}up' : 'Nearly\u{00A0}used\u{00A0}up',
+    if (what.isNotEmpty) what,
+  ].join('. ');
+}
+
+/// A budget in a list: its name, what is used of it as words and a bar, and
+/// what is left, or how far over it is.
+class LookBudgetRow extends StatelessWidget {
+  final String name;
+  final double spent;
+  final double limit;
+  final Color color;
+
+  /// What it counts, or where a trip stands.
+  final String what;
+  final VoidCallback onTap;
+
+  const LookBudgetRow({
+    super.key,
+    required this.name,
+    required this.spent,
+    required this.limit,
+    required this.color,
+    this.what = '',
+    required this.onTap,
+  });
+
+  /// [b] in [month]. [counts] adds which payments it counts; a trip always
+  /// says where it stands.
+  LookBudgetRow.of(
+    BuildContext context,
+    FinanceProvider finance,
+    SpendBudget b,
+    DateTime month, {
+    super.key,
+    bool counts = false,
+  }) : name = b.name,
+       spent = finance.budgetSpentFor(b, month),
+       limit = b.limit,
+       color = budgetBlock(b),
+       what = b.range != null
+           ? _tripWhen(b, finance.figuresNow)
+           : counts
+           ? _whatCounts(b)
+           : '',
+       onTap = (() => openLookBudget(
+         context,
+         id: b.id,
+         month: b.range != null || _isThisMonth(month, finance.figuresNow)
+             ? null
+             : month,
+       ));
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final over = asShown(limit - spent, fmtMoneyWhole) < 0;
+    return LookMoneyLine(
+      title: name,
+      sub: _budgetWords(spent, limit, what: what),
+      bar: LookBar(
+        share: limit <= 0 ? 0 : spent / limit,
+        color: over ? look.out : color,
+        rest: true,
+      ),
+      figure: _budgetFigure(spent, limit),
+      figureColor: over ? look.out : null,
+      onTap: onTap,
+    );
+  }
+}
+
+bool _isThisMonth(DateTime month, DateTime now) =>
+    month.year == now.year && month.month == now.month;
+
+/// The trip that is on now: what is left of it, how many days it still has,
+/// and a column for each day it has had.
+class LookTripCard extends StatelessWidget {
+  final SpendBudget budget;
+
+  const LookTripCard(this.budget, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    final finance = context.watch<FinanceProvider>();
+    final now = finance.figuresNow, range = budget.range!;
+    final spent = finance.budgetSpentFor(budget, now);
+    final over = asShown(budget.limit - spent, fmtMoneyWhole) < 0;
+    final toGo = calendarDaysBetween(now, range.end);
+    final figure = _budgetFigure(spent, budget.limit);
+    final words = _budgetWords(
+      spent,
+      budget.limit,
+      what: toGo <= 0
+          ? 'Trip, last day'
+          : 'Trip, $toGo ${toGo == 1 ? 'day' : 'days'} left',
+    );
+    final byDay = finance.budgetSpendByDay(budget);
+    Text words14(String text) =>
+        Text(text, style: TextStyle(fontSize: 14, color: look.mute));
+    String on(DateTime d) => dayMonthFormat.format(d);
+    const strong = TextStyle(fontSize: 17, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 8),
+      child: LookBlock(
+        color: look.panel,
+        label: '${budget.name}, $figure. $words',
+        onTap: () => openLookBudget(context, id: budget.id),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 10,
+                children: [
+                  Text(budget.name, style: strong.copyWith(color: look.ink)),
+                  Text(
+                    figure,
+                    style: strong.copyWith(
+                      color: over ? look.out : look.ink,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+              words14(words),
+              LookBar(
+                share: budget.limit <= 0 ? 0 : spent / budget.limit,
+                color: over ? look.out : budgetBlock(budget),
+                rest: true,
+              ),
+              const SizedBox(height: 10),
+              CustomPaint(
+                size: const Size(double.infinity, 34),
+                painter: _TripDays(
+                  byDay,
+                  gone: daysCovered(range.start, now),
+                  color: budgetBlock(budget),
+                  line: look.line,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                spacing: 10,
+                children: [words14(on(range.start)), words14(on(range.end))],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A column for each day of a trip, as high as what it cost; a day to come is
+/// a dot on the line.
+class _TripDays extends CustomPainter {
+  final List<double> byDay;
+
+  /// How many of them have begun.
+  final int gone;
+  final Color color;
+  final Color line;
+
+  const _TripDays(
+    this.byDay, {
+    required this.gone,
+    required this.color,
+    required this.line,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (byDay.isEmpty) return;
+    final most = byDay.fold(0.0, math.max);
+    final step = size.width / byDay.length, wide = math.min(step * 0.7, 18.0);
+    for (final (i, v) in byDay.indexed) {
+      final x = step * (i + 0.5);
+      if (v > 0) {
+        final tall = math.max(4.0, v / most * size.height);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(x - wide / 2, size.height - tall, wide, tall),
+            const Radius.circular(3),
+          ),
+          Paint()..color = color,
+        );
+      } else {
+        canvas.drawRect(
+          i < gone
+              ? Rect.fromLTWH(x - wide / 2, size.height - 2, wide, 2)
+              : Rect.fromCircle(center: Offset(x, size.height - 2), radius: 1),
+          Paint()..color = line,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TripDays old) =>
+      old.gone != gone ||
+      old.color != color ||
+      old.line != line ||
+      old.byDay.length != byDay.length ||
+      Iterable<int>.generate(byDay.length).any((i) => old.byDay[i] != byDay[i]);
+}
+
+/// Every budget of a month against its limit, the month picked with the
+/// arrows.
+class LookBudgetsPage extends StatefulWidget {
+  /// The month it opens on; this one when null.
+  final DateTime? month;
+
+  const LookBudgetsPage({super.key, this.month});
+
+  @override
+  State<LookBudgetsPage> createState() => _LookBudgetsPageState();
+}
+
+class _LookBudgetsPageState extends State<LookBudgetsPage> {
+  /// Null is this month, whichever that is by now.
+  late DateTime? _month = widget.month;
 
   @override
   Widget build(BuildContext context) {
@@ -57,45 +365,33 @@ class LookBudgetsPage extends StatelessWidget {
     );
     final look = LookColors.of(context);
     final now = finance.figuresNow;
-    final month = DateTime(now.year, now.month);
+    final current = DateTime(now.year, now.month);
+    final month = _month ?? current;
+    final running = month == current;
     final spent = finance.budgetSpentInMonth(month);
     final left = asShown(cap - spent, fmtMoneyWhole);
     final toGo = daysInMonth(now.year, now.month) - now.day;
-
-    Widget row({
-      required String name,
-      required String what,
-      required double spent,
-      required double limit,
-      required Color color,
-      required VoidCallback onTap,
-      Key? key,
-    }) {
-      final over = asShown(limit - spent, fmtMoneyWhole) < 0;
-      return LookMoneyLine(
-        key: key,
-        title: name,
-        sub: [
-          '${fmtMoneyWhole(spent)} of ${fmtMoneyWhole(limit)}',
-          if (what.isNotEmpty) what,
-        ].join('. '),
-        bar: LookBar(
-          share: limit <= 0 ? 0 : spent / limit,
-          color: over ? look.out : color,
-          rest: true,
-        ),
-        figure: limit <= 0 ? '' : '${(spent / limit * 100).round()}%',
-        figureColor: over ? look.out : null,
-        onTap: onTap,
-      );
+    final first = finance.firstTransactionDate;
+    void show(int by) {
+      final next = DateTime(month.year, month.month + by);
+      setState(() => _month = next == current ? null : next);
     }
 
+    // Under this month every trip there is, the ended ones last; under
+    // another the ones with a day in it.
     final trips = [
       for (final b in finance.budgets)
-        if (b.range != null) b,
+        if (b.range != null && (running || b.touchesMonth(month))) b,
     ]..sort((a, b) => a.stageOn(now)!.index.compareTo(b.stageOn(now)!.index));
-    final running = trips.where((b) => b.stageOn(now) == TripStage.running);
+    final onNow = trips.where((b) => b.stageOn(now) == TripStage.running);
     final others = trips.where((b) => b.stageOn(now) != TripStage.running);
+    // The rows under the heading, and no others.
+    final watched = _watched([
+      if (cap > 0) (spent, cap),
+      for (final b in finance.budgets)
+        if (b.range == null) (finance.budgetSpentFor(b, month), b.limit),
+    ]);
+    final when = running ? 'this month' : 'in ${fmtMonth(month)}';
 
     return LookPage(
       title: 'Budgets',
@@ -106,83 +402,125 @@ class LookBudgetsPage extends StatelessWidget {
           onTap: () => showBudgetDialog(context),
         ),
       ],
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          LookFigure(
-            art: LookArt.star(cap > 0 ? left : 0),
-            figure: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
-            bad: cap > 0 && left < 0,
-            sub: cap <= 0
-                ? 'spent this month. No monthly budget yet.'
-                : left < 0
-                ? 'over the ${fmtMoneyWhole(cap)} budget'
-                : 'left of ${fmtMoneyWhole(cap)}',
-          ),
-          LookSection(
-            title: monthFormat.format(month),
-            trailing: toGo == 0
-                ? 'last day'
-                : '$toGo ${toGo == 1 ? 'day' : 'days'} to go',
-            children: [
-              if (cap > 0)
-                row(
-                  key: const ValueKey('budget-monthly'),
-                  name: 'Everything',
-                  what: '',
-                  spent: spent,
-                  limit: cap,
-                  color: kAllBudgetColor,
-                  onTap: () => openLookBudget(context),
-                )
-              else
-                LookLine(
-                  title: 'Set a monthly budget',
-                  sub: 'One limit for everything you spend in a month',
-                  opens: true,
-                  onTap: () => openLookBudget(context),
-                ),
-              for (final b in finance.budgets)
-                if (b.range == null)
-                  row(
-                    key: ValueKey('budget-${b.id}'),
-                    name: b.name,
-                    what: _whatCounts(b),
-                    spent: finance.budgetSpentFor(b, month),
-                    limit: b.limit,
-                    color: budgetBlock(b),
-                    onTap: () => openLookBudget(context, id: b.id),
-                  ),
-            ],
-          ),
-          if (trips.isNotEmpty)
-            LookSection(
-              title: trips.length == 1 ? 'Trip' : 'Trips',
+          Padding(
+            padding: const EdgeInsets.only(left: kLookSide, right: 10),
+            child: Row(
               children: [
-                for (final b in [...running, ...others])
-                  row(
-                    key: ValueKey('budget-${b.id}'),
-                    name: b.name,
-                    what: _tripWhen(b, now),
-                    spent: finance.budgetSpentFor(b, month),
-                    limit: b.limit,
-                    color: budgetBlock(b),
-                    onTap: () => openLookBudget(context, id: b.id),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      month.year == now.year
+                          ? monthFormat.format(month)
+                          : fmtMonth(month),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: look.ink,
+                      ),
+                    ),
                   ),
+                ),
+                ...lookSteps(
+                  context,
+                  what: 'month',
+                  onPrevious:
+                      first == null ||
+                          !month.isAfter(DateTime(first.year, first.month))
+                      ? null
+                      : () => show(-1),
+                  onNext: month.isBefore(current) ? () => show(1) : null,
+                ),
               ],
             ),
-          LookSection(
-            children: [
-              LookLine(
-                title: 'Budget alerts',
-                sub: 'When you are told about a limit',
-                opens: true,
-                onTap: () => goNotificationSettings(context),
-              ),
-              if (cap > 0 || finance.budgets.isNotEmpty)
-                if (!LookColors.of(context).isSpace)
-                  const LookNote('Striped is what you still have.'),
-            ],
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                LookFigure(
+                  art: LookArt.star(cap > 0 ? left : 0),
+                  figure: fmtMoneyWhole(cap > 0 ? left.abs() : spent),
+                  bad: cap > 0 && left < 0,
+                  sub: cap <= 0
+                      ? 'spent $when. No monthly budget yet.'
+                      : left < 0
+                      ? 'over the ${fmtMoneyWhole(cap)} budget'
+                      : '${running ? '' : 'was '}left of ${fmtMoneyWhole(cap)}',
+                ),
+                LookSection(
+                  title: watched.isEmpty ? 'Each month' : watched,
+                  trailing: !running
+                      ? ''
+                      : toGo == 0
+                      ? 'last day'
+                      : '$toGo ${toGo == 1 ? 'day' : 'days'} to go',
+                  children: [
+                    if (cap > 0)
+                      LookBudgetRow(
+                        key: const ValueKey('budget-monthly'),
+                        name: 'Everything',
+                        spent: spent,
+                        limit: cap,
+                        color: kAllBudgetColor,
+                        onTap: () => openLookBudget(
+                          context,
+                          month: running ? null : month,
+                        ),
+                      )
+                    else
+                      LookLine(
+                        title: 'Set a monthly budget',
+                        sub: 'One limit for everything you spend in a month',
+                        opens: true,
+                        onTap: () => openLookBudget(context),
+                      ),
+                    for (final b in finance.budgets)
+                      if (b.range == null)
+                        LookBudgetRow.of(
+                          context,
+                          finance,
+                          b,
+                          month,
+                          key: ValueKey('budget-${b.id}'),
+                          counts: true,
+                        ),
+                  ],
+                ),
+                if (trips.isNotEmpty)
+                  LookSection(
+                    title: trips.length == 1 ? 'Trip' : 'Trips',
+                    children: [
+                      for (final b in onNow)
+                        LookTripCard(b, key: ValueKey('budget-${b.id}')),
+                      for (final b in others)
+                        LookBudgetRow.of(
+                          context,
+                          finance,
+                          b,
+                          month,
+                          key: ValueKey('budget-${b.id}'),
+                        ),
+                    ],
+                  ),
+                LookSection(
+                  children: [
+                    LookLine(
+                      title: 'Budget alerts',
+                      sub: 'When you are told about a limit',
+                      opens: true,
+                      onTap: () => goNotificationSettings(context),
+                    ),
+                    if (cap > 0 || finance.budgets.isNotEmpty)
+                      if (!look.isSpace)
+                        const LookNote('Striped is what you still have.'),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -489,6 +827,22 @@ class _LookBudgetPageState extends State<LookBudgetPage> {
                   end: chips.isEmpty
                       ? null
                       : LookChip('Type it', onTap: () => _type(limit)),
+                ),
+              ],
+            ),
+          // The rest of them: only here can the monthly one lead on.
+          if (b == null && finance.budgets.isNotEmpty)
+            LookSection(
+              children: [
+                LookLine(
+                  title: 'All budgets',
+                  sub: switch (budgetsWatched(finance, month, now)) {
+                    '' => '${finance.budgets.length} more',
+                    final watched => watched,
+                  },
+                  opens: true,
+                  onTap: () =>
+                      openLookBudgets(context, month: past ? month : null),
                 ),
               ],
             ),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:provider/provider.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -10,7 +11,6 @@ import '../look/look_colors.dart';
 import '../look/look_parts.dart';
 import '../look/look_sheets.dart' show payWords;
 import '../look/payment_row.dart';
-import '../look/space_dress.dart' show spaceCategoryPicture;
 import '../models/account.dart';
 import '../models/saved_filter.dart';
 import '../models/spend_budget.dart';
@@ -324,6 +324,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   /// setState for the new look's half of this State (payments_page.dart).
   void _update(VoidCallback change) => setState(change);
 
+  /// The new look's month at the top of the page, kept by [_followMonth].
+  final _monthInView = _MonthInView();
+
+  /// What the new look's list was last drawn for. A change of it starts a new
+  /// list, at its top ([_listRun] is in its key), which has not said yet
+  /// what it shows while [_listNew].
+  String? _listInputs;
+  int _listRun = 0;
+  bool _listNew = true;
+
+  /// Which jump is the latest: an earlier one that ends says nothing.
+  int _jumpRun = 0;
+
   void _toggleSelect(String id) {
     // No tick here: selection starts with a long-press, which already
     // vibrates, and later row taps are confirmed by the tile's animation.
@@ -419,14 +432,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
 
     return [
-      // The new look has no type tabs and no search field above the list.
-      if (_newLook && _filter != _Filter.all)
-        chip(
-          id: 'type',
-          avatar: null,
-          label: _typeLabels[_filter]!,
-          onDeleted: () => _setFilter(_Filter.all),
-        ),
+      // The new look has no search field above the list.
       if (_newLook && _search.trim().isNotEmpty)
         chip(
           id: 'words',
@@ -587,6 +593,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   @override
   void initState() {
     super.initState();
+    for (final positions in _listPositions.values) {
+      positions.itemPositions.addListener(_followMonth);
+    }
     if (widget.onBack != null) _takeRequest();
   }
 
@@ -720,6 +729,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     _chipScroll.dispose();
     _pageCtrl.dispose();
     _jumping.dispose();
+    _monthInView.dispose();
     super.dispose();
   }
 
@@ -925,6 +935,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       if (_accountId != null && finance.accountById(_accountId!) == null) {
         _accountId = null;
       }
+      // As it stands without the filters that went: the next build would
+      // take it for another list and start that at its top.
+      _pipelineFingerprint = _pipelineInputs();
     }
     return _pageCache[f] ??= _buildPageData(f, finance, allConfirmed);
   }
@@ -2324,6 +2337,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     // draft is still that filter: see tabNow.
     var tab = _filter;
     SavedFilter? loaded;
+    var loadedName = '';
     // The page's type tab, which only the new look's page can change here;
     // the words are that page's too.
     var pageTab = _filter;
@@ -2443,11 +2457,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 DateTimeRange(start: f.rangeStart!, end: f.rangeEnd!),
               ),
         // The tabs' own names.
-        ?const {
-          'income': 'Income',
-          'expense': 'Expenses',
-          'transfers': 'Transfers',
-        }[f.tab],
+        if (newLook && f.tab != _Filter.all.name)
+          ?_typeLabels[_Filter.values.asNameMap()[f.tab]]
+        else
+          ?const {
+            'income': 'Income',
+            'expense': 'Expenses',
+            'transfers': 'Transfers',
+          }[f.tab],
         if (f.categories.isNotEmpty)
           count(f.categories.length, 'category', 'categories'),
         if (f.groups.isNotEmpty) count(f.groups.length, 'group', 'groups'),
@@ -2643,6 +2660,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 if (newLook) pageTab = tab;
                 // The draft as it stands now: what isLoaded compares with.
                 loaded = savedOn(tab, '', '');
+                loadedName = f.name;
               });
             }
 
@@ -2699,6 +2717,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               final name = await askName(f, title: 'Rename saved filter');
               if (name == null) return;
               await finance.saveFilter(f.copyWith(name: name));
+              if (loadedName == f.name) loadedName = name;
               if (ctx.mounted) setSheetState(() {});
             }
 
@@ -2812,6 +2831,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
               return _filterPage(
                 ctx,
                 draft: d,
+                loaded: fromSaved ? loadedName : null,
                 type: fromSaved ? tab : pageTab,
                 onType: (f) => setSheetState(() => tab = pageTab = f),
                 onMonth: (m) => setSheetState(() {

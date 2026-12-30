@@ -823,7 +823,7 @@ class LookHeader extends StatelessWidget {
                     IconButton(
                       tooltip: 'Back',
                       color: look.ink,
-                      icon: const Icon(Icons.chevron_left, size: 28),
+                      icon: const Icon(Icons.arrow_back),
                       onPressed: back,
                     ),
                   Expanded(
@@ -907,6 +907,30 @@ class _FittedTitle extends StatelessWidget {
   );
 }
 
+/// The room a [LookPickMark] takes.
+const double kLookPick = 18;
+
+/// The small arrow after a name that can be tapped.
+class LookPickMark extends StatelessWidget {
+  const LookPickMark({super.key});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: kLookPick,
+    height: 24,
+    // The sign has as much air again around it.
+    child: OverflowBox(
+      maxWidth: 24,
+      maxHeight: 24,
+      child: Icon(
+        Icons.arrow_drop_down,
+        size: 24,
+        color: LookColors.of(context).ink,
+      ),
+    ),
+  );
+}
+
 /// A page's name when it is the month, year or week shown: written [short]
 /// where the arrows and buttons beside it leave too little room. With [onTap]
 /// another can be picked.
@@ -948,9 +972,21 @@ class LookPeriodTitle extends StatelessWidget {
               alignment: AlignmentDirectional.centerStart,
               widthFactor: 1,
               heightFactor: 1,
-              child: _FittedTitle(
-                box.maxWidth >= wide * 0.8 ? name : short,
-                LookColors.of(context).ink,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: _FittedTitle(
+                      box.maxWidth >=
+                              wide * (onTap == null ? 0.8 : 0.72) +
+                                  (onTap == null ? 0 : kLookPick)
+                          ? name
+                          : short,
+                      LookColors.of(context).ink,
+                    ),
+                  ),
+                  if (onTap != null) const LookPickMark(),
+                ],
               ),
             ),
           ),
@@ -1216,6 +1252,32 @@ class _LowButton extends StatelessWidget {
       ),
     ),
   );
+}
+
+/// A [LookButton] drawn low, as in a row, for a line too thin for one.
+class LookLowButton extends StatelessWidget {
+  final String label;
+  final String? spoken;
+  final VoidCallback? onTap;
+
+  const LookLowButton(
+    this.label, {
+    super.key,
+    this.spoken,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final look = LookColors.of(context);
+    return _LowButton(
+      label: label,
+      spoken: spoken,
+      fill: look.panel,
+      ink: onTap == null ? look.mute : look.ink,
+      onTap: onTap,
+    );
+  }
 }
 
 /// A choice among several: filled while [on].
@@ -2269,6 +2331,9 @@ class CategoryTiles extends StatelessWidget {
   final int? most;
   final VoidCallback? onMore;
 
+  /// The group a category is in, on a line under its name; none when null.
+  final String? Function(TxCategory c)? groupOf;
+
   const CategoryTiles({
     super.key,
     required this.categories,
@@ -2277,6 +2342,7 @@ class CategoryTiles extends StatelessWidget {
     this.action,
     this.most,
     this.onMore,
+    this.groupOf,
   });
 
   static const double _left = 8;
@@ -2300,10 +2366,11 @@ class CategoryTiles extends StatelessWidget {
       };
       final cut = onMore != null && categories.length > room;
       final shown = cut ? categories.take(room - 1) : categories;
-      // Which way a transfer goes takes a line of its own under the name.
-      final way = shown.any((c) => c.isTransfer)
-          ? 15.0 * math.max(1.0, scale)
-          : 0.0;
+      // Which way a transfer goes, and a group, take a line each of their own
+      // under the name.
+      List<String> under(TxCategory c) => [?moneyWay(c), ?groupOf?.call(c)];
+      final line = 15.0 * math.max(1.0, scale);
+      final way = line * shown.fold(0, (m, c) => math.max(m, under(c).length));
       final height = 44.0 + 24.0 * math.max(1.0, scale) + way;
 
       Widget tile({
@@ -2314,7 +2381,7 @@ class CategoryTiles extends StatelessWidget {
         required String label,
         required VoidCallback onTap,
         TxCategory? planet,
-        String? under,
+        List<String> under = const [],
         bool ringed = false,
       }) => SizedBox(
         width: width,
@@ -2360,7 +2427,8 @@ class CategoryTiles extends StatelessWidget {
                   const Spacer(),
                   for (final (words, size, weight, room) in [
                     (name, 14.0, FontWeight.w600, height - 39 - way),
-                    if (under != null) (under, 12.0, FontWeight.w500, way),
+                    for (final words in under)
+                      (words, 12.0, FontWeight.w500, line),
                   ])
                     Builder(
                       builder: (context) {
@@ -2407,10 +2475,13 @@ class CategoryTiles extends StatelessWidget {
               planet: look.isSpace ? c : null,
               icon: c.icon,
               name: shortCategoryName(c),
-              under: moneyWay(c),
-              label: action == null
-                  ? categoryWords(c)
-                  : '$action ${categoryWords(c)}',
+              under: under(c),
+              label: [
+                action == null
+                    ? categoryWords(c)
+                    : '$action ${categoryWords(c)}',
+                ?groupOf?.call(c),
+              ].join(', '),
               onTap: () => onPick(c),
               ringed: c.id == selected,
             ),
@@ -2430,7 +2501,8 @@ class CategoryTiles extends StatelessWidget {
 }
 
 /// Tiles in a sheet under [title]; null when it closed without a pick.
-/// Those that only move money stand apart, under their own heading.
+/// Those that only move money stand apart, under their own heading, and with
+/// both sides among [categories] so do money out and money in.
 Future<TxCategory?> pickCategoryTile(
   BuildContext context, {
   required String title,
@@ -2451,6 +2523,24 @@ Future<TxCategory?> pickCategoryTile(
     final moves = [
       for (final c in categories)
         if (c.isTransfer) c,
+    ];
+    final both = {for (final c in spend) c.type}.length > 1;
+    final parts = [
+      if (both)
+        for (final (name, type) in const [
+          ('Money out', TxType.expense),
+          ('Money in', TxType.income),
+        ])
+          (
+            name,
+            [
+              for (final c in spend)
+                if (c.type == type) c,
+            ],
+          )
+      else if (spend.isNotEmpty)
+        ('', spend),
+      if (moves.isNotEmpty) ('Money that only moves', moves),
     ];
     Widget tiles(List<TxCategory> list) => CategoryTiles(
       categories: list,
@@ -2481,23 +2571,20 @@ Future<TxCategory?> pickCategoryTile(
                 ),
               ),
             const SizedBox(height: 12),
-            if (spend.isNotEmpty) tiles(spend),
-            if (moves.isNotEmpty) ...[
-              Padding(
-                padding: EdgeInsets.only(
-                  top: spend.isEmpty ? 0 : 16,
-                  bottom: 8,
-                ),
-                child: Text(
-                  'Money that only moves',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: look.mute,
+            for (final (i, (name, list)) in parts.indexed) ...[
+              if (name.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: i == 0 ? 0 : 16, bottom: 8),
+                  child: Text(
+                    name,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: look.mute,
+                    ),
                   ),
                 ),
-              ),
-              tiles(moves),
+              tiles(list),
             ],
           ],
         ),

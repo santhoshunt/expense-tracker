@@ -427,7 +427,7 @@ void main() {
       modern: (t) async {
         goBills(home(t));
         await settle(t);
-        await tap(t, find.text('All reminders'));
+        await tap(t, find.text('Reminders'));
         await tap(t, button('Mark unpaid'));
       },
     );
@@ -457,7 +457,7 @@ void main() {
     );
 
     paired(
-      'everything with a person settled from the list',
+      'everything with a person settled',
       seed: () async {
         await lent('Ravi', 800);
         await lent('Ravi', 150, daysAgo: 2);
@@ -472,9 +472,10 @@ void main() {
       modern: (t) async {
         goPeople(home(t));
         await settle(t);
-        // The amount it settles stands beside it.
-        expect(find.text('₹950'), findsWidgets);
-        await tap(t, button('Settle'));
+        await tap(t, find.text('Ravi').last);
+        await tap(t, button('More'));
+        expect(find.textContaining('No money is recorded'), findsOneWidget);
+        await tap(t, find.text('Settle without money'));
       },
     );
 
@@ -491,6 +492,13 @@ void main() {
         showPersonSheet(home(t), personKey('Meera'));
         await settle(t);
         await tap(t, button('Settle'));
+        // It asks first: no money is recorded, and Cancel changes nothing.
+        final before = stored();
+        expect(find.textContaining('paid, use Pay back.'), findsOneWidget);
+        await tap(t, find.text('Cancel'));
+        expect(stored(), before);
+        await tap(t, button('Settle'));
+        await tap(t, find.widgetWithText(FilledButton, 'Settle'));
       },
     );
 
@@ -1289,6 +1297,8 @@ void main() {
         showPersonSheet(home(t), personKey('Ravi'));
         await settle(t);
         await tap(t, find.text('Settle'));
+        final sure = find.widgetWithText(FilledButton, 'Settle');
+        if (sure.evaluate().isNotEmpty) await tap(t, sure);
       },
     );
 
@@ -1336,7 +1346,7 @@ void main() {
       );
     });
 
-    testWidgets('a second fast tap on Settle settles one person', (
+    testWidgets('fast taps on Paid me open one form, and nothing is stored', (
       tester,
     ) async {
       await pumpHome(
@@ -1348,14 +1358,19 @@ void main() {
       );
       goPeople(home(tester));
       await settle(tester);
-      await reach(tester, button('Settle'));
-      final at = tester.getCenter(button('Settle').first);
+      await reach(tester, button('Paid me'));
+      final before = stored();
+      final at = tester.getCenter(button('Paid me').first);
       for (var i = 0; i < 3; i++) {
         await tester.tapAt(at);
         await tester.pump(const Duration(milliseconds: 60));
       }
       await settle(tester);
-      expect(finance.totalOwed, 500);
+      expect(find.text('Record repayment'), findsOneWidget);
+      expect(finance.totalOwed, 1300);
+      await back(tester);
+      expect(find.text('Who owes who').hitTestable(), findsOneWidget);
+      expect(stored(), before);
     });
 
     testWidgets('a second fast tap on Unhide shows one payment again', (
@@ -1517,7 +1532,11 @@ void main() {
       showPersonSheet(home(tester), personKey('Ravi'));
       await settle(tester);
       await tap(tester, button('More'));
-      await twice(tester, tester.getCenter(find.text('Mark all settled')), 100);
+      await twice(
+        tester,
+        tester.getCenter(find.text('Settle without money')),
+        100,
+      );
       expect(find.text('Marked Ravi settled'), findsOneWidget);
       expect(find.byType(LookPage).hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1719,52 +1738,6 @@ void main() {
           }
         }
       }
-    });
-
-    testWidgets('of Accounts and Subscriptions go by their money', (
-      tester,
-    ) async {
-      await pumpHome(
-        tester,
-        seed: () async {
-          for (final (name, type, amount) in [
-            ('Test Main', AccountType.bank, 72450.0),
-            ('Test Nest', AccountType.bank, 18000.0),
-            ('Test Purse', AccountType.cash, 2300.0),
-            ('Test Blue', AccountType.creditCard, 18739.56),
-            ('Test Red', AccountType.creditCard, 6400.0),
-          ]) {
-            final id = await finance.addAccount(name: name, type: type);
-            await finance.setManualBalance(id, amount);
-          }
-          for (var m = 1; m <= 4; m++) {
-            await spend('Test Tunes', 119, date: inDays(-28 * m));
-            await spend('Test Films', 499, date: inDays(-28 * m));
-            await spend('Test Drawer', 130, date: inDays(-28 * m));
-          }
-        },
-      );
-      double area(Finder f) {
-        final s = tester.getSize(f);
-        return s.width * s.height;
-      }
-
-      void falls(List<Finder> blocks) {
-        for (var i = 1; i < blocks.length; i++) {
-          expect(
-            area(blocks[i - 1]),
-            greaterThanOrEqualTo(area(blocks[i]) - 1),
-            reason: '$i',
-          );
-        }
-      }
-
-      goCockpitSubscriptions(home(tester));
-      await settle(tester);
-      falls([
-        for (final n in ['Films', 'Drawer', 'Tunes'])
-          find.widgetWithText(LookBlock, 'Test $n'),
-      ]);
     });
   });
 
@@ -2344,7 +2317,9 @@ void main() {
       await settle(tester);
       expect(find.textContaining(', 2 open'), findsOneWidget);
       final before = stored();
-      await tap(tester, button('Settle'));
+      await tap(tester, find.text('Ravi').last);
+      await tap(tester, button('More'));
+      await tap(tester, find.text('Settle without money'));
       expect(
         find.text('Settled ₹800 Ravi owed you and ₹500 you owed Ravi'),
         findsOneWidget,
@@ -2457,8 +2432,10 @@ void main() {
       goCockpitBudgets(home(tester));
       await settle(tester);
       expect(find.text('over the ₹1,000 budget'), findsOneWidget);
-      expect(find.text('125%'), findsOneWidget);
-      expect(find.text('50%'), findsOneWidget);
+      expect(find.text('₹250 over'), findsOneWidget);
+      expect(find.textContaining('₹1,250 of ₹1,000, 125%'), findsOneWidget);
+      expect(find.text('₹1,250 left'), findsOneWidget);
+      expect(find.textContaining('₹1,250 of ₹2,500, 50%'), findsOneWidget);
       for (final name in ['Test food', 'Test now', 'Test soon', 'Test over']) {
         await reach(tester, find.text(name));
       }
@@ -2602,7 +2579,7 @@ void main() {
       expect(stored(), paid);
     });
 
-    testWidgets('All reminders masks money in while income is hidden', (
+    testWidgets('Reminders masks money in while income is hidden', (
       tester,
     ) async {
       await pumpHome(
@@ -2613,9 +2590,8 @@ void main() {
           await bill('Test rent', amount: 900);
         },
       );
-      goBills(home(tester));
+      goReminders(home(tester));
       await settle(tester);
-      await tap(tester, find.text('All reminders'));
       expect(line(tester, 'Test pay').figure, kMaskedAmount);
       expect(line(tester, 'Test rent').figure, '₹900');
     });
@@ -2629,19 +2605,19 @@ void main() {
       final n = int.parse(words.split(' ').first);
       expect(
         n,
-        everyBillThisMonth(
+        everyBillDue(
           finance,
-          computeSafeToSpend(
-            finance,
-            cap: 1,
-            patterns: regularPayments(finance, now),
-            hidden: const {},
-            now: now,
-          )!.bills,
-          now,
+          patterns: regularPayments(finance, now),
+          hidden: const {},
+          now: now,
         ).length,
       );
-      for (final name in ['Test rent', 'Test power', 'Test Card bill']) {
+      for (final name in [
+        'Test rent',
+        'Test power',
+        'Test Card bill',
+        'Test phone EMI, Test Card',
+      ]) {
         await reach(tester, find.text(name));
       }
       await back(tester);
@@ -2706,11 +2682,11 @@ void main() {
       await pumpHome(tester, seed: everything);
       goBills(home(tester));
       await settle(tester);
-      await tap(tester, find.text('All reminders'));
+      await tap(tester, find.text('Reminders'));
       for (final name in ['Test rent', 'Test power', 'Test insurance']) {
         expect(find.text(name), findsOneWidget);
       }
-      await back(tester);
+      await tap(tester, find.text('Due'));
       await tap(tester, find.text('Show as a calendar'));
       expect(settings.aheadCalendar, isFalse);
       await tester.tap(said(RegExp('^Today, .* bills?, ')));
@@ -2761,7 +2737,7 @@ void main() {
       LaunchAction.openBudgets: ('Budgets', 'Test food'),
       LaunchAction.openUpcoming: ('Bills', 'Test rent'),
       LaunchAction.openBigBills: ('Big bills ahead', 'Test insurance'),
-      LaunchAction.openAhead: ('Bills', 'Coming up'),
+      LaunchAction.openAhead: ('Bills', 'Due'),
     };
     void landed(LaunchAction action) {
       final (title, about) = lands[action]!;
@@ -2769,7 +2745,7 @@ void main() {
       expect(find.text(about).hitTestable(), findsOneWidget);
       if (action == LaunchAction.openAhead) {
         expect(
-          find.textContaining('is the lowest your balance gets').hitTestable(),
+          find.textContaining(' your balance ').hitTestable(),
           findsOneWidget,
         );
       }
@@ -2969,6 +2945,7 @@ void main() {
         ),
         ('new budget', () => showBudgetDialog(context)),
         ('bills', () => goBills(context)),
+        ('reminders', () => goReminders(context)),
         ('subscriptions', () => goCockpitSubscriptions(context)),
         ('emis', () => goCockpitEmis(context)),
         ('big bills', () => openLookBigBills(context)),
@@ -2984,7 +2961,6 @@ void main() {
       // Pages one tap further in.
       for (final (open, way) in <(void Function(), Finder)>[
         (() => showLookAccount(context, named('Test Card').id), button('Edit')),
-        (() => goBills(context), find.text('All reminders')),
         (() => goBills(context), find.text('Show as a calendar')),
       ]) {
         open();
